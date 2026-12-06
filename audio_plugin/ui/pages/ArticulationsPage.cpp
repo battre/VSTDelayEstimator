@@ -822,16 +822,15 @@ void ArticulationsPage::persistFormToDisk()
 
     try
     {
-        ArticulationFormIo::save (targetFile, art);
-
         if (targetFile != currentFile)
         {
-            currentFile.deleteFile();
+            ArticulationFormIo::saveRenamed (currentFile, targetFile, art);
             statusLabel.setText (juce::String ("Saved as ") + targetFile.getFileName(),
                                   juce::dontSendNotification);
         }
         else
         {
+            ArticulationFormIo::save (targetFile, art);
             statusLabel.setText ("Saved.", juce::dontSendNotification);
         }
         formDirty = false;

@@ -27,17 +27,28 @@ namespace vstdelayest::ui::pages::ArticulationFormIo
  *  `io::YamlIO::load(...).as<...>()`.  @throws io::YamlIOError on failure. */
 [[nodiscard]] schemas::Articulation load (const juce::File& path);
 
-/** Save @a art to @a path, preserving any analyze / audition fields that
- *  may already exist on disk:
- *    - `recommended_track_delay_ms`
- *    - `recommended_track_delay_ms_by_velocity`
- *    - `chosen_track_delay_ms`
+/** Save @a art to @a path, preserving any non-form fields that may already
+ *  exist on disk:
+ *    - `patch` (project / Configure page)
+ *    - `round_robin` (Sanity Checks RR-probe report)
+ *    - `recommended_track_delay_ms` (Analyze)
+ *    - `recommended_track_delay_ms_by_velocity` (Analyze)
+ *    - `chosen_track_delay_ms` (Audition)
  *
- *  The form must never overwrite these fields — they are owned by the
- *  analyze and audition write-back paths.  Implementation reloads the
- *  on-disk YAML, replaces the form-editable subset of keys, and re-emits
- *  via `io::YamlIO::saveAtomic`.  If @a path doesn't exist yet (new
- *  articulation), a fresh file is written with no analyze fields. */
+ *  The form must never overwrite these fields — they are owned by other
+ *  pages and write-back paths.  Implementation reloads the on-disk YAML,
+ *  replaces the form-editable subset of keys, and re-emits via
+ *  `io::YamlIO::saveAtomic`.  If @a path doesn't exist yet (new
+ *  articulation), a fresh file is written with no preserved fields. */
 void save (const juce::File& path, const schemas::Articulation& art);
+
+/** Rename-aware save: load any non-form fields from @a sourceFile, overlay
+ *  the form-editable fields from @a art, atomically write the merged YAML
+ *  to @a targetFile, and only then delete @a sourceFile (when it differs
+ *  from @a targetFile).  If @a sourceFile equals @a targetFile or does not
+ *  exist on disk, delegates to `save (targetFile, art)`. */
+void saveRenamed (const juce::File& sourceFile,
+                  const juce::File& targetFile,
+                  const schemas::Articulation& art);
 
 }  // namespace vstdelayest::ui::pages::ArticulationFormIo

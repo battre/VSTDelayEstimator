@@ -25,21 +25,19 @@ namespace
 {
 
 /** Replace the form-editable keys of @a node with values from @a art.
- *  Leaves analyze-managed keys untouched. */
+ *  Leaves non-form keys (`patch`, `round_robin`, `recommended_track_delay_ms`,
+ *  `recommended_track_delay_ms_by_velocity`, `chosen_track_delay_ms`) untouched. */
 void overwriteFormFields (YAML::Node& node, const schemas::Articulation& art)
 {
     auto fresh = YAML::convert<schemas::Articulation>::encode (art);
 
     static constexpr const char* kFormFields[] = {
-        "schema", "patch", "name", "type",
+        "schema", "name", "type",
         "prefix", "reset_ccs", "range", "legato",
         "short_onset", "legato_onset", "sustain_onset",
         // Per-articulation overrides for the project's measurement
         // defaults.  Absent in `fresh` → removed from `node` (inherit).
-        "velocities", "cc1", "cc11", "repetitions", "warmup_repetitions",
-        // RR-probe report.  Written by the Sanity Checks page; the form
-        // doesn't edit it but must round-trip it across saves.
-        "round_robin"
+        "velocities", "cc1", "cc11", "repetitions", "warmup_repetitions"
     };
     for (const auto* key : kFormFields)
     {
@@ -66,12 +64,28 @@ void save (const juce::File& path, const schemas::Articulation& art)
         return;
     }
 
-    // Existing file: preserve analyze / audition fields by mutating only the
+    // Existing file: preserve non-form fields by mutating only the
     // form-editable subset.
     io::YamlIO::mutate (path, [&] (YAML::Node& node)
     {
         overwriteFormFields (node, art);
     });
+}
+
+void saveRenamed (const juce::File& sourceFile,
+                  const juce::File& targetFile,
+                  const schemas::Articulation& art)
+{
+    if (sourceFile == targetFile || ! sourceFile.existsAsFile())
+    {
+        save (targetFile, art);
+        return;
+    }
+
+    auto node = io::YamlIO::load (sourceFile);
+    overwriteFormFields (node, art);
+    io::YamlIO::saveAtomic (targetFile, node);
+    sourceFile.deleteFile();
 }
 
 }  // namespace vstdelayest::ui::pages::ArticulationFormIo
