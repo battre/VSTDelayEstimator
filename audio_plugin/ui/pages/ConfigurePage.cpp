@@ -379,7 +379,7 @@ void ConfigurePage::updateStatus()
             project.hasPatch() ? "Saved patch on disk — pick a plugin to load it."
                                : juce::String(),
             juce::dontSendNotification);
-        hintLabel.setText (app::utf8 (u8"→ Double-click an entry on the left to load it."),
+        hintLabel.setText (app::utf8 (u8"→ Double-click an entry on the left to load a fresh instance."),
                             juce::dontSendNotification);
     }
     else
@@ -389,7 +389,8 @@ void ConfigurePage::updateStatus()
         loadedDetailLabel.setText (currentDesc->manufacturerName
                                        + app::utf8 (u8" · ") + currentDesc->pluginFormatName,
                                      juce::dontSendNotification);
-        hintLabel.setText ({}, juce::dontSendNotification);
+        hintLabel.setText (app::utf8 (u8"Use Open Editor below — double-clicking on the left loads a fresh instance."),
+                            juce::dontSendNotification);
     }
 }
 

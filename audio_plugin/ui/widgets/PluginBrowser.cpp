@@ -30,7 +30,7 @@ PluginBrowser::PluginBrowser (hosting::HostedPluginManager& m)
     header.setColour (juce::Label::textColourId, theme::text());
     addAndMakeVisible (header);
 
-    hintLabel.setText (app::utf8 (u8"Double-click an entry to load it →"),
+    hintLabel.setText (app::utf8 (u8"Double-click an entry to load a fresh instance →"),
                         juce::dontSendNotification);
     hintLabel.setFont (juce::FontOptions (12.0f, juce::Font::italic));
     hintLabel.setColour (juce::Label::textColourId, theme::accent());
