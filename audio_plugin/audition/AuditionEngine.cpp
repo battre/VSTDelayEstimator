@@ -169,36 +169,47 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     // transposition here.
 
     // Find every beat tick (whole-beat boundaries) that falls inside this
-    // block — that's where the click sounds.
+    // block — that's where the click sounds.  Render any ongoing click tail
+    // up to each beat's exact sample offset, then restart the click at that
+    // offset so clicks are sample-accurate rather than block-quantized.
     const auto firstBeatIndex = static_cast<std::int64_t> (
-        std::ceil (static_cast<double> (blockStart) / samplesPerBeat));
+        std::floor ((static_cast<double> (blockStart) - 0.5) / samplesPerBeat));
     const auto lastBeatIndex  = static_cast<std::int64_t> (
-        std::floor (static_cast<double> (blockEnd - 1) / samplesPerBeat));
-    for (std::int64_t beat = firstBeatIndex; beat <= lastBeatIndex; ++beat)
+        std::ceil ((static_cast<double> (blockEnd) - 0.5) / samplesPerBeat));
+    const int clickTotalSamples = static_cast<int> ((kClickDurationMs / 1000.0) * sampleRate);
+    int clickCursor = 0;
+
+    for (std::int64_t beat = std::max<std::int64_t> (0, firstBeatIndex);
+         beat <= lastBeatIndex; ++beat)
     {
         const auto beatSample = static_cast<std::int64_t> (
             std::llround (static_cast<double> (beat) * samplesPerBeat));
         const int offset = static_cast<int> (beatSample - blockStart);
-        if (offset >= 0 && offset < numSamples)
-            clickRemainingSamples = std::max (clickRemainingSamples,
-                                                 static_cast<int> ((kClickDurationMs / 1000.0) * sampleRate));
+        if (offset < clickCursor || offset >= numSamples)
+            continue;
+
+        if (offset > clickCursor && clickRemainingSamples > 0)
+            emitClick (outBuffer, clickCursor, offset - clickCursor, sampleRate);
+
         // Start of every click resets the phase so back-to-back beats don't
         // crackle from a phase mismatch.
-        if (offset >= 0 && offset < numSamples)
-            clickPhase = 0;
+        clickRemainingSamples = clickTotalSamples;
+        clickPhase = 0;
+        clickCursor = offset;
     }
 
-    // Render the click into the output buffer for the duration of this block.
-    if (clickRemainingSamples > 0)
-        emitClick (outBuffer, 0, numSamples, sampleRate);
+    // Render any remaining click from `clickCursor` to the end of this block.
+    if (clickCursor < numSamples && clickRemainingSamples > 0)
+        emitClick (outBuffer, clickCursor, numSamples - clickCursor, sampleRate);
 
     // Schedule phrase MIDI: for each event, compute its sample position
     // inside the current loop iteration plus the delay offset, then emit
-    // if it falls inside this block.  We also look one loop ahead so the
-    // wrap-around emits cleanly.
-    for (int iteration = 0; iteration <= 1; ++iteration)
+    // if it falls inside this block.  We also look one loop behind and one
+    // loop ahead so both positive and negative delays wrap cleanly across
+    // loop boundaries.
+    for (int iteration = -1; iteration <= 1; ++iteration)
     {
-        const std::int64_t iterStart = (iteration == 0 ? 0 : loopLengthSamples);
+        const std::int64_t iterStart = static_cast<std::int64_t> (iteration) * loopLengthSamples;
         for (const auto& e : activePhrase.events)
         {
             const double perEventOffsetSamples =
@@ -221,17 +232,21 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
 // ── Helpers ────────────────────────────────────────────────────────────────
 
 void AuditionEngine::emitClick (juce::AudioBuffer<float>& outBuffer,
-                                  int /*offsetInBlock*/,
+                                  int offsetInBlock,
                                   int numSamples,
                                   double sampleRate)
 {
-    if (clickRemainingSamples <= 0)
+    if (clickRemainingSamples <= 0 || numSamples <= 0 || offsetInBlock < 0)
+        return;
+
+    const int available = outBuffer.getNumSamples() - offsetInBlock;
+    if (available <= 0)
         return;
 
     const double phaseInc = juce::MathConstants<double>::twoPi
                               * kClickFrequencyHz / sampleRate;
     const int numCh = outBuffer.getNumChannels();
-    const int toRender = std::min (numSamples, clickRemainingSamples);
+    const int toRender = std::min ({ numSamples, available, clickRemainingSamples });
     const int clickTotal = static_cast<int> ((kClickDurationMs / 1000.0) * sampleRate);
 
     // Decide which output channel(s) get the click for this monitor mode.
@@ -249,8 +264,8 @@ void AuditionEngine::emitClick (juce::AudioBuffer<float>& outBuffer,
         const float remain = static_cast<float> (clickRemainingSamples - s);
         const float env    = remain / static_cast<float> (std::max (1, clickTotal));
         const float sample = std::sin (phase) * env * kClickAmplitude;
-        if (numCh > 0 && toCh0) outBuffer.addSample (0, s, sample);
-        if (numCh > 1 && toCh1) outBuffer.addSample (1, s, sample);
+        if (numCh > 0 && toCh0) outBuffer.addSample (0, offsetInBlock + s, sample);
+        if (numCh > 1 && toCh1) outBuffer.addSample (1, offsetInBlock + s, sample);
         ++clickPhase;
     }
     clickRemainingSamples -= toRender;
