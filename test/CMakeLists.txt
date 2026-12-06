@@ -11,6 +11,7 @@ add_executable(VSTDelayEstimatorTest
   app/RecentsTest.cpp
   app/WorkflowTest.cpp
   app/AppShellTest.cpp
+  app/MidiLearnTest.cpp
   hosting/PluginScannerTest.cpp
   hosting/HostedPluginManagerTest.cpp
   measure/OfflineRendererTest.cpp

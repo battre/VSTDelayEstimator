@@ -399,6 +399,92 @@ TEST (HostedPluginManager, PrepareAndReleaseAreSafeOffMessageThread)
     mgr.unloadPlugin (id);
 }
 
+TEST (PreviewAudioPlayer, MixesAdditivelyAndHonoursOwnerTags)
+{
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.prepareToPlay (48'000.0, 128);
+    auto& player = mgr.getPreviewPlayer();
+
+    int ownerA = 0;
+    int ownerB = 0;
+
+    juce::AudioBuffer<float> clip (2, 64);
+    for (int i = 0; i < 64; ++i)
+    {
+        clip.setSample (0, i, 0.5f);
+        clip.setSample (1, i, -0.25f);
+    }
+
+    vstdelayest::hosting::PreviewAudioPlayer::PlayOptions opts;
+    opts.sampleRate   = 48'000.0;
+    opts.startSeconds = 0.0;
+    opts.loop         = false;
+    player.playBuffer (&ownerA, clip, opts);
+
+    EXPECT_TRUE  (player.isPlaying (&ownerA));
+    EXPECT_FALSE (player.isPlaying (&ownerB));
+
+    // Stopping with another owner tag must not stop ownerA.
+    player.stop (&ownerB);
+    EXPECT_TRUE (player.isPlaying (&ownerA));
+
+    // Pre-fill output buffer with 0.1f so we verify additive mixing.
+    juce::AudioBuffer<float> out (2, 128);
+    for (int ch = 0; ch < 2; ++ch)
+        for (int i = 0; i < 128; ++i)
+            out.setSample (ch, i, 0.1f);
+
+    player.processBlock (out);
+
+    // First 64 samples have clip mixed in; remaining 64 samples are untouched.
+    EXPECT_NEAR (out.getSample (0, 0),   0.6f,  1e-5f);
+    EXPECT_NEAR (out.getSample (1, 0),  -0.15f, 1e-5f);
+    EXPECT_NEAR (out.getSample (0, 63),  0.6f,  1e-5f);
+    EXPECT_NEAR (out.getSample (0, 64),  0.1f,  1e-5f);
+    EXPECT_NEAR (out.getSample (1, 127), 0.1f,  1e-5f);
+
+    // One-shot clip finished inside the 128-sample block.
+    EXPECT_FALSE (player.isPlaying (&ownerA));
+}
+
+TEST (PreviewAudioPlayer, ResamplesAndLoopsSubRegion)
+{
+    vstdelayest::hosting::PreviewAudioPlayer player;
+    player.prepareToPlay (48'000.0, 256);
+
+    // Build a 24 kHz ramp [0, 1, 2, ... 239] so 2x upsampling to 48 kHz
+    // advances by 0.5 source samples per host sample.
+    juce::AudioBuffer<float> clip (1, 240);
+    for (int i = 0; i < 240; ++i)
+        clip.setSample (0, i, static_cast<float> (i));
+
+    int owner = 0;
+    vstdelayest::hosting::PreviewAudioPlayer::PlayOptions opts;
+    opts.sampleRate       = 24'000.0;
+    opts.startSeconds     = 0.0;
+    opts.loop             = true;
+    opts.loopStartSeconds = 100.0 / 24'000.0;
+    opts.loopEndSeconds   = 110.0 / 24'000.0;  // 10 source samples = 20 host samples
+
+    // Start inside the loop region at sample 100.
+    opts.startSeconds = opts.loopStartSeconds;
+    player.playBuffer (&owner, clip, opts);
+
+    juce::AudioBuffer<float> out (2, 24);
+    out.clear();
+    player.processBlock (out);
+
+    // Sample 0 -> source 100.0, sample 1 -> source 100.5, ..., sample 20 -> wraps to 100.0.
+    EXPECT_NEAR (out.getSample (0, 0),  100.0f, 1e-4f);
+    EXPECT_NEAR (out.getSample (1, 0),  100.0f, 1e-4f);  // mono duplicated to stereo
+    EXPECT_NEAR (out.getSample (0, 1),  100.5f, 1e-4f);
+    EXPECT_NEAR (out.getSample (0, 20), 100.0f, 1e-4f);
+    EXPECT_TRUE (player.isPlaying (&owner));
+
+    player.stop (&owner);
+    EXPECT_FALSE (player.isPlaying (&owner));
+}
+
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────
 
 TEST (HostedPluginManager, IntegrationLoadAndStateRoundTrip)

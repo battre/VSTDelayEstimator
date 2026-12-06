@@ -16,10 +16,19 @@
  */
 #include "MidiLearn.h"
 
-#include <juce_events/juce_events.h>
-
 namespace vstdelayest::app
 {
+
+namespace
+{
+constexpr int kMidiLearnPollMs = 15;
+}  // namespace
+
+MidiLearn::~MidiLearn()
+{
+    if (isTimerRunning())
+        stopTimer();
+}
 
 MidiLearn& MidiLearn::getInstance()
 {
@@ -29,43 +38,95 @@ MidiLearn& MidiLearn::getInstance()
 
 void MidiLearn::requestLearn (const void* tag, Callback cb)
 {
+    const bool hasCallback = (cb != nullptr);
     {
         std::scoped_lock lock (mutex);
+        // Disarm first so an in-flight note-on can't race with replacing
+        // the callback.
+        learnState.store (kIdle, std::memory_order_release);
         callback = std::move (cb);
-        owner    = tag;
+        owner    = hasCallback ? tag : nullptr;
+        if (hasCallback)
+            learnState.store (kArmed, std::memory_order_release);
     }
-    pending.store (callback != nullptr, std::memory_order_release);
+
+    if (juce::MessageManager::existsAndIsCurrentThread())
+    {
+        if (hasCallback)
+            startTimer (kMidiLearnPollMs);
+        else
+            stopTimer();
+    }
 }
 
 void MidiLearn::cancelLearn (const void* tag)
 {
-    std::scoped_lock lock (mutex);
-    if (owner != tag)
-        return;
-    callback = nullptr;
-    owner    = nullptr;
-    pending.store (false, std::memory_order_release);
+    bool cancelled = false;
+    {
+        std::scoped_lock lock (mutex);
+        if (owner != tag)
+            return;
+        learnState.store (kIdle, std::memory_order_release);
+        callback  = nullptr;
+        owner     = nullptr;
+        cancelled = true;
+    }
+
+    if (cancelled && juce::MessageManager::existsAndIsCurrentThread())
+        stopTimer();
 }
 
-void MidiLearn::feedNoteOn (int noteNumber)
+void MidiLearn::feedNoteOn (int noteNumber) noexcept
 {
-    if (! pending.load (std::memory_order_acquire))
+    if (noteNumber < 0 || noteNumber > 127)
         return;
+
+    // Single atomic CAS: succeeds only if currently armed, atomically
+    // transitioning kArmed -> noteNumber with zero locks and zero heap
+    // allocations.
+    int expected = kArmed;
+    learnState.compare_exchange_strong (expected, noteNumber,
+                                        std::memory_order_acq_rel,
+                                        std::memory_order_acquire);
+}
+
+void MidiLearn::timerCallback()
+{
+    dispatchPending();
+}
+
+void MidiLearn::dispatchPending()
+{
+    const int state = learnState.load (std::memory_order_acquire);
+    if (state == kArmed)
+        return;
+
+    if (state == kIdle)
+    {
+        stopTimer();
+        return;
+    }
+
+    // state holds a captured MIDI note (0..127).  Atomically reset to kIdle
+    // only if it still holds `state` (so a concurrent requestLearn is never
+    // clobbered).
+    int expected = state;
+    if (! learnState.compare_exchange_strong (expected, kIdle,
+                                              std::memory_order_acq_rel,
+                                              std::memory_order_acquire))
+        return;
+
+    stopTimer();
 
     Callback cb;
     {
         std::scoped_lock lock (mutex);
-        if (callback == nullptr)
-            return;
-        cb = std::move (callback);
+        cb    = std::move (callback);
         owner = nullptr;
-        pending.store (false, std::memory_order_release);
     }
 
-    juce::MessageManager::callAsync ([callbackForUi = std::move (cb), noteNumber]
-    {
-        callbackForUi (noteNumber);
-    });
+    if (cb != nullptr)
+        cb (state);
 }
 
 }  // namespace vstdelayest::app

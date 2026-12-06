@@ -18,8 +18,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
+#include <vector>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -103,30 +105,44 @@ private:
     /** One-shot panic flag: set by `allNotesOff()`, cleared by the audio
      *  thread once the panic events have been emitted. */
     std::atomic<bool>   panicPending  { false };
+    /** One-shot rewind flag: set by `rewind()`, cleared by the audio thread
+     *  to reset loop position + re-arm prefix emission without allocating. */
+    std::atomic<bool>   rewindPending { false };
 
-    // Mutex-protected phrase + articulation snapshot.
-    std::mutex stateMutex;
-    Phrase                phrase;
-    schemas::Articulation articulation;
-    std::int64_t          generationCounter { 0 };  ///< bumped on every setter
+    /** Immutable snapshot published from the message thread and read on the
+     *  audio thread without copying vectors or strings.  Old snapshots stay
+     *  alive in `retiredSnapshots` until the message thread observes
+     *  `use_count() == 1`, guaranteeing the audio thread never frees memory. */
+    struct Snapshot
+    {
+        Phrase                                phrase;
+        std::vector<schemas::MidiPrefixEvent> prefixEvents;
+        std::vector<schemas::ResetCc>         resetCcs;
+        double                                settleMs   { 0.0 };
+        std::int64_t                          generation { 0 };
+    };
+
+    // Message-thread state & snapshot handoff (protected by stateMutex).
+    std::mutex                                  stateMutex;
+    Phrase                                      stagedPhrase;
+    std::vector<schemas::MidiPrefixEvent>       stagedPrefixEvents;
+    std::vector<schemas::ResetCc>               stagedResetCcs;
+    double                                      stagedSettleMs { 0.0 };
+    std::int64_t                                nextGeneration { 1 };
+    std::shared_ptr<const Snapshot>             publishedSnapshot;
+    std::vector<std::shared_ptr<const Snapshot>> retiredSnapshots;
 
     // Audio-thread state (only touched in processBlock).
-    std::int64_t lastGenerationSeen { 0 };
-    Phrase       activePhrase;
-    schemas::Articulation activeArticulation;
+    std::int64_t                    lastGenerationSeen { 0 };
+    std::shared_ptr<const Snapshot> activeSnapshot;
+    bool                            prefixEmitted      { false };
 
     /** Sample position within the current phrase loop.  Reset whenever a
      *  new phrase is installed or play() is pressed after a rewind. */
     std::int64_t samplePosInLoop { 0 };
 
-    /** Prefix events still to be emitted on the next call.  We dispatch the
-     *  full prefix once at the start of a play session so keyswitches /
-     *  reset CCs land before the phrase begins. */
-    std::vector<schemas::MidiPrefixEvent> pendingPrefix;
-    std::vector<schemas::ResetCc>         pendingResetCcs;
-
     /** Number of samples to wait after the prefix has been emitted before
-     *  the phrase starts playing.  Set to articulation.prefix.settleMs * sr
+     *  the phrase starts playing.  Set to activeSnapshot->settleMs * sr
      *  the first time we leave the prefix branch. */
     std::int64_t settleSamplesRemaining { 0 };
 
@@ -134,12 +150,13 @@ private:
     int clickRemainingSamples { 0 };
     int clickPhase            { 0 };
 
+    void publishSnapshotLocked();
     void emitClick   (juce::AudioBuffer<float>& outBuffer,
                        int offsetInBlock,
                        int numSamples,
                        double sampleRate);
     void emitNote    (juce::MidiBuffer& midiOut, int sampleOffset, const PhraseEvent& e);
-    void emitPrefix  (juce::MidiBuffer& midiOut, int sampleOffset);
+    void emitPrefix  (juce::MidiBuffer& midiOut, int sampleOffset, const Snapshot& snap);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AuditionEngine)
 };

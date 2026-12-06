@@ -42,6 +42,7 @@
 #include "hosting/PluginScanner.cpp"
 #include "hosting/PluginScanWorker.cpp"
 
+#include "hosting/PreviewAudioPlayer.cpp"
 #include "hosting/HostedPluginManager.cpp"
 
 #include "measure/OfflineRenderer.cpp"

@@ -18,7 +18,6 @@
 
 #include <memory>
 
-#include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -132,10 +131,6 @@ private:
     juce::TextButton              revealButton  { "Reveal" };
 
     juce::AudioFormatManager      formats;
-    juce::AudioDeviceManager      deviceManager;
-    juce::AudioSourcePlayer       sourcePlayer;
-    juce::AudioTransportSource    transport;
-    std::unique_ptr<juce::AudioFormatReaderSource> readerSource;
 
     // Tooltip window — owning one per page is fine; JUCE finds the
     // nearest ancestor with a TooltipWindow and binds tooltips to it.
@@ -147,7 +142,7 @@ private:
     public:
         WaveformView (ChecksPage& owner,
                        juce::AudioFormatManager& fmt,
-                       juce::AudioTransportSource& src);
+                       hosting::PreviewAudioPlayer& player);
         ~WaveformView() override;
 
         void setSourceFile (const juce::File& f);
@@ -159,12 +154,12 @@ private:
         void drawChannel (juce::Graphics& g, int channel, juce::Rectangle<int> area);
 
         ChecksPage&                   owner;
-        juce::AudioTransportSource&   transport;
+        hosting::PreviewAudioPlayer&  previewPlayer;
         juce::AudioThumbnailCache     cache { 4 };
         juce::AudioThumbnail          thumb { 512, owner.formats, cache };
         double                        sourceLengthSeconds { 0.0 };
     };
-    WaveformView                  waveform { *this, formats, transport };
+    WaveformView                  waveform { *this, formats, manager.getPreviewPlayer() };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChecksPage)
 };

@@ -2067,13 +2067,11 @@ private:
 class CellInspectorView final : public juce::Component, private juce::Timer
 {
 public:
-    CellInspectorView (std::vector<CellInspectorEntry> entries)
-        : cells (std::move (entries))
+    CellInspectorView (std::vector<CellInspectorEntry> entries,
+                       hosting::PreviewAudioPlayer*    player)
+        : cells (std::move (entries)), previewPlayer (player)
     {
         formats.registerBasicFormats();
-        deviceManager.initialiseWithDefaultDevices (0, 2);
-        deviceManager.addAudioCallback (&sourcePlayer);
-        sourcePlayer.setSource (&transport);
 
         addAndMakeVisible (plot);
 
@@ -2277,9 +2275,8 @@ public:
     ~CellInspectorView() override
     {
         stopTimer();
-        transport.stop();
-        transport.setSource (nullptr);
-        deviceManager.removeAudioCallback (&sourcePlayer);
+        if (previewPlayer != nullptr)
+            previewPlayer->stop (this);
     }
 
     void resized() override
@@ -2445,18 +2442,15 @@ private:
     // when the user hovers any control nested inside this view.
     juce::TooltipWindow tooltipWindow { this, /*delayMs*/ 400 };
 
-    juce::AudioFormatManager   formats;
-    juce::AudioDeviceManager   deviceManager;
-    juce::AudioSourcePlayer    sourcePlayer;
-    juce::AudioTransportSource transport;
-    /** Audio actually fed to the transport: a copy of the cell's WAV with a
+    juce::AudioFormatManager       formats;
+    hosting::PreviewAudioPlayer*   previewPlayer { nullptr };
+    /** Audio actually fed to the preview player: a copy of the cell's WAV with a
      *  short metronome-style click pre-mixed in at the manual anchor (when
      *  one is set).  Lets the user loop a region and hear whether the click
      *  lines up with the perceived note onset.  Rebuilt on every cell load
      *  and on every Set / Clear-anchor action. */
-    juce::AudioBuffer<float>                  playbackBuffer;
-    juce::AudioBuffer<float>                  pristinePlaybackBuffer;
-    std::unique_ptr<juce::MemoryAudioSource>  memorySource;
+    juce::AudioBuffer<float>       playbackBuffer;
+    juce::AudioBuffer<float>       pristinePlaybackBuffer;
 
     void rebuildPlaybackBuffer()
     {
@@ -2954,32 +2948,33 @@ private:
 
     void refreshPlaybackSource()
     {
-        const bool wasPlaying = transport.isPlaying();
-        const double resumePos = wasPlaying ? transport.getCurrentPosition() : 0.0;
-        transport.stop();
-        transport.setSource (nullptr);
+        const bool wasPlaying = previewPlayer != nullptr && previewPlayer->isPlaying (this);
+        const double resumePos = wasPlaying ? previewPlayer->getPositionSeconds (this) : 0.0;
+        if (previewPlayer != nullptr)
+            previewPlayer->stop (this);
         rebuildPlaybackBuffer();
         if (playbackBuffer.getNumSamples() == 0)
-        {
-            memorySource.reset();
             return;
-        }
         // Re-apply loop fades so the buffer stays in the faded state even
         // when the anchor is moved while playing.  Without this the pristine
-        // (unfaded) buffer is connected to the transport: the zeroing after
+        // (unfaded) buffer is sent to the preview player: the zeroing after
         // loopEnd disappears, the click at the new anchor plays unclipped,
         // and loop-end pops return.
         const auto loopRegion = plot.getLoopRegion();
         if (loopRegion.has_value())
             applyLoopFades (*loopRegion);
-        memorySource = std::make_unique<juce::MemoryAudioSource> (
-            playbackBuffer, /*copyMemory*/ false, /*shouldLoop*/ false);
-        transport.setSource (memorySource.get(), 0, nullptr,
-                              static_cast<double> (analysis.sampleRate));
-        if (wasPlaying)
+        if (wasPlaying && previewPlayer != nullptr)
         {
-            transport.setPosition (resumePos);
-            transport.start();
+            hosting::PreviewAudioPlayer::PlayOptions opts;
+            opts.sampleRate   = static_cast<double> (analysis.sampleRate);
+            opts.startSeconds = resumePos;
+            opts.loop         = loopRegion.has_value();
+            if (loopRegion.has_value())
+            {
+                opts.loopStartSeconds = loopRegion->first;
+                opts.loopEndSeconds   = loopRegion->second;
+            }
+            previewPlayer->playBuffer (this, playbackBuffer, opts);
         }
     }
 
@@ -3054,7 +3049,7 @@ private:
         // hold Page-Down (or click Next repeatedly) to audition each
         // cell with the metronome click in the same position — much
         // faster than Stop / Next / Play / Stop / Next / Play.
-        const bool wasPlaying = transport.isPlaying();
+        const bool wasPlaying = previewPlayer != nullptr && previewPlayer->isPlaying (this);
         stopPlayback();
         const int newIndex = juce::jlimit (0,
                                               juce::jmax (0, static_cast<int> (cells.size()) - 1),
@@ -3141,7 +3136,8 @@ private:
     void startPlayback()
     {
         stopPlayback();
-        if (cells.empty() || pristinePlaybackBuffer.getNumSamples() == 0) return;
+        if (previewPlayer == nullptr || cells.empty() || pristinePlaybackBuffer.getNumSamples() == 0)
+            return;
 
         const auto loopRegion = plot.getLoopRegion();
         // Looping is always on when the user has dragged out a loop region.
@@ -3150,48 +3146,43 @@ private:
                                     ? loopRegion->first : plot.getViewStart();
 
         // Restore pristine audio and bake 10 ms fade-in / fade-out at the
-        // loop boundaries so the timer-driven position jump doesn't pop.
-        // The transport is stopped at this point so modifying the buffer and
-        // reconnecting the source is safe from the audio thread.
+        // loop boundaries so loop wrap-around doesn't pop.
         playbackBuffer = pristinePlaybackBuffer;
         if (loopRegion.has_value())
             applyLoopFades (*loopRegion);
 
-        transport.setSource (nullptr);
-        memorySource = std::make_unique<juce::MemoryAudioSource> (
-            playbackBuffer, /*copyMemory*/ false, /*shouldLoop*/ false);
-        transport.setSource (memorySource.get(), 0, nullptr,
-                              static_cast<double> (analysis.sampleRate));
+        hosting::PreviewAudioPlayer::PlayOptions opts;
+        opts.sampleRate   = static_cast<double> (analysis.sampleRate);
+        opts.startSeconds = startSec;
+        opts.loop         = loopRegion.has_value();
+        if (loopRegion.has_value())
+        {
+            opts.loopStartSeconds = loopRegion->first;
+            opts.loopEndSeconds   = loopRegion->second;
+        }
 
-        transport.setPosition (startSec);
-        transport.start();
+        previewPlayer->playBuffer (this, playbackBuffer, opts);
         startTimerHz (30);
     }
 
     void stopPlayback()
     {
         stopTimer();
-        transport.stop();
+        if (previewPlayer != nullptr)
+            previewPlayer->stop (this);
         plot.setPlayheadSec (0.0);
         plot.repaint();
     }
 
     void timerCallback() override
     {
-        if (! transport.isPlaying())
+        if (previewPlayer == nullptr || ! previewPlayer->isPlaying (this))
         {
             stopTimer();
             return;
         }
-        const auto pos = transport.getCurrentPosition();
+        const auto pos = previewPlayer->getPositionSeconds (this);
         plot.setPlayheadSec (pos);
-
-        // Manual region loop: when playhead crosses loopEnd, jump back.
-        // Looping is always on when a region is set — the previous
-        // explicit toggle has been retired.
-        const auto region = plot.getLoopRegion();
-        if (region.has_value() && pos >= region->second)
-            transport.setPosition (region->first);
         plot.repaint();
     }
 
@@ -3204,13 +3195,14 @@ private:
 
 CellInspectorWindow::CellInspectorWindow (juce::String                    title,
                                             std::vector<CellInspectorEntry> cells,
-                                            std::function<void()>           onClose)
+                                            std::function<void()>           onClose,
+                                            hosting::PreviewAudioPlayer*    previewPlayer)
     : juce::DocumentWindow (title, theme::bg(), juce::DocumentWindow::closeButton),
       onCloseRequested (std::move (onClose))
 {
     setUsingNativeTitleBar (true);
     setResizable (true, true);
-    auto* view = new CellInspectorView (std::move (cells));
+    auto* view = new CellInspectorView (std::move (cells), previewPlayer);
     viewHandle = view;
     setContentOwned (view, false);
     centreWithSize (1100, 700);

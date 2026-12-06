@@ -54,7 +54,8 @@ class AnalyzePage final : public juce::Component,
                             private juce::Timer
 {
 public:
-    explicit AnalyzePage (project::Project& project);
+    explicit AnalyzePage (project::Project&            project,
+                          hosting::PreviewAudioPlayer* previewPlayer = nullptr);
     ~AnalyzePage() override;
 
     /** Fired after writeBack so the sidebar can re-evaluate `hasReport()`. */
@@ -326,6 +327,7 @@ private:
 
     std::unique_ptr<juce::FileChooser>             runDirChooser;
     std::unique_ptr<widgets::CellInspectorWindow>  inspectorWindow;
+    hosting::PreviewAudioPlayer*                   previewPlayer { nullptr };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AnalyzePage)
 };

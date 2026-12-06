@@ -66,9 +66,35 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
     // us on the same instance and the rendered audio would be corrupted.
     auto processLock = manager.acquireProcessLock();
 
+    const auto previousSr = manager.getCurrentSampleRate();
+    const auto previousBs = manager.getCurrentBlockSize();
+
+    // RAII guard declared *after* processLock so destruction restores both
+    // realtime mode and live SR/BS while we still hold exclusive ownership
+    // of the instance — even on early return or exception.
+    struct OfflineRenderGuard
+    {
+        juce::AudioPluginInstance* inst;
+        double                     restoreSr;
+        int                        restoreBs;
+        bool                       restorePrepare { false };
+
+        ~OfflineRenderGuard() noexcept
+        {
+            if (inst == nullptr)
+                return;
+            try { inst->setNonRealtime (false); } catch (...) {}
+            if (restorePrepare && restoreSr > 0.0 && restoreBs > 0)
+            {
+                try { inst->prepareToPlay (restoreSr, restoreBs); } catch (...) {}
+            }
+        }
+    };
+
     // setNonRealtime tells the plugin to skip any "I'm running live" optimisations
     // (background streaming throttles, etc.) and to render every sample we ask for.
     instance->setNonRealtime (true);
+    OfflineRenderGuard stateGuard { instance, previousSr, previousBs, false };
 
     // Only re-prepare if the requested SR/BS actually differ from what the
     // manager last set — some plugins (Kontakt notably) treat prepareToPlay
@@ -77,10 +103,9 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
     // a small tolerance because the manager's value comes back as a double
     // from JUCE.
     const auto requestedSr = static_cast<double> (options.sampleRate);
-    const auto currentSr   = manager.getCurrentSampleRate();
     const bool needsReprepare =
-           std::abs (requestedSr - currentSr) > 0.5
-        || options.blockSize != manager.getCurrentBlockSize();
+           std::abs (requestedSr - previousSr) > 0.5
+        || options.blockSize != previousBs;
 
     if (needsReprepare)
     {
@@ -90,10 +115,10 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
         }
         catch (...)
         {
-            instance->setNonRealtime (false);
             manager.markCrashed (pluginId);
             throw OfflineRenderError ("OfflineRenderer::render: prepareToPlay threw");
         }
+        stateGuard.restorePrepare = (previousSr > 0.0 && previousBs > 0);
     }
 
     const int outChannels = std::max (1, options.numChannels);
@@ -126,13 +151,11 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
         }
         catch (const std::exception& e)
         {
-            instance->setNonRealtime (false);
             manager.markCrashed (pluginId);
             throw OfflineRenderError (std::string { "OfflineRenderer::render: processBlock threw: " } + e.what());
         }
         catch (...)
         {
-            instance->setNonRealtime (false);
             manager.markCrashed (pluginId);
             throw OfflineRenderError ("OfflineRenderer::render: processBlock threw (unknown)");
         }
@@ -143,7 +166,6 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
                              0, n);
     }
 
-    instance->setNonRealtime (false);
     return output;
 }
 

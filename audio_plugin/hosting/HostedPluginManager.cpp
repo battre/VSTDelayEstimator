@@ -203,6 +203,7 @@ const HostedPlugin* HostedPluginManager::getPluginData (std::uint32_t id) const
 
 void HostedPluginManager::prepareToPlay (double sampleRate, int blockSize)
 {
+    previewPlayer.prepareToPlay (sampleRate, blockSize);
     std::lock_guard<std::mutex> lock (processMutex);
 
     currentSampleRate.store (sampleRate, std::memory_order_release);
@@ -233,6 +234,7 @@ void HostedPluginManager::prepareToPlay (double sampleRate, int blockSize)
 
 void HostedPluginManager::releaseResources()
 {
+    previewPlayer.releaseResources();
     std::lock_guard<std::mutex> lock (processMutex);
 
     for (auto& inst : instances)

@@ -417,8 +417,9 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
 
 // ── Construction / layout ───────────────────────────────────────────────────
 
-AnalyzePage::AnalyzePage (project::Project& p)
-    : project (p)
+AnalyzePage::AnalyzePage (project::Project&            p,
+                          hosting::PreviewAudioPlayer* player)
+    : project (p), previewPlayer (player)
 {
     // Scrollable wrap — every control lives inside `contentHolder`,
     // which the viewport scrolls.  AnalyzePage itself owns the
@@ -1840,7 +1841,8 @@ void AnalyzePage::openInspectorForSelectedRow()
         {
             if (safeSelf != nullptr)
                 safeSelf->inspectorWindow.reset();
-        });
+        },
+        previewPlayer);
 }
 
 void AnalyzePage::runAnalysis()

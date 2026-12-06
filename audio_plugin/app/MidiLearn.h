@@ -21,6 +21,7 @@
 #include <mutex>
 
 #include <juce_core/juce_core.h>
+#include <juce_events/juce_events.h>
 
 namespace vstdelayest::app
 {
@@ -29,13 +30,14 @@ namespace vstdelayest::app
  *
  *  UI widgets call `requestLearn(callback)` when the user clicks a Learn
  *  button.  PluginProcessor::processBlock calls `feedNoteOn(note)` for
- *  every note-on it sees; the first one consumes the pending callback,
- *  invokes it on the message thread, and clears the request.
+ *  every note-on it sees; the first one atomically captures the note with
+ *  zero locks and zero heap allocations on the audio thread, and a
+ *  message-thread timer delivers it to the callback exactly once.
  *
  *  A singleton because there is only ever one user, and threading the
  *  registry through every page → widget would force an intrusive refactor
  *  for a UI affordance that lives on a single picker. */
-class MidiLearn
+class MidiLearn : private juce::Timer
 {
 public:
     static MidiLearn& getInstance();
@@ -53,22 +55,41 @@ public:
      *  on the message thread. */
     void cancelLearn (const void* tag);
 
-    /** Audio-thread entry point.  Stashes the note number and posts a
-     *  message-thread call that runs the callback exactly once. */
-    void feedNoteOn (int noteNumber);
+    /** Audio-thread entry point.  Lock-free and allocation-free: atomically
+     *  captures the first note-on while armed so the message-thread timer
+     *  can invoke the callback once. */
+    void feedNoteOn (int noteNumber) noexcept;
 
     [[nodiscard]] bool hasPendingLearn() const noexcept
     {
-        return pending.load (std::memory_order_acquire);
+        return learnState.load (std::memory_order_acquire) == kArmed;
     }
 
-private:
-    MidiLearn() = default;
+    /** Deliver any audio-thread-captured note to the registered callback on
+     *  the message thread.  Called periodically by the internal timer while
+     *  armed; also callable directly on the message thread (e.g. in tests). */
+    void dispatchPending();
 
-    std::atomic<bool> pending { false };
-    std::mutex        mutex;
-    Callback          callback;
-    const void*       owner { nullptr };
+private:
+    static constexpr int kIdle  = -2;
+    static constexpr int kArmed = -1;
+
+    MidiLearn() = default;
+    ~MidiLearn() override;
+
+    void timerCallback() override;
+
+    /** Single-atomic state machine touched by both audio and message threads:
+     *    kIdle (-2)   : not armed, no note captured
+     *    kArmed (-1)  : armed, waiting for the next audio-thread note-on
+     *    0 .. 127     : captured note number awaiting message-thread delivery */
+    std::atomic<int> learnState { kIdle };
+
+    /** Message-/non-audio-thread-only guard for `callback` and `owner`.
+     *  NEVER locked on the audio thread. */
+    std::mutex  mutex;
+    Callback    callback;
+    const void* owner { nullptr };
 };
 
 }  // namespace vstdelayest::app

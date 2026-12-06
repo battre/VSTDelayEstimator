@@ -285,7 +285,8 @@ void AppShell::rebuildPagesForOpenProject()
             }
             case Step::Analyze:
             {
-                auto analyze = std::make_unique<ui::pages::AnalyzePage> (*project);
+                auto analyze = std::make_unique<ui::pages::AnalyzePage> (
+                    *project, &manager.getPreviewPlayer());
                 analyze->onProjectMutated = refreshSidebar;
                 page = std::move (analyze);
                 break;

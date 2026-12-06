@@ -20,10 +20,10 @@
 #include <optional>
 #include <vector>
 
-#include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "../../hosting/PreviewAudioPlayer.h"
 #include "../../measure/LegatoOnsetDetector.h"
 #include "../../measure/OnsetDetector.h"
 #include "../../measure/SustainOnsetDetector.h"
@@ -88,7 +88,8 @@ class CellInspectorWindow final : public juce::DocumentWindow
 public:
     CellInspectorWindow (juce::String                       windowTitle,
                           std::vector<CellInspectorEntry>    cells,
-                          std::function<void()>              onClose);
+                          std::function<void()>              onClose,
+                          hosting::PreviewAudioPlayer*       previewPlayer = nullptr);
 
     ~CellInspectorWindow() override;
 

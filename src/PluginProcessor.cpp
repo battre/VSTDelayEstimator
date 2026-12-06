@@ -107,6 +107,11 @@ void PluginProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     // (Kontakt + CSS Strings et al.) ticking.  Try-locked: skipped while the
     // offline measurement renderer holds the instances.
     hostedPluginManager.processLiveBlock (buffer, midiMessages);
+
+    // Mix UI preview audio (ChecksPage WAV preview, CellInspectorWindow loop
+    // audition) directly into the host output bus so we never open a second
+    // AudioDeviceManager that conflicts with ASIO / exclusive WASAPI.
+    hostedPluginManager.getPreviewPlayer().processBlock (buffer);
 }
 
 juce::AudioProcessorEditor* PluginProcessor::createEditor()

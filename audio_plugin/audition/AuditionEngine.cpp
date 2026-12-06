@@ -34,7 +34,31 @@ constexpr float kClickAmplitude     = 0.18f;
 
 AuditionEngine::AuditionEngine()
 {
-    activePhrase = defaultPhraseFor (schemas::ArticulationType::Sustain);
+    stagedPhrase = defaultPhraseFor (schemas::ArticulationType::Sustain);
+    std::scoped_lock lock (stateMutex);
+    publishSnapshotLocked();
+    activeSnapshot     = publishedSnapshot;
+    lastGenerationSeen = activeSnapshot->generation;
+}
+
+void AuditionEngine::publishSnapshotLocked()
+{
+    auto snap          = std::make_shared<Snapshot>();
+    snap->phrase       = stagedPhrase;
+    snap->prefixEvents = stagedPrefixEvents;
+    snap->resetCcs     = stagedResetCcs;
+    snap->settleMs     = stagedSettleMs;
+    snap->generation   = nextGeneration++;
+
+    if (publishedSnapshot != nullptr)
+        retiredSnapshots.push_back (std::move (publishedSnapshot));
+    publishedSnapshot = std::move (snap);
+
+    // Reclaim any retired snapshots that the audio thread is no longer holding.
+    std::erase_if (retiredSnapshots, [] (const std::shared_ptr<const Snapshot>& p)
+    {
+        return p.use_count() == 1;
+    });
 }
 
 // ── Message-thread setters ──────────────────────────────────────────────────
@@ -42,15 +66,17 @@ AuditionEngine::AuditionEngine()
 void AuditionEngine::setArticulation (const schemas::Articulation& art)
 {
     std::scoped_lock lock (stateMutex);
-    articulation = art;
-    ++generationCounter;
+    stagedPrefixEvents = art.prefix.events;
+    stagedResetCcs     = art.resetCcs;
+    stagedSettleMs     = art.prefix.settleMs;
+    publishSnapshotLocked();
 }
 
 void AuditionEngine::setPhrase (Phrase p)
 {
     std::scoped_lock lock (stateMutex);
-    phrase = std::move (p);
-    ++generationCounter;
+    stagedPhrase = std::move (p);
+    publishSnapshotLocked();
 }
 
 void AuditionEngine::setBpm (double b)
@@ -75,8 +101,7 @@ void AuditionEngine::pause()
 
 void AuditionEngine::rewind()
 {
-    std::scoped_lock lock (stateMutex);
-    ++generationCounter;  // force audio thread to re-snapshot and reset
+    rewindPending.store (true, std::memory_order_release);
 }
 
 void AuditionEngine::allNotesOff()
@@ -93,21 +118,31 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     if (sampleRate <= 0.0)
         return;
 
-    // Pull the latest snapshot if anything on the message thread bumped it.
+    // Pull the latest immutable snapshot if the message thread published one.
+    // Copying a shared_ptr here performs zero heap allocation, and the old
+    // activeSnapshot stays alive in retiredSnapshots (use_count >= 2 -> >= 1),
+    // so zero deallocation occurs on the audio thread.
     {
         std::unique_lock<std::mutex> lock (stateMutex, std::try_to_lock);
-        if (lock.owns_lock() && generationCounter != lastGenerationSeen)
+        if (lock.owns_lock()
+            && publishedSnapshot != nullptr
+            && publishedSnapshot->generation != lastGenerationSeen)
         {
-            activePhrase       = phrase;
-            activeArticulation = articulation;
-            lastGenerationSeen = generationCounter;
-
-            samplePosInLoop = 0;
-            pendingPrefix         = activeArticulation.prefix.events;
-            pendingResetCcs       = activeArticulation.resetCcs;
+            activeSnapshot         = publishedSnapshot;
+            lastGenerationSeen     = activeSnapshot->generation;
+            samplePosInLoop        = 0;
+            prefixEmitted          = false;
             settleSamplesRemaining = 0;
             clickRemainingSamples  = 0;
         }
+    }
+
+    if (rewindPending.exchange (false, std::memory_order_acq_rel))
+    {
+        samplePosInLoop        = 0;
+        prefixEmitted          = false;
+        settleSamplesRemaining = 0;
+        clickRemainingSamples  = 0;
     }
 
     // Drain a pending panic regardless of play state so Stop / Pause can
@@ -123,22 +158,22 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
         }
     }
 
-    if (! playing.load (std::memory_order_acquire))
+    if (! playing.load (std::memory_order_acquire) || activeSnapshot == nullptr)
         return;
 
+    const auto& snap = *activeSnapshot;
     const int numSamples = outBuffer.getNumSamples();
-    if (numSamples <= 0 || activePhrase.lengthBeats <= 0.0)
+    if (numSamples <= 0 || snap.phrase.lengthBeats <= 0.0)
         return;
 
     // Emit any pending prefix events at the very start of the block.
-    if (! pendingPrefix.empty() || ! pendingResetCcs.empty())
+    if (! prefixEmitted && (! snap.prefixEvents.empty() || ! snap.resetCcs.empty()))
     {
-        emitPrefix (midiOut, /*sampleOffset*/ 0);
+        emitPrefix (midiOut, /*sampleOffset*/ 0, snap);
         // Schedule a settle window before the phrase starts.
         settleSamplesRemaining = static_cast<std::int64_t> (
-            (activeArticulation.prefix.settleMs / 1000.0) * sampleRate);
-        pendingPrefix.clear();
-        pendingResetCcs.clear();
+            (snap.settleMs / 1000.0) * sampleRate);
+        prefixEmitted = true;
     }
 
     if (settleSamplesRemaining > 0)
@@ -156,7 +191,7 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     const double delaySamples   = (currentDelayMs / 1000.0) * sampleRate;
 
     const std::int64_t loopLengthSamples =
-        static_cast<std::int64_t> (activePhrase.lengthBeats * samplesPerBeat);
+        static_cast<std::int64_t> (snap.phrase.lengthBeats * samplesPerBeat);
     if (loopLengthSamples <= 0)
         return;
 
@@ -210,7 +245,7 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     for (int iteration = -1; iteration <= 1; ++iteration)
     {
         const std::int64_t iterStart = static_cast<std::int64_t> (iteration) * loopLengthSamples;
-        for (const auto& e : activePhrase.events)
+        for (const auto& e : snap.phrase.events)
         {
             const double perEventOffsetSamples =
                 (e.delayOffsetMs / 1000.0) * sampleRate;
@@ -284,16 +319,18 @@ void AuditionEngine::emitNote (juce::MidiBuffer& midiOut,
         midiOut.addEvent (juce::MidiMessage::noteOff (1, note), sampleOffset);
 }
 
-void AuditionEngine::emitPrefix (juce::MidiBuffer& midiOut, int sampleOffset)
+void AuditionEngine::emitPrefix (juce::MidiBuffer& midiOut,
+                                    int sampleOffset,
+                                    const Snapshot& snap)
 {
     int offset = sampleOffset;
-    for (const auto& r : pendingResetCcs)
+    for (const auto& r : snap.resetCcs)
     {
         midiOut.addEvent (juce::MidiMessage::controllerEvent (1, r.controller, r.value),
                             offset);
         ++offset;
     }
-    for (const auto& ev : pendingPrefix)
+    for (const auto& ev : snap.prefixEvents)
     {
         std::visit ([&] (const auto& e)
         {

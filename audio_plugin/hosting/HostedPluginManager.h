@@ -27,6 +27,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include "HostedPlugin.h"
+#include "PreviewAudioPlayer.h"
 
 namespace vstdelayest::hosting
 {
@@ -149,6 +150,12 @@ public:
         liveChannelMask.store (mask, std::memory_order_release);
     }
 
+    /** Shared host-routed preview player for ChecksPage and CellInspectorWindow.
+     *  Mixed into the host output by PluginProcessor::processBlock so preview
+     *  audio never opens a conflicting AudioDeviceManager under ASIO/WASAPI. */
+    [[nodiscard]] PreviewAudioPlayer&       getPreviewPlayer() noexcept       { return previewPlayer; }
+    [[nodiscard]] const PreviewAudioPlayer& getPreviewPlayer() const noexcept { return previewPlayer; }
+
 private:
     [[nodiscard]] HostedPlugin*       findPlugin (std::uint32_t id);
     [[nodiscard]] const HostedPlugin* findPlugin (std::uint32_t id) const;
@@ -182,6 +189,8 @@ private:
     /** Bit mask of host output channels to receive the plugin signal;
      *  see setLiveOutputChannelMask. */
     std::atomic<int>  liveChannelMask { 0b11 };
+
+    PreviewAudioPlayer previewPlayer;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (HostedPluginManager)
 };

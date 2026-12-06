@@ -74,9 +74,6 @@ ChecksPage::ChecksPage (hosting::HostedPluginManager& m, project::Project& p)
     : manager (m), project (p)
 {
     formats.registerBasicFormats();
-    deviceManager.initialiseWithDefaultDevices (0, 2);
-    deviceManager.addAudioCallback (&sourcePlayer);
-    sourcePlayer.setSource (&transport);
 
     styleField  (articulationLabel, "Articulation");
     addAndMakeVisible (articulationLabel);
@@ -202,8 +199,6 @@ ChecksPage::ChecksPage (hosting::HostedPluginManager& m, project::Project& p)
 ChecksPage::~ChecksPage()
 {
     stopPlayback();
-    sourcePlayer.setSource (nullptr);
-    deviceManager.removeAudioCallback (&sourcePlayer);
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────────
@@ -343,22 +338,28 @@ void ChecksPage::appendOutput (const juce::File& wav, const juce::String& summar
 void ChecksPage::playFile (const juce::File& f)
 {
     stopPlayback();
-    auto* reader = formats.createReaderFor (f);
-    if (reader == nullptr)
+    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0)
         return;
-    readerSource = std::make_unique<juce::AudioFormatReaderSource> (reader, true);
-    readerSource->setLooping (true);     // requested: Play loops until Stop
-    transport.setSource (readerSource.get(), 0, nullptr, reader->sampleRate);
-    transport.setPosition (0);
+
+    const int numChannels = static_cast<int> (reader->numChannels);
+    const int numSamples  = static_cast<int> (reader->lengthInSamples);
+    juce::AudioBuffer<float> buffer (numChannels, numSamples);
+    if (! reader->read (&buffer, 0, numSamples, 0, true, true))
+        return;
+
+    hosting::PreviewAudioPlayer::PlayOptions opts;
+    opts.sampleRate   = reader->sampleRate;
+    opts.startSeconds = 0.0;
+    opts.loop         = true;  // requested: Play loops until Stop
+
     waveform.setSourceFile (f);
-    transport.start();
+    manager.getPreviewPlayer().playBuffer (this, buffer, opts);
 }
 
 void ChecksPage::stopPlayback()
 {
-    transport.stop();
-    transport.setSource (nullptr);
-    readerSource.reset();
+    manager.getPreviewPlayer().stop (this);
     waveform.clear();
 }
 
@@ -546,9 +547,9 @@ void ChecksPage::runPrefix()
 // ── WaveformView ─────────────────────────────────────────────────────────────
 
 ChecksPage::WaveformView::WaveformView (ChecksPage&                  o,
-                                          juce::AudioFormatManager&     /*fmt*/,
-                                          juce::AudioTransportSource&  src)
-    : owner (o), transport (src)
+                                          juce::AudioFormatManager&    /*fmt*/,
+                                          hosting::PreviewAudioPlayer& player)
+    : owner (o), previewPlayer (player)
 {
     setOpaque (true);
 }
@@ -560,7 +561,8 @@ ChecksPage::WaveformView::~WaveformView()
 
 void ChecksPage::WaveformView::setSourceFile (const juce::File& f)
 {
-    if (auto* reader = owner.formats.createReaderFor (f))
+    if (std::unique_ptr<juce::AudioFormatReader> reader (owner.formats.createReaderFor (f));
+        reader != nullptr)
     {
         sourceLengthSeconds = static_cast<double> (reader->lengthInSamples)
                                  / juce::jmax (1.0, reader->sampleRate);
@@ -622,12 +624,12 @@ void ChecksPage::WaveformView::paint (juce::Graphics& g)
                       juce::Justification::topLeft);
     }
 
-    // Play cursor: only show while transport is running so a paused view
-    // doesn't display a stale line in the middle of the waveform.
-    if (transport.isPlaying() && sourceLengthSeconds > 0.0)
+    // Play cursor: only show while preview playback is running so a paused
+    // view doesn't display a stale line in the middle of the waveform.
+    if (previewPlayer.isPlaying (&owner) && sourceLengthSeconds > 0.0)
     {
         const auto fullArea = getLocalBounds().reduced (4);
-        const double pos = std::fmod (transport.getCurrentPosition(),
+        const double pos = std::fmod (previewPlayer.getPositionSeconds (&owner),
                                           sourceLengthSeconds);
         const double frac = juce::jlimit (0.0, 1.0, pos / sourceLengthSeconds);
         const int x = fullArea.getX()

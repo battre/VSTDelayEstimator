@@ -23,8 +23,12 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include <juce_core/juce_core.h>
 
@@ -88,6 +92,189 @@ TEST (OfflineRenderer, ThrowsOnZeroSamples)
     EXPECT_THROW (vstdelayest::measure::OfflineRenderer::render (
                        mgr, /*pluginId*/ 1u, empty, /*totalSamples*/ 0, {}),
                    vstdelayest::measure::OfflineRenderError);
+}
+
+namespace
+{
+
+class OfflineSpyPlugin final : public juce::AudioPluginInstance
+{
+public:
+    explicit OfflineSpyPlugin (bool throwInProcess = false)
+        : juce::AudioPluginInstance (BusesProperties()
+                                         .withOutput ("Out", juce::AudioChannelSet::stereo(), true)),
+          shouldThrowInProcess (throwInProcess)
+    {
+    }
+
+    const juce::String getName() const override { return "OfflineSpyPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name              = "OfflineSpyPlugin";
+        d.pluginFormatName  = "OfflineSpyFormat";
+        d.isInstrument      = true;
+        d.numInputChannels  = 0;
+        d.numOutputChannels = 2;
+    }
+
+    void prepareToPlay (double sampleRate, int blockSize) override
+    {
+        prepareHistory.emplace_back (sampleRate, blockSize);
+    }
+
+    void releaseResources() override {}
+
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
+    {
+        sawNonRealtimeInProcess = isNonRealtime();
+        if (shouldThrowInProcess)
+            throw std::runtime_error ("simulated processBlock crash");
+        buffer.clear();
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+    bool                                  shouldThrowInProcess    { false };
+    bool                                  sawNonRealtimeInProcess { false };
+    std::vector<std::pair<double, int>>   prepareHistory;
+};
+
+class OfflineSpyFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "OfflineSpyFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("offlinespy://"); }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription& desc,
+                               double, int,
+                               PluginCreationCallback cb) override
+    {
+        if (desc.pluginFormatName == "OfflineSpyFormat")
+            cb (std::make_unique<OfflineSpyPlugin> (desc.fileOrIdentifier == "offlinespy://throw"), {});
+        else
+            cb (nullptr, "unsupported");
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+};
+
+juce::PluginDescription makeOfflineSpyDesc (bool throwInProcess = false)
+{
+    juce::PluginDescription d;
+    d.name              = "OfflineSpyPlugin";
+    d.pluginFormatName  = "OfflineSpyFormat";
+    d.fileOrIdentifier  = throwInProcess ? "offlinespy://throw" : "offlinespy://ok";
+    d.isInstrument      = true;
+    d.numInputChannels  = 0;
+    d.numOutputChannels = 2;
+    return d;
+}
+
+}  // namespace
+
+TEST (OfflineRenderer, RestoresLiveSampleRateAndBlockSizeAfterDifferentOfflineRender)
+{
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<OfflineSpyFormat>());
+    mgr.prepareToPlay (44100.0, 256);
+
+    const auto id = mgr.loadPlugin (makeOfflineSpyDesc());
+    ASSERT_NE (id, 0u);
+    auto* spy = dynamic_cast<OfflineSpyPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (spy, nullptr);
+    spy->prepareHistory.clear();
+
+    juce::MidiBuffer midi;
+    vstdelayest::measure::OfflineRenderer::Options opts;
+    opts.sampleRate  = 48000.0;
+    opts.blockSize   = 64;
+    opts.numChannels = 2;
+
+    const auto rendered = vstdelayest::measure::OfflineRenderer::render (mgr, id, midi, 256, opts);
+    EXPECT_EQ (rendered.getNumSamples(), 256);
+    EXPECT_TRUE (spy->sawNonRealtimeInProcess);
+    EXPECT_FALSE (spy->isNonRealtime());
+
+    ASSERT_EQ (spy->prepareHistory.size(), 2u);
+    EXPECT_DOUBLE_EQ (spy->prepareHistory[0].first, 48000.0);
+    EXPECT_EQ        (spy->prepareHistory[0].second, 64);
+    EXPECT_DOUBLE_EQ (spy->prepareHistory[1].first, 44100.0);
+    EXPECT_EQ        (spy->prepareHistory[1].second, 256);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (OfflineRenderer, RestoresLiveSampleRateAndBlockSizeWhenProcessBlockThrows)
+{
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<OfflineSpyFormat>());
+    mgr.prepareToPlay (44100.0, 256);
+
+    const auto id = mgr.loadPlugin (makeOfflineSpyDesc (/*throwInProcess*/ true));
+    ASSERT_NE (id, 0u);
+    auto* spy = dynamic_cast<OfflineSpyPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (spy, nullptr);
+    spy->prepareHistory.clear();
+
+    juce::MidiBuffer midi;
+    vstdelayest::measure::OfflineRenderer::Options opts;
+    opts.sampleRate = 96000.0;
+    opts.blockSize  = 128;
+
+    EXPECT_THROW (vstdelayest::measure::OfflineRenderer::render (mgr, id, midi, 256, opts),
+                   vstdelayest::measure::OfflineRenderError);
+
+    EXPECT_FALSE (spy->isNonRealtime());
+    ASSERT_EQ (spy->prepareHistory.size(), 2u);
+    EXPECT_DOUBLE_EQ (spy->prepareHistory[0].first, 96000.0);
+    EXPECT_EQ        (spy->prepareHistory[0].second, 128);
+    EXPECT_DOUBLE_EQ (spy->prepareHistory[1].first, 44100.0);
+    EXPECT_EQ        (spy->prepareHistory[1].second, 256);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (OfflineRenderer, SkipsReprepareWhenOfflineMatchesLiveSettings)
+{
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<OfflineSpyFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    const auto id = mgr.loadPlugin (makeOfflineSpyDesc());
+    ASSERT_NE (id, 0u);
+    auto* spy = dynamic_cast<OfflineSpyPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (spy, nullptr);
+    spy->prepareHistory.clear();
+
+    juce::MidiBuffer midi;
+    vstdelayest::measure::OfflineRenderer::Options opts;
+    opts.sampleRate = 48000.0;
+    opts.blockSize  = 64;
+
+    ASSERT_NO_THROW (vstdelayest::measure::OfflineRenderer::render (mgr, id, midi, 128, opts));
+    EXPECT_TRUE (spy->prepareHistory.empty());
+    EXPECT_FALSE (spy->isNonRealtime());
+
+    mgr.unloadPlugin (id);
 }
 
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────

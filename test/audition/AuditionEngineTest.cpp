@@ -14,8 +14,10 @@
  *  You should have received a copy of the GNU General Public License
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -216,4 +218,79 @@ TEST (AuditionEngine, NegativeDelayWrappingAcrossLoopBoundaryEmitsEvent)
 
     const std::vector<std::int64_t> expected { 91200, kLoopSamples + 91200 };
     EXPECT_EQ (noteOnSamples, expected);
+}
+
+TEST (AuditionEngine, ConcurrentConfigUpdatesWhileProcessingAreSafe)
+{
+    AuditionEngine engine;
+    engine.setBpm (120.0);
+    engine.play();
+
+    std::atomic<bool> stop { false };
+    std::atomic<int>  blocksProcessed { 0 };
+
+    std::thread audioThread ([&]
+    {
+        juce::AudioBuffer<float> buf (2, 128);
+        juce::MidiBuffer midi;
+        while (! stop.load (std::memory_order_acquire))
+        {
+            buf.clear();
+            midi.clear();
+            engine.processBlock (buf, midi, kSampleRate);
+            blocksProcessed.fetch_add (1, std::memory_order_relaxed);
+        }
+    });
+
+    for (int i = 0; i < 200; ++i)
+    {
+        Articulation art = makeSilentArticulation();
+        art.prefix.settleMs = 5.0;
+        art.resetCcs.push_back (vstdelayest::schemas::ResetCc { .controller = 11, .value = 100, .comment = {} });
+        art.prefix.events.push_back (vstdelayest::schemas::NoteEvent { .channel = 1, .note = 24 + (i % 12), .velocity = 100, .comment = {} });
+        engine.setArticulation (art);
+
+        Phrase p;
+        p.lengthBeats = 2.0;
+        p.events.push_back (PhraseEvent { .beats = 0.0, .noteOn = true,  .note = 60 + (i % 12), .velocity = 90 });
+        p.events.push_back (PhraseEvent { .beats = 1.0, .noteOn = false, .note = 60 + (i % 12), .velocity = 0 });
+        engine.setPhrase (std::move (p));
+
+        if (i % 10 == 0)
+            engine.rewind();
+    }
+
+    stop.store (true, std::memory_order_release);
+    audioThread.join();
+
+    EXPECT_GT (blocksProcessed.load (std::memory_order_relaxed), 0);
+
+    // After the storm, install a final deterministic phrase and verify it plays.
+    Articulation finalArt = makeSilentArticulation();
+    finalArt.prefix.settleMs = 0.0;
+    finalArt.resetCcs.push_back (vstdelayest::schemas::ResetCc { .controller = 7, .value = 127, .comment = {} });
+    engine.setArticulation (finalArt);
+
+    Phrase finalPhrase;
+    finalPhrase.lengthBeats = 4.0;
+    finalPhrase.events.push_back (PhraseEvent { .beats = 0.0, .noteOn = true, .note = 72, .velocity = 110 });
+    engine.setPhrase (finalPhrase);
+
+    juce::AudioBuffer<float> out (2, 256);
+    out.clear();
+    juce::MidiBuffer midi;
+    engine.processBlock (out, midi, kSampleRate);
+
+    bool sawResetCc = false;
+    bool sawNote72  = false;
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        if (m.isControllerOfType (7) && m.getControllerValue() == 127)
+            sawResetCc = true;
+        if (m.isNoteOn() && m.getNoteNumber() == 72)
+            sawNote72 = true;
+    }
+    EXPECT_TRUE (sawResetCc);
+    EXPECT_TRUE (sawNote72);
 }
