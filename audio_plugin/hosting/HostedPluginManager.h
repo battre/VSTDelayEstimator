@@ -88,8 +88,8 @@ public:
     /** Stop all loaded instances. */
     void releaseResources();
 
-    [[nodiscard]] double getCurrentSampleRate() const noexcept { return currentSampleRate; }
-    [[nodiscard]] int    getCurrentBlockSize()  const noexcept { return currentBlockSize;  }
+    [[nodiscard]] double getCurrentSampleRate() const noexcept { return currentSampleRate.load (std::memory_order_acquire); }
+    [[nodiscard]] int    getCurrentBlockSize()  const noexcept { return currentBlockSize.load  (std::memory_order_acquire); }
 
     // ── State save / restore ──────────────────────────────────────────────────
 
@@ -159,17 +159,18 @@ private:
     std::vector<std::unique_ptr<HostedPlugin>>              plugins;
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> instances;
 
-    double currentSampleRate { 48000.0 };
-    int    currentBlockSize  { 64 };
+    std::atomic<double> currentSampleRate { 48000.0 };
+    std::atomic<int>    currentBlockSize  { 64 };
 
     std::uint32_t nextId { 1 };
 
-    /** Serialises calls into hosted instances' processBlock between the
-     *  audio thread (idle drive from PluginProcessor) and the offline
-     *  measurement renderer (message thread, holding the lock for the
-     *  duration of a render). */
+    /** Serialises calls into hosted instances' processBlock / prepareToPlay /
+     *  releaseResources between the audio thread (idle drive from
+     *  PluginProcessor), host prepare/release callbacks, plugin load/unload,
+     *  and the offline measurement renderer. */
     std::mutex processMutex;
     juce::AudioBuffer<float> idleScratch;
+    juce::MidiBuffer         liveMidiScratch;
 
     /** When set, `processLiveBlock` skips driving the hosted plugin — used
      *  by MeasurePage while a measurement run is active and the user has

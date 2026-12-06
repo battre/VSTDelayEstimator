@@ -23,8 +23,11 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <thread>
+#include <vector>
 
 #include <juce_core/juce_core.h>
 
@@ -81,6 +84,148 @@ juce::AudioBuffer<float> renderProbePhrase (vstdelayest::hosting::HostedPluginMa
     opts.blockSize   = 64;
     opts.numChannels = 2;
     return vstdelayest::measure::OfflineRenderer::render (mgr, id, midi, totalSamples, opts);
+}
+
+/** Minimal spy AudioPluginInstance that records block sizes, channel counts,
+ *  prepare/release invocations, and whether the incoming audio buffer was clean. */
+class SpyPlugin final : public juce::AudioPluginInstance
+{
+public:
+    SpyPlugin (int inCh, int outCh)
+        : juce::AudioPluginInstance (makeBuses (inCh, outCh))
+    {
+    }
+
+    const juce::String getName() const override { return "SpyPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name              = "SpyPlugin";
+        d.pluginFormatName  = "SpyFormat";
+        d.isInstrument      = true;
+        d.numInputChannels  = getTotalNumInputChannels();
+        d.numOutputChannels = getTotalNumOutputChannels();
+    }
+
+    void prepareToPlay (double sampleRate, int blockSize) override
+    {
+        lastPrepareSampleRate.store (sampleRate, std::memory_order_release);
+        lastPrepareBlockSize.store  (blockSize,  std::memory_order_release);
+        prepareCount.fetch_add (1, std::memory_order_acq_rel);
+    }
+
+    void releaseResources() override
+    {
+        releaseCount.fetch_add (1, std::memory_order_acq_rel);
+    }
+
+    void processBlock (juce::AudioBuffer<float>& buffer,
+                       juce::MidiBuffer&         midi) override
+    {
+        const int numCh      = buffer.getNumChannels();
+        const int numSamples = buffer.getNumSamples();
+        observedNumChannels.push_back (numCh);
+        observedNumSamples.push_back  (numSamples);
+
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            const float* rd = buffer.getReadPointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+                if (rd[i] != 0.0f)
+                    sawNonZeroInput = true;
+        }
+
+        // Write non-zero audio to every channel so any uncleared tail in a
+        // subsequent block would be detected.
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            float* wr = buffer.getWritePointer (ch);
+            for (int i = 0; i < numSamples; ++i)
+                wr[i] = 0.25f;
+        }
+
+        midiEventsReceived += midi.getNumEvents();
+        midi.clear();
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+    std::vector<int>    observedNumSamples;
+    std::vector<int>    observedNumChannels;
+    bool                sawNonZeroInput       { false };
+    int                 midiEventsReceived    { 0 };
+    std::atomic<int>    prepareCount          { 0 };
+    std::atomic<int>    releaseCount          { 0 };
+    std::atomic<double> lastPrepareSampleRate { 0.0 };
+    std::atomic<int>    lastPrepareBlockSize  { 0 };
+
+private:
+    static BusesProperties makeBuses (int inCh, int outCh)
+    {
+        BusesProperties props;
+        if (inCh > 0)
+            props = props.withInput  ("In",  juce::AudioChannelSet::discreteChannels (inCh),  true);
+        if (outCh > 0)
+            props = props.withOutput ("Out", juce::AudioChannelSet::discreteChannels (outCh), true);
+        return props;
+    }
+};
+
+class SpyPluginFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "SpyFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& fileOrIdentifier) override
+    {
+        return fileOrIdentifier.startsWith ("spy://");
+    }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&,
+                              const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription& desc,
+                               double,
+                               int,
+                               PluginCreationCallback callback) override
+    {
+        if (desc.pluginFormatName == "SpyFormat")
+            callback (std::make_unique<SpyPlugin> (desc.numInputChannels, desc.numOutputChannels), {});
+        else
+            callback (nullptr, "unsupported format");
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override
+    {
+        return false;
+    }
+};
+
+juce::PluginDescription makeSpyDesc (int inCh, int outCh)
+{
+    juce::PluginDescription d;
+    d.name              = "SpyPlugin";
+    d.pluginFormatName  = "SpyFormat";
+    d.fileOrIdentifier  = "spy://plugin";
+    d.isInstrument      = true;
+    d.numInputChannels  = inCh;
+    d.numOutputChannels = outCh;
+    return d;
 }
 
 }  // namespace
@@ -148,6 +293,110 @@ TEST (HostedPluginManager, MarkCrashedOnUnknownIdIsNoOp)
 {
     vstdelayest::hosting::HostedPluginManager mgr;
     EXPECT_NO_THROW (mgr.markCrashed (777u));
+}
+
+TEST (HostedPluginManager, ProcessLiveBlockPassesExactNumSamplesAfterLargerBlock)
+{
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<SpyPluginFormat>());
+    mgr.prepareToPlay (48'000.0, 512);
+
+    const auto id = mgr.loadPlugin (makeSpyDesc (0, 2));
+    ASSERT_NE (id, 0u);
+    auto* spy = dynamic_cast<SpyPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (spy, nullptr);
+
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn (1, 60, juce::uint8 { 100 }), 10);
+
+    // First process a larger block (512 samples), then a smaller block (64 samples).
+    juce::AudioBuffer<float> bigBuf (2, 512);
+    bigBuf.clear();
+    mgr.processLiveBlock (bigBuf, midi);
+
+    juce::AudioBuffer<float> smallBuf (2, 64);
+    smallBuf.clear();
+    mgr.processLiveBlock (smallBuf, midi);
+
+    ASSERT_EQ (spy->observedNumSamples.size(), 2u);
+    EXPECT_EQ (spy->observedNumSamples[0], 512);
+    EXPECT_EQ (spy->observedNumSamples[1], 64);
+    EXPECT_FALSE (spy->sawNonZeroInput);
+    EXPECT_EQ (spy->midiEventsReceived, 2);
+
+    // Verify output was mixed into smallBuf.
+    EXPECT_NEAR (smallBuf.getSample (0, 0), 0.25f, 1e-6f);
+    EXPECT_NEAR (smallBuf.getSample (1, 63), 0.25f, 1e-6f);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (HostedPluginManager, ProcessLiveBlockProvidesEnoughChannelsForInputsAndOutputs)
+{
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<SpyPluginFormat>());
+    mgr.prepareToPlay (48'000.0, 128);
+
+    // Plugin with more inputs than outputs (inCh = 6, outCh = 2).
+    const auto idInHeavy = mgr.loadPlugin (makeSpyDesc (6, 2));
+    ASSERT_NE (idInHeavy, 0u);
+    auto* spyIn = dynamic_cast<SpyPlugin*> (mgr.getPluginInstance (idInHeavy));
+    ASSERT_NE (spyIn, nullptr);
+
+    // Plugin with more than 2 outputs (inCh = 0, outCh = 8).
+    const auto idOutHeavy = mgr.loadPlugin (makeSpyDesc (0, 8));
+    ASSERT_NE (idOutHeavy, 0u);
+    auto* spyOut = dynamic_cast<SpyPlugin*> (mgr.getPluginInstance (idOutHeavy));
+    ASSERT_NE (spyOut, nullptr);
+
+    juce::AudioBuffer<float> outBuf (2, 64);
+    outBuf.clear();
+    juce::MidiBuffer midi;
+    mgr.processLiveBlock (outBuf, midi);
+
+    ASSERT_EQ (spyIn->observedNumChannels.size(), 1u);
+    EXPECT_GE (spyIn->observedNumChannels[0], 6);
+    EXPECT_EQ (spyIn->observedNumSamples[0], 64);
+    EXPECT_FALSE (spyIn->sawNonZeroInput);
+
+    ASSERT_EQ (spyOut->observedNumChannels.size(), 1u);
+    EXPECT_GE (spyOut->observedNumChannels[0], 8);
+    EXPECT_EQ (spyOut->observedNumSamples[0], 64);
+    EXPECT_FALSE (spyOut->sawNonZeroInput);
+
+    mgr.unloadPlugin (idOutHeavy);
+    mgr.unloadPlugin (idInHeavy);
+}
+
+TEST (HostedPluginManager, PrepareAndReleaseAreSafeOffMessageThread)
+{
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<SpyPluginFormat>());
+
+    const auto id = mgr.loadPlugin (makeSpyDesc (2, 2));
+    ASSERT_NE (id, 0u);
+    auto* spy = dynamic_cast<SpyPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (spy, nullptr);
+
+    const int initialPrepares = spy->prepareCount.load (std::memory_order_acquire);
+    const int initialReleases = spy->releaseCount.load (std::memory_order_acquire);
+
+    // DAWs may call prepareToPlay / releaseResources from non-message threads.
+    std::thread worker ([&mgr]
+    {
+        mgr.prepareToPlay (96'000.0, 256);
+        mgr.releaseResources();
+    });
+    worker.join();
+
+    EXPECT_EQ (mgr.getCurrentSampleRate(), 96'000.0);
+    EXPECT_EQ (mgr.getCurrentBlockSize(), 256);
+    EXPECT_EQ (spy->prepareCount.load (std::memory_order_acquire), initialPrepares + 1);
+    EXPECT_EQ (spy->releaseCount.load (std::memory_order_acquire), initialReleases + 1);
+    EXPECT_EQ (spy->lastPrepareSampleRate.load (std::memory_order_acquire), 96'000.0);
+    EXPECT_EQ (spy->lastPrepareBlockSize.load  (std::memory_order_acquire), 256);
+
+    mgr.unloadPlugin (id);
 }
 
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────

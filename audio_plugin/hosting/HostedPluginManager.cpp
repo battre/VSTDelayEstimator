@@ -27,6 +27,7 @@ HostedPluginManager::HostedPluginManager()
 #if JUCE_PLUGINHOST_AU
     formatManager.addFormat (std::make_unique<juce::AudioUnitPluginFormat>());
 #endif
+    liveMidiScratch.ensureSize (2048);
 }
 
 HostedPluginManager::~HostedPluginManager() = default;
@@ -43,10 +44,13 @@ std::uint32_t HostedPluginManager::loadPlugin (const juce::PluginDescription& de
         return 0;
     }
 
+    const double sampleRate = currentSampleRate.load (std::memory_order_acquire);
+    const int    blockSize  = currentBlockSize.load  (std::memory_order_acquire);
+
     juce::String errorMessage;
     auto instance = formatManager.createPluginInstance (desc,
-                                                         currentSampleRate,
-                                                         currentBlockSize,
+                                                         sampleRate,
+                                                         blockSize,
                                                          errorMessage);
     if (instance == nullptr)
     {
@@ -77,7 +81,7 @@ std::uint32_t HostedPluginManager::loadPlugin (const juce::PluginDescription& de
         }
     }
 
-    instance->prepareToPlay (currentSampleRate, currentBlockSize);
+    instance->prepareToPlay (sampleRate, blockSize);
 
     const auto id = nextId++;
 
@@ -95,8 +99,25 @@ std::uint32_t HostedPluginManager::loadPlugin (const juce::PluginDescription& de
         // currently holding and leave a half-constructed AudioProcessor
         // in the vector.  Take the same mutex the audio thread tries to
         // grab — it'll back off cleanly via try_to_lock during this
-        // brief window.
+        // brief window.  Also pre-grow `idleScratch` here so the audio
+        // thread does not have to allocate for a higher-channel plugin.
         std::lock_guard<std::mutex> lock (processMutex);
+        const int neededCh = std::max ({ 2,
+                                         instance->getTotalNumInputChannels(),
+                                         instance->getTotalNumOutputChannels(),
+                                         idleScratch.getNumChannels() });
+        const int neededSamples = std::max ({ currentBlockSize.load (std::memory_order_acquire),
+                                              idleScratch.getNumSamples(),
+                                              1 });
+        if (idleScratch.getNumChannels() < neededCh
+            || idleScratch.getNumSamples() < neededSamples)
+        {
+            idleScratch.setSize (neededCh,
+                                 neededSamples,
+                                 /*keepExistingContent*/ false,
+                                 /*clearExtraSpace*/   true,
+                                 /*avoidReallocating*/ false);
+        }
         plugins.push_back   (std::move (data));
         instances.push_back (std::move (instance));
     }
@@ -182,11 +203,12 @@ const HostedPlugin* HostedPluginManager::getPluginData (std::uint32_t id) const
 
 void HostedPluginManager::prepareToPlay (double sampleRate, int blockSize)
 {
-    jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+    std::lock_guard<std::mutex> lock (processMutex);
 
-    currentSampleRate = sampleRate;
-    currentBlockSize  = blockSize;
+    currentSampleRate.store (sampleRate, std::memory_order_release);
+    currentBlockSize.store  (blockSize,  std::memory_order_release);
 
+    int maxCh = 2;
     for (auto& inst : instances)
     {
         try { inst->prepareToPlay (sampleRate, blockSize); }
@@ -195,12 +217,23 @@ void HostedPluginManager::prepareToPlay (double sampleRate, int blockSize)
             juce::Logger::writeToLog ("HostedPluginManager: prepareToPlay threw for "
                                        + inst->getName());
         }
+        maxCh = std::max ({ maxCh,
+                            inst->getTotalNumInputChannels(),
+                            inst->getTotalNumOutputChannels() });
     }
+
+    const int neededSamples = std::max (blockSize, 1);
+    idleScratch.setSize (std::max (maxCh, idleScratch.getNumChannels()),
+                         std::max (neededSamples, idleScratch.getNumSamples()),
+                         /*keepExistingContent*/ false,
+                         /*clearExtraSpace*/   true,
+                         /*avoidReallocating*/ true);
+    liveMidiScratch.ensureSize (2048);
 }
 
 void HostedPluginManager::releaseResources()
 {
-    jassert (juce::MessageManager::getInstance()->isThisTheMessageThread());
+    std::lock_guard<std::mutex> lock (processMutex);
 
     for (auto& inst : instances)
     {
@@ -295,23 +328,34 @@ void HostedPluginManager::processLiveBlock (juce::AudioBuffer<float>& outBuffer,
 
     for (auto& inst : instances)
     {
-        const int numCh = std::max (2, inst->getTotalNumOutputChannels());
+        const int numCh = std::max ({ 2,
+                                      inst->getTotalNumInputChannels(),
+                                      inst->getTotalNumOutputChannels() });
         if (idleScratch.getNumChannels() < numCh
             || idleScratch.getNumSamples() < numSamples)
         {
             idleScratch.setSize (std::max (numCh, idleScratch.getNumChannels()),
-                                  std::max (numSamples, idleScratch.getNumSamples()),
-                                  /*keepExistingContent*/ false,
-                                  /*clearExtraSpace*/   true,
-                                  /*avoidReallocating*/ false);
+                                 std::max (numSamples, idleScratch.getNumSamples()),
+                                 /*keepExistingContent*/ false,
+                                 /*clearExtraSpace*/   true,
+                                 /*avoidReallocating*/ false);
         }
-        idleScratch.clear (0, numSamples);
 
-        // processBlock mutates the MIDI buffer, so hand the plugin its own copy.
-        juce::MidiBuffer perInstanceMidi (midi);
+        // Hand the plugin a non-owning sub-view sized to exactly (numCh, numSamples)
+        // so smaller host blocks never process stale tail samples in idleScratch.
+        juce::AudioBuffer<float> blockView (idleScratch.getArrayOfWritePointers(),
+                                            numCh,
+                                            numSamples);
+        blockView.clear();
+
+        // processBlock mutates the MIDI buffer, so reuse our pre-allocated
+        // scratch buffer instead of allocating a fresh MidiBuffer every block.
+        liveMidiScratch.clear();
+        for (const auto meta : midi)
+            liveMidiScratch.addEvent (meta.data, meta.numBytes, meta.samplePosition);
         try
         {
-            inst->processBlock (idleScratch, perInstanceMidi);
+            inst->processBlock (blockView, liveMidiScratch);
         }
         catch (...)
         {
@@ -328,7 +372,7 @@ void HostedPluginManager::processLiveBlock (juce::AudioBuffer<float>& outBuffer,
         // outputs are summed to mono and folded into that single host
         // channel so users don't lose half the stereo image — the
         // overlay case is a straight per-channel mix.
-        const int srcCh = std::min (idleScratch.getNumChannels(), 2);
+        const int srcCh = std::min (blockView.getNumChannels(), 2);
         const int mask  = liveChannelMask.load (std::memory_order_acquire);
         const bool toL  = (mask & 0b01) != 0;
         const bool toR  = (mask & 0b10) != 0;
@@ -345,13 +389,13 @@ void HostedPluginManager::processLiveBlock (juce::AudioBuffer<float>& outBuffer,
                 // Sum every available plugin output channel into this
                 // destination with 1/N gain.
                 for (int src = 0; src < srcCh; ++src)
-                    outBuffer.addFrom (dst, 0, idleScratch, src, 0,
+                    outBuffer.addFrom (dst, 0, blockView, src, 0,
                                           numSamples, monoGain);
             }
             else
             {
                 const int src = std::min (dst, srcCh - 1);
-                outBuffer.addFrom (dst, 0, idleScratch, src, 0, numSamples);
+                outBuffer.addFrom (dst, 0, blockView, src, 0, numSamples);
             }
         }
     }
