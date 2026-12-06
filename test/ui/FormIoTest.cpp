@@ -26,6 +26,9 @@
 #include <audio_plugin/io/YamlIO.h>
 #include <audio_plugin/schemas/Articulation.h>
 #include <audio_plugin/ui/pages/ArticulationFormIo.h>
+#include <audio_plugin/ui/widgets/LegatoOnsetDetectorPicker.h>
+#include <audio_plugin/ui/widgets/OnsetDetectorPicker.h>
+#include <audio_plugin/ui/widgets/SustainOnsetDetectorPicker.h>
 
 namespace
 {
@@ -213,5 +216,130 @@ TEST (ArticulationFormIo, SaveDropsLegatoBlockWhenFormSwitchesAwayFromLegato)
     const auto reloaded = ui::pages::ArticulationFormIo::load (path);
     EXPECT_EQ   (reloaded.type, schemas::ArticulationType::Sustain);
     EXPECT_FALSE (reloaded.legato.has_value());
+}
+
+// ── OnsetDetectorPicker round-trip preservation ──────────────────────────────
+
+TEST (LegatoOnsetDetectorPicker, RoundTripPreservesUnexposedFieldsAndBalanceThreshold)
+{
+    using namespace vstdelayest;
+    ui::widgets::LegatoOnsetDetectorPicker picker (/*includeAuto*/ false);
+
+    schemas::LegatoOnsetConfig in;
+    in.kind                    = "harmonic_energy_balance";
+    in.pitchConfidence         = 0.65f;
+    in.arrivalCentsTolerance   = 18.0f;
+    in.arrivalSustainMs        = 65;
+    in.departureCentsTolerance = 32.0f;
+    in.slopeDtPeakFraction     = 0.42f;
+    in.spectralFftSize         = 4096;
+    in.spectralHopSize         = 512;
+    in.numHarmonics            = 8;
+    in.bandwidthCents          = 35.0f;
+    in.fluxDtPeakFraction      = 0.27f;
+    in.balanceThreshold        = 0.68f;
+
+    picker.setFromSchema (in);
+
+    // Selecting HarmonicEnergyBalance exposes the BalanceThreshold slider,
+    // so preferred height should exceed PitchMidpointCrossing (which has no
+    // parameter sliders).
+    const int balanceHeight = picker.getPreferredHeight();
+    picker.setKind (measure::LegatoOnsetDetectorKind::PitchMidpointCrossing);
+    const int midpointHeight = picker.getPreferredHeight();
+    EXPECT_GT (balanceHeight, midpointHeight);
+    picker.setKind (measure::LegatoOnsetDetectorKind::HarmonicEnergyBalance);
+
+    const auto out = picker.toSchema();
+    EXPECT_EQ       (out.kind,                    in.kind);
+    EXPECT_FLOAT_EQ (out.pitchConfidence,         in.pitchConfidence);
+    EXPECT_FLOAT_EQ (out.arrivalCentsTolerance,   in.arrivalCentsTolerance);
+    EXPECT_EQ       (out.arrivalSustainMs,        in.arrivalSustainMs);
+    EXPECT_FLOAT_EQ (out.departureCentsTolerance, in.departureCentsTolerance);
+    EXPECT_FLOAT_EQ (out.slopeDtPeakFraction,     in.slopeDtPeakFraction);
+    EXPECT_EQ       (out.spectralFftSize,         in.spectralFftSize);
+    EXPECT_EQ       (out.spectralHopSize,         in.spectralHopSize);
+    EXPECT_EQ       (out.numHarmonics,            in.numHarmonics);
+    EXPECT_FLOAT_EQ (out.bandwidthCents,          in.bandwidthCents);
+    EXPECT_FLOAT_EQ (out.fluxDtPeakFraction,      in.fluxDtPeakFraction);
+    EXPECT_FLOAT_EQ (out.balanceThreshold,        in.balanceThreshold);
+
+    const auto params = picker.getParams();
+    EXPECT_FLOAT_EQ (params.balanceThreshold, in.balanceThreshold);
+    EXPECT_FLOAT_EQ (params.pitchConfidence,  in.pitchConfidence);
+    EXPECT_EQ       (params.spectralFftSize,  in.spectralFftSize);
+    EXPECT_EQ       (params.numHarmonics,     in.numHarmonics);
+}
+
+TEST (OnsetDetectorPicker, RoundTripPreservesUnexposedFields)
+{
+    using namespace vstdelayest;
+    ui::widgets::OnsetDetectorPicker picker (/*includeAuto*/ false);
+
+    schemas::ShortOnsetConfig in;
+    in.kind                    = "spectral_flux";
+    in.absoluteDbfs            = -35.0f;
+    in.peakRelativeDbBelowPeak = -14.0f;
+    in.rmsWindowMs             = 6;
+    in.rmsHopMs                = 3;      // custom, not rmsWindowMs / 3
+    in.rmsRiseRatio            = 3.25;   // unexposed
+    in.rmsDtPeakFraction       = 0.45;
+    in.rmsPeakFloorDb          = -24.0;
+    in.spectralFftSize         = 2048;   // unexposed
+    in.spectralHopSize         = 512;    // unexposed
+    in.spectralFluxRiseFactor  = 2.5;
+    in.hfcRiseFactor           = 3.0;
+    in.highPassCutoffHz        = 250.0;
+
+    picker.setFromSchema (in);
+    const auto out = picker.toSchema();
+
+    EXPECT_EQ       (out.kind,                    in.kind);
+    EXPECT_FLOAT_EQ (out.absoluteDbfs,            in.absoluteDbfs);
+    EXPECT_FLOAT_EQ (out.peakRelativeDbBelowPeak, in.peakRelativeDbBelowPeak);
+    EXPECT_EQ       (out.rmsWindowMs,             in.rmsWindowMs);
+    EXPECT_EQ       (out.rmsHopMs,                in.rmsHopMs);
+    EXPECT_DOUBLE_EQ (out.rmsRiseRatio,           in.rmsRiseRatio);
+    EXPECT_DOUBLE_EQ (out.rmsDtPeakFraction,      in.rmsDtPeakFraction);
+    EXPECT_DOUBLE_EQ (out.rmsPeakFloorDb,         in.rmsPeakFloorDb);
+    EXPECT_EQ       (out.spectralFftSize,         in.spectralFftSize);
+    EXPECT_EQ       (out.spectralHopSize,         in.spectralHopSize);
+    EXPECT_DOUBLE_EQ (out.spectralFluxRiseFactor, in.spectralFluxRiseFactor);
+    EXPECT_DOUBLE_EQ (out.hfcRiseFactor,          in.hfcRiseFactor);
+    EXPECT_DOUBLE_EQ (out.highPassCutoffHz,       in.highPassCutoffHz);
+}
+
+TEST (SustainOnsetDetectorPicker, RoundTripPreservesUnexposedFields)
+{
+    using namespace vstdelayest;
+    ui::widgets::SustainOnsetDetectorPicker picker (/*includeAuto*/ false);
+
+    schemas::SustainOnsetConfig in;
+    in.kind                  = "spectral_flux_peak";
+    in.rmsWindowMs           = 16;     // unexposed
+    in.sustainPercent        = 0.85f;
+    in.rmsDtPeakFraction     = 0.40f;
+    in.rmsPeakFloorDb        = -36.0f;
+    in.pitchConfidence       = 0.72f;  // unexposed
+    in.arrivalCentsTolerance = 35.0f;
+    in.arrivalSustainMs      = 80;
+    in.spectralFftSize       = 4096;   // unexposed
+    in.spectralHopSize       = 512;    // unexposed
+    in.fluxDtPeakFraction    = 0.35f;
+
+    picker.setFromSchema (in);
+    const auto out = picker.toSchema();
+
+    EXPECT_EQ       (out.kind,                  in.kind);
+    EXPECT_EQ       (out.rmsWindowMs,           in.rmsWindowMs);
+    EXPECT_FLOAT_EQ (out.sustainPercent,        in.sustainPercent);
+    EXPECT_FLOAT_EQ (out.rmsDtPeakFraction,     in.rmsDtPeakFraction);
+    EXPECT_FLOAT_EQ (out.rmsPeakFloorDb,        in.rmsPeakFloorDb);
+    EXPECT_FLOAT_EQ (out.pitchConfidence,       in.pitchConfidence);
+    EXPECT_FLOAT_EQ (out.arrivalCentsTolerance, in.arrivalCentsTolerance);
+    EXPECT_EQ       (out.arrivalSustainMs,      in.arrivalSustainMs);
+    EXPECT_EQ       (out.spectralFftSize,       in.spectralFftSize);
+    EXPECT_EQ       (out.spectralHopSize,       in.spectralHopSize);
+    EXPECT_FLOAT_EQ (out.fluxDtPeakFraction,    in.fluxDtPeakFraction);
 }
 

@@ -203,7 +203,7 @@ void SustainOnsetDetectorPicker::setKind (std::optional<measure::SustainOnsetDet
 measure::SustainOnsetDetectorConfig SustainOnsetDetectorPicker::getParams() const
 {
     using P = SustainOnsetDetectorPicker::Param;
-    measure::SustainOnsetDetectorConfig cfg;
+    measure::SustainOnsetDetectorConfig cfg = baseConfig;
     cfg.sustainPercent        = static_cast<float> (rows[(size_t) P::SustainPercent].slider.getValue());
     cfg.rmsDtPeakFraction     = static_cast<float> (rows[(size_t) P::RmsDtFraction ].slider.getValue());
     cfg.rmsPeakFloorDb        = static_cast<float> (rows[(size_t) P::FloorDb       ].slider.getValue());
@@ -218,6 +218,7 @@ measure::SustainOnsetDetectorConfig SustainOnsetDetectorPicker::getParams() cons
 void SustainOnsetDetectorPicker::setParams (const measure::SustainOnsetDetectorConfig& cfg)
 {
     using P = SustainOnsetDetectorPicker::Param;
+    baseConfig = cfg;
     rows[(size_t) P::SustainPercent].slider.setValue (cfg.sustainPercent,        juce::dontSendNotification);
     rows[(size_t) P::RmsDtFraction ].slider.setValue (cfg.rmsDtPeakFraction,     juce::dontSendNotification);
     rows[(size_t) P::FloorDb       ].slider.setValue (cfg.rmsPeakFloorDb,        juce::dontSendNotification);

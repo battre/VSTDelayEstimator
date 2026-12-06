@@ -40,6 +40,14 @@ int appendPrefix (juce::MidiBuffer&            midi,
                    int                           sampleRate)
 {
     int eventEnd = sampleStart;
+    for (const auto& r : art.resetCcs)
+    {
+        midi.addEvent (juce::MidiMessage::controllerEvent (
+                           1,
+                           juce::jlimit (0, 127, r.controller),
+                           juce::jlimit (0, 127, r.value)),
+                        sampleStart);
+    }
     for (const auto& ev : art.prefix.events)
     {
         std::visit ([&] (const auto& e)

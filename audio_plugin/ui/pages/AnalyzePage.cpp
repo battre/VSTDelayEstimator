@@ -101,6 +101,7 @@ measure::LegatoOnsetDetectorConfig toLegatoCfg (const schemas::LegatoOnsetConfig
     c.numHarmonics            = s.numHarmonics;
     c.bandwidthCents          = s.bandwidthCents;
     c.fluxDtPeakFraction      = s.fluxDtPeakFraction;
+    c.balanceThreshold        = s.balanceThreshold;
     return c;
 }
 

@@ -401,6 +401,7 @@ public:
                 lcfg.numHarmonics            = cs.numHarmonics;
                 lcfg.bandwidthCents          = cs.bandwidthCents;
                 lcfg.fluxDtPeakFraction      = cs.fluxDtPeakFraction;
+                lcfg.balanceThreshold        = cs.balanceThreshold;
             }
 
             for (const auto kind : allLegatoOnsetDetectorKinds())

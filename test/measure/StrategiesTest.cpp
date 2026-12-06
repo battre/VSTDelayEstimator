@@ -27,6 +27,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include <audio_plugin/measure/Cell.h>
+#include <audio_plugin/measure/MidiBuilders.h>
 #include <audio_plugin/measure/PlanExpansion.h>
 #include <audio_plugin/measure/Strategies.h>
 #include <audio_plugin/schemas/Articulation.h>
@@ -594,4 +595,99 @@ TEST (LegatoStrategy, CompensatesPositivePdc)
     // land well below 150 ms (not ~410 ms as with an inverted PDC sign).
     EXPECT_GT (*m.timeToPitchArrivalMs, 0.0);
     EXPECT_LT (*m.timeToPitchArrivalMs, 150.0);
+}
+
+// ── MidiBuilders::appendPrefix ───────────────────────────────────────────────
+
+TEST (MidiBuilders, AppendPrefixEmitsResetCcsBeforePrefixEvents)
+{
+    using namespace vstdelayest::measure;
+    using namespace vstdelayest::schemas;
+
+    Articulation art;
+    art.name = "ks";
+    art.resetCcs = {
+        ResetCc { 64, 0,   "sustain pedal off" },
+        ResetCc { 11, 127, "expression full" }
+    };
+    art.prefix.events = {
+        CcEvent            { 2, 1, 80,        "" },
+        NoteEvent          { 1, 24, 100, 50,  "" },
+        ProgramChangeEvent { 3, 7,            "" }
+    };
+    art.prefix.settleMs = 200;
+
+    juce::MidiBuffer midi;
+    constexpr int kStartSample = 480;
+    const int afterPrefix = appendPrefix (midi, art, kStartSample, kSampleRate);
+
+    // NoteEvent lasts 50 ms = 2400 samples, then 200 ms = 9600 samples settle.
+    EXPECT_EQ (afterPrefix, kStartSample + 2'400 + 9'600);
+
+    std::vector<std::pair<int, juce::MidiMessage>> events;
+    for (const auto m : midi)
+        events.emplace_back (m.samplePosition, m.getMessage());
+
+    // 2 reset CCs + 1 prefix CC + 1 note-on + 1 program change at kStartSample,
+    // plus 1 note-off at kStartSample + 2400.
+    ASSERT_EQ (events.size(), 6u);
+
+    // Reset CCs come first, on channel 1, at kStartSample.
+    EXPECT_EQ (events[0].first, kStartSample);
+    EXPECT_TRUE (events[0].second.isController());
+    EXPECT_EQ (events[0].second.getChannel(), 1);
+    EXPECT_EQ (events[0].second.getControllerNumber(), 64);
+    EXPECT_EQ (events[0].second.getControllerValue(), 0);
+
+    EXPECT_EQ (events[1].first, kStartSample);
+    EXPECT_TRUE (events[1].second.isController());
+    EXPECT_EQ (events[1].second.getChannel(), 1);
+    EXPECT_EQ (events[1].second.getControllerNumber(), 11);
+    EXPECT_EQ (events[1].second.getControllerValue(), 127);
+
+    // Prefix events follow in order.
+    EXPECT_EQ (events[2].first, kStartSample);
+    EXPECT_TRUE (events[2].second.isController());
+    EXPECT_EQ (events[2].second.getChannel(), 2);
+    EXPECT_EQ (events[2].second.getControllerNumber(), 1);
+    EXPECT_EQ (events[2].second.getControllerValue(), 80);
+
+    EXPECT_EQ (events[3].first, kStartSample);
+    EXPECT_TRUE (events[3].second.isNoteOn());
+    EXPECT_EQ (events[3].second.getNoteNumber(), 24);
+
+    EXPECT_EQ (events[4].first, kStartSample);
+    EXPECT_TRUE (events[4].second.isProgramChange());
+    EXPECT_EQ (events[4].second.getChannel(), 3);
+    EXPECT_EQ (events[4].second.getProgramChangeNumber(), 7);
+
+    EXPECT_EQ (events[5].first, kStartSample + 2'400);
+    EXPECT_TRUE (events[5].second.isNoteOff());
+    EXPECT_EQ (events[5].second.getNoteNumber(), 24);
+}
+
+TEST (MidiBuilders, AppendPrefixWithOnlyResetCcsStillHonoursSettleMs)
+{
+    using namespace vstdelayest::measure;
+    using namespace vstdelayest::schemas;
+
+    Articulation art;
+    art.name = "reset-only";
+    art.resetCcs = { ResetCc { 64, 0, "" } };
+    art.prefix.settleMs = 100;
+
+    juce::MidiBuffer midi;
+    const int afterPrefix = appendPrefix (midi, art, 0, kSampleRate);
+    EXPECT_EQ (afterPrefix, 4'800);
+
+    int ccCount = 0;
+    for (const auto m : midi)
+    {
+        EXPECT_TRUE (m.getMessage().isController());
+        EXPECT_EQ (m.getMessage().getChannel(), 1);
+        EXPECT_EQ (m.getMessage().getControllerNumber(), 64);
+        EXPECT_EQ (m.getMessage().getControllerValue(), 0);
+        ++ccCount;
+    }
+    EXPECT_EQ (ccCount, 1);
 }

@@ -148,6 +148,43 @@ TEST (ArticulationSchema, RoundRobinReportRoundTrip)
     EXPECT_EQ (*reloaded.roundRobin, rr);
 }
 
+TEST (ArticulationSchema, LegatoOnsetConfigRoundTripsBalanceThreshold)
+{
+    using namespace vstdelayest::schemas;
+    Articulation art;
+    art.name = "legato-balance";
+    art.type = ArticulationType::Legato;
+
+    LegatoOnsetConfig lo;
+    lo.kind                    = "harmonic_energy_balance";
+    lo.pitchConfidence         = 0.75f;
+    lo.arrivalCentsTolerance   = 15.0f;
+    lo.arrivalSustainMs        = 35;
+    lo.departureCentsTolerance = 25.0f;
+    lo.slopeDtPeakFraction     = 0.4f;
+    lo.spectralFftSize         = 4096;
+    lo.spectralHopSize         = 512;
+    lo.numHarmonics            = 7;
+    lo.bandwidthCents          = 40.0f;
+    lo.fluxDtPeakFraction      = 0.25f;
+    lo.balanceThreshold        = 0.65f;
+    art.legatoOnset            = lo;
+
+    const auto node = YAML::convert<Articulation>::encode (art);
+    ASSERT_TRUE (node["legato_onset"]["balance_threshold"].IsDefined());
+    EXPECT_FLOAT_EQ (node["legato_onset"]["balance_threshold"].as<float>(), 0.65f);
+
+    const auto reloaded = roundTrip (art);
+    ASSERT_TRUE (reloaded.legatoOnset.has_value());
+    EXPECT_EQ (*reloaded.legatoOnset, lo);
+
+    // Older YAML without balance_threshold defaults cleanly to 0.5f.
+    YAML::Node legacy = YAML::Load ("kind: harmonic_energy_balance\nnum_harmonics: 6\n");
+    const auto decoded = legacy.as<LegatoOnsetConfig>();
+    EXPECT_EQ (decoded.numHarmonics, 6);
+    EXPECT_FLOAT_EQ (decoded.balanceThreshold, 0.5f);
+}
+
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
 TEST (ManifestSchema, RoundTripWithCells)

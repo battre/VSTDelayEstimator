@@ -35,8 +35,8 @@ constexpr int kPanicChannelCount = 16;
  *  with a clean state, regardless of what the previous render left behind. */
 void appendPanic (juce::MidiBuffer& midi, int sampleStart);
 
-/** Append the articulation prefix (CC / note keyswitch / program change
- *  events) to @a midi starting at @a sampleStart.
+/** Append the articulation prefix (reset CCs followed by CC / note keyswitch /
+ *  program change events) to @a midi starting at @a sampleStart.
  *
  *  @returns the sample index AFTER the prefix's settle period — the first
  *           sample at which the caller may schedule the *measurement* MIDI

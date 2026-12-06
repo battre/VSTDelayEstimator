@@ -271,6 +271,7 @@ Node convert<LegatoOnsetConfig>::encode (const LegatoOnsetConfig& rhs)
     node["num_harmonics"]              = rhs.numHarmonics;
     node["bandwidth_cents"]            = rhs.bandwidthCents;
     node["flux_dt_peak_fraction"]      = rhs.fluxDtPeakFraction;
+    node["balance_threshold"]          = rhs.balanceThreshold;
     return node;
 }
 
@@ -289,6 +290,7 @@ bool convert<LegatoOnsetConfig>::decode (const Node& node, LegatoOnsetConfig& rh
     if (node["num_harmonics"])              rhs.numHarmonics            = node["num_harmonics"].as<int>();
     if (node["bandwidth_cents"])            rhs.bandwidthCents          = node["bandwidth_cents"].as<float>();
     if (node["flux_dt_peak_fraction"])      rhs.fluxDtPeakFraction      = node["flux_dt_peak_fraction"].as<float>();
+    if (node["balance_threshold"])          rhs.balanceThreshold        = node["balance_threshold"].as<float>();
     return true;
 }
 

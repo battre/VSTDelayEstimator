@@ -213,7 +213,12 @@ OnsetDetectorPicker::OnsetDetectorPicker (bool autoEntry)
         // Double-click anywhere on the slider snaps back to the
         // measure-side default, matching JUCE's standard "reset" gesture.
         r.slider.setDoubleClickReturnValue (true, spec.init);
-        r.slider.onValueChange = [this] { notifyChanged(); };
+        r.slider.onValueChange = [this, i]
+        {
+            if (i == static_cast<std::size_t> (P::RmsWindowMs))
+                rmsWindowEdited = true;
+            notifyChanged();
+        };
         addAndMakeVisible (r.slider);
     }
 
@@ -247,11 +252,12 @@ void OnsetDetectorPicker::setKind (std::optional<measure::OnsetDetectorKind> k)
 measure::OnsetDetectorConfig OnsetDetectorPicker::getParams() const
 {
     using P = OnsetDetectorPicker::Param;
-    measure::OnsetDetectorConfig cfg;
+    measure::OnsetDetectorConfig cfg = baseConfig;
     cfg.absoluteDbfs            = static_cast<float> (rows[(size_t) P::AbsDb            ].slider.getValue());
     cfg.peakRelativeDbBelowPeak = static_cast<float> (rows[(size_t) P::PeakDb           ].slider.getValue());
     cfg.rmsWindowMs             = static_cast<int>   (rows[(size_t) P::RmsWindowMs      ].slider.getValue());
-    cfg.rmsHopMs                = std::max (1, cfg.rmsWindowMs / 3);
+    if (rmsWindowEdited)
+        cfg.rmsHopMs            = std::max (1, cfg.rmsWindowMs / 3);
     cfg.rmsDtPeakFraction       =                    rows[(size_t) P::RmsDtPeakFraction].slider.getValue();
     cfg.rmsPeakFloorDb          =                    rows[(size_t) P::RmsPeakFloorDb   ].slider.getValue();
     cfg.hfcRiseFactor           =                    rows[(size_t) P::HfcRiseFactor    ].slider.getValue();
@@ -265,6 +271,8 @@ measure::OnsetDetectorConfig OnsetDetectorPicker::getParams() const
 void OnsetDetectorPicker::setParams (const measure::OnsetDetectorConfig& cfg)
 {
     using P = OnsetDetectorPicker::Param;
+    baseConfig = cfg;
+    rmsWindowEdited = false;
     rows[(size_t) P::AbsDb            ].slider.setValue (cfg.absoluteDbfs,            juce::dontSendNotification);
     rows[(size_t) P::PeakDb           ].slider.setValue (cfg.peakRelativeDbBelowPeak, juce::dontSendNotification);
     rows[(size_t) P::RmsWindowMs      ].slider.setValue (cfg.rmsWindowMs,             juce::dontSendNotification);

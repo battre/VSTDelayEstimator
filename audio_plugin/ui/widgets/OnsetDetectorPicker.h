@@ -140,6 +140,8 @@ private:
     int                                      measuredGuideHeight { 60 };
 
     std::array<Row, static_cast<std::size_t> (Param::Count)> rows;
+    measure::OnsetDetectorConfig             baseConfig {};
+    bool                                     rmsWindowEdited { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OnsetDetectorPicker)
 };

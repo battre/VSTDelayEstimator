@@ -169,6 +169,7 @@ struct LegatoOnsetConfig
     int   numHarmonics                { 5 };
     float bandwidthCents              { 50.0f };
     float fluxDtPeakFraction          { 0.3f };
+    float balanceThreshold            { 0.5f };
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

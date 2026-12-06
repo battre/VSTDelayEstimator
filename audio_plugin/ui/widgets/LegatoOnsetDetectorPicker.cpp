@@ -113,6 +113,11 @@ constexpr std::array<ParamSpec, static_cast<std::size_t> (P::Count)> kSpecs { {
       u8"fires.  Catches sample-library \"transition layer\" crossfades that have no pitch "
       u8"slide.  Same scaling logic as the slope-peak detector — lower fires earlier, higher "
       u8"fires at the steepest moment.  Double-click to reset." },
+    { "Balance threshold",      0.1, 0.9, 0.01,  0.5,
+      u8"Harmonic-energy-balance detector: crossing threshold on R(t) = E2 / (E1 + E2), where "
+      u8"E1 and E2 are the STFT energy in note 1's and note 2's first harmonics.  Default 0.5 "
+      u8"(equal energy between the two notes); lower (0.2–0.4) fires earlier in the crossfade, "
+      u8"higher (0.6–0.8) waits until note 2 dominates.  Double-click to reset." },
 } };
 
 }  // namespace legato_picker_detail
@@ -178,7 +183,12 @@ LegatoOnsetDetectorPicker::LegatoOnsetDetectorPicker (bool autoEntry)
         r.slider.setTooltip (app::utf8 (spec.tooltip));
         // Double-click anywhere on the slider snaps back to the default.
         r.slider.setDoubleClickReturnValue (true, spec.init);
-        r.slider.onValueChange = [this] { notifyChanged(); };
+        r.slider.onValueChange = [this, i]
+        {
+            if (i == static_cast<std::size_t> (P::CentsTolerance))
+                centsSliderEdited = true;
+            notifyChanged();
+        };
         addAndMakeVisible (r.slider);
     }
 
@@ -212,12 +222,15 @@ void LegatoOnsetDetectorPicker::setKind (std::optional<measure::LegatoOnsetDetec
 measure::LegatoOnsetDetectorConfig LegatoOnsetDetectorPicker::getParams() const
 {
     using P = LegatoOnsetDetectorPicker::Param;
-    measure::LegatoOnsetDetectorConfig cfg;
-    cfg.arrivalCentsTolerance   = static_cast<float> (rows[(size_t) P::CentsTolerance].slider.getValue());
-    cfg.departureCentsTolerance = cfg.arrivalCentsTolerance;
-    cfg.arrivalSustainMs        = static_cast<int>   (rows[(size_t) P::SustainMs    ].slider.getValue());
-    cfg.slopeDtPeakFraction     = static_cast<float> (rows[(size_t) P::SlopeFraction].slider.getValue());
-    cfg.fluxDtPeakFraction      = static_cast<float> (rows[(size_t) P::FluxFraction ].slider.getValue());
+    measure::LegatoOnsetDetectorConfig cfg = baseConfig;
+    const float cents = static_cast<float> (rows[(size_t) P::CentsTolerance].slider.getValue());
+    cfg.arrivalCentsTolerance   = cents;
+    if (centsSliderEdited)
+        cfg.departureCentsTolerance = cents;
+    cfg.arrivalSustainMs        = static_cast<int>   (rows[(size_t) P::SustainMs       ].slider.getValue());
+    cfg.slopeDtPeakFraction     = static_cast<float> (rows[(size_t) P::SlopeFraction   ].slider.getValue());
+    cfg.fluxDtPeakFraction      = static_cast<float> (rows[(size_t) P::FluxFraction    ].slider.getValue());
+    cfg.balanceThreshold        = static_cast<float> (rows[(size_t) P::BalanceThreshold].slider.getValue());
     if (auto k = getKind(); k.has_value())
         cfg.kind = *k;
     return cfg;
@@ -226,13 +239,16 @@ measure::LegatoOnsetDetectorConfig LegatoOnsetDetectorPicker::getParams() const
 void LegatoOnsetDetectorPicker::setParams (const measure::LegatoOnsetDetectorConfig& cfg)
 {
     using P = LegatoOnsetDetectorPicker::Param;
+    baseConfig = cfg;
+    centsSliderEdited = false;
     // Use arrivalCents as the displayed value when the two diverge — the
     // UI exposes a single tolerance slider, mirroring the AnalyzePage's
     // existing convention.
-    rows[(size_t) P::CentsTolerance].slider.setValue (cfg.arrivalCentsTolerance, juce::dontSendNotification);
-    rows[(size_t) P::SustainMs    ].slider.setValue (cfg.arrivalSustainMs,      juce::dontSendNotification);
-    rows[(size_t) P::SlopeFraction].slider.setValue (cfg.slopeDtPeakFraction,   juce::dontSendNotification);
-    rows[(size_t) P::FluxFraction ].slider.setValue (cfg.fluxDtPeakFraction,    juce::dontSendNotification);
+    rows[(size_t) P::CentsTolerance  ].slider.setValue (cfg.arrivalCentsTolerance, juce::dontSendNotification);
+    rows[(size_t) P::SustainMs       ].slider.setValue (cfg.arrivalSustainMs,      juce::dontSendNotification);
+    rows[(size_t) P::SlopeFraction   ].slider.setValue (cfg.slopeDtPeakFraction,   juce::dontSendNotification);
+    rows[(size_t) P::FluxFraction    ].slider.setValue (cfg.fluxDtPeakFraction,    juce::dontSendNotification);
+    rows[(size_t) P::BalanceThreshold].slider.setValue (cfg.balanceThreshold,      juce::dontSendNotification);
 }
 
 void LegatoOnsetDetectorPicker::setFromSchema (const schemas::LegatoOnsetConfig& s)
@@ -248,6 +264,7 @@ void LegatoOnsetDetectorPicker::setFromSchema (const schemas::LegatoOnsetConfig&
     cfg.numHarmonics            = s.numHarmonics;
     cfg.bandwidthCents          = s.bandwidthCents;
     cfg.fluxDtPeakFraction      = s.fluxDtPeakFraction;
+    cfg.balanceThreshold        = s.balanceThreshold;
     setParams (cfg);
 
     if (auto k = measure::legatoOnsetDetectorKindFromString (s.kind); k.has_value())
@@ -272,6 +289,7 @@ schemas::LegatoOnsetConfig LegatoOnsetDetectorPicker::toSchema() const
     out.numHarmonics            = cfg.numHarmonics;
     out.bandwidthCents          = cfg.bandwidthCents;
     out.fluxDtPeakFraction      = cfg.fluxDtPeakFraction;
+    out.balanceThreshold        = cfg.balanceThreshold;
     return out;
 }
 
@@ -302,9 +320,10 @@ bool LegatoOnsetDetectorPicker::paramVisibleForKind (
     {
         case P::CentsTolerance: return *k == K::PitchArrival || *k == K::PitchDeparture;
         case P::SustainMs:      return *k == K::PitchArrival;
-        case P::SlopeFraction:  return *k == K::PitchSlopePeak;
-        case P::FluxFraction:   return *k == K::TargetedSpectralFlux;
-        case P::Count:          return false;
+        case P::SlopeFraction:    return *k == K::PitchSlopePeak;
+        case P::FluxFraction:     return *k == K::TargetedSpectralFlux;
+        case P::BalanceThreshold: return *k == K::HarmonicEnergyBalance;
+        case P::Count:            return false;
     }
     return false;
 }
