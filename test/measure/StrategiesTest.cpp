@@ -480,3 +480,118 @@ TEST (Strategies, FactoryReturnsCorrectTypes)
     EXPECT_NE (makeStrategy (ArticulationType::Legato).get(),    nullptr);
     EXPECT_NE (makeStrategy (ArticulationType::FromPrefix).get(), nullptr);
 }
+
+// ── PDC compensation ─────────────────────────────────────────────────────────
+
+TEST (ShortStrategy, CompensatesPositivePdc)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("sh", vstdelayest::schemas::ArticulationType::Short);
+    // 200 ms PDC (> kPreRollMs = 100 ms) to verify both the sign and that
+    // totalSamples accommodates the PDC-delayed audio.
+    constexpr int kPdcMs     = 200;
+    constexpr int kDelayMs   = 10;
+    const int pdcSamples     = (kSampleRate * kPdcMs) / 1'000;
+    const int delaySamples   = (kSampleRate * kDelayMs) / 1'000;
+    StrategyConfig cfg { art, kSampleRate, pdcSamples };
+
+    Cell cell;
+    cell.articulationName = "sh";
+    cell.midiNote         = 60;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Short);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    // Raw audio from a plugin with `pdcSamples` latency plus `kDelayMs` of
+    // instrument attack delay places the impulse at noteOn + pdc + delay.
+    const int impulseIdx = prepared.measurementNoteOnSample + pdcSamples + delaySamples;
+    ASSERT_LT (impulseIdx, prepared.totalSamples);
+
+    juce::AudioBuffer<float> audio (1, prepared.totalSamples);
+    audio.clear();
+    audio.setSample (0, impulseIdx, 0.9f);
+
+    const auto m = strat->extract (audio, prepared, cfg);
+    ASSERT_TRUE (m.timeToPeakMs.has_value());
+    EXPECT_NEAR (*m.timeToPeakMs, static_cast<double> (kDelayMs), 0.1);
+
+    ASSERT_TRUE (m.timeToThresholdMs.has_value());
+    EXPECT_NEAR (*m.timeToThresholdMs, static_cast<double> (kDelayMs), 0.1);
+
+    // Every detector that fires should report ~10 ms, not 10 + 2*200 = 410 ms.
+    ASSERT_TRUE (m.onsetMsByDetector.count ("peak_relative") > 0);
+    EXPECT_NEAR (m.onsetMsByDetector.at ("peak_relative"), static_cast<double> (kDelayMs), 2.0);
+    ASSERT_TRUE (m.onsetMsByDetector.count ("absolute_threshold") > 0);
+    EXPECT_NEAR (m.onsetMsByDetector.at ("absolute_threshold"), static_cast<double> (kDelayMs), 3.0);
+}
+
+TEST (SustainStrategy, CompensatesPositivePdc)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("sus", vstdelayest::schemas::ArticulationType::Sustain);
+    constexpr int kPdcMs   = 200;
+    constexpr int kDelayMs = 10;
+    const int pdcSamples   = (kSampleRate * kPdcMs) / 1'000;
+    const int delaySamples = (kSampleRate * kDelayMs) / 1'000;
+    StrategyConfig cfg { art, kSampleRate, pdcSamples };
+
+    Cell cell;
+    cell.articulationName = "sus";
+    cell.midiNote         = 60;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Sustain);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    // 20 ms ramp starting at noteOn + pdc + 10 ms, dropping to silence at noteOff + pdc.
+    const int attackSamples = (kSampleRate * 20) / 1'000;
+    auto audio = makeStepSustain (prepared.totalSamples,
+                                    prepared.measurementNoteOnSample + pdcSamples + delaySamples,
+                                    attackSamples,
+                                    prepared.measurementNoteOffSample + pdcSamples,
+                                    0.5f);
+
+    const auto m = strat->extract (audio, prepared, cfg);
+    ASSERT_TRUE (m.timeToThresholdMs.has_value());
+    EXPECT_NEAR (*m.timeToThresholdMs, static_cast<double> (kDelayMs), 1.5);
+
+    ASSERT_TRUE (m.timeToNinetyPctSustainMs.has_value());
+    EXPECT_GE (*m.timeToNinetyPctSustainMs, 25.0);
+    EXPECT_LE (*m.timeToNinetyPctSustainMs, 50.0);
+
+    ASSERT_TRUE (m.timeToSilenceMs.has_value());
+    EXPECT_LE (*m.timeToSilenceMs, 100.0);
+}
+
+TEST (LegatoStrategy, CompensatesPositivePdc)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("leg", vstdelayest::schemas::ArticulationType::Legato);
+    constexpr int kPdcMs   = 200;
+    constexpr int kDelayMs = 10;
+    const int pdcSamples   = (kSampleRate * kPdcMs) / 1'000;
+    const int delaySamples = (kSampleRate * kDelayMs) / 1'000;
+    StrategyConfig cfg { art, kSampleRate, pdcSamples };
+
+    Cell cell;
+    cell.articulationName = "leg";
+    cell.midiNote         = 69;  // A4 (440 Hz)
+    cell.previousNote     = 60;  // C4 (~261.6 Hz)
+    cell.direction        = vstdelayest::schemas::LegatoDirection::Up;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Legato);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    auto audio = makePitchSwitch (prepared.totalSamples,
+                                    prepared.measurementNoteOnSample + pdcSamples + delaySamples,
+                                    261.6256, 440.0);
+
+    const auto m = strat->extract (audio, prepared, cfg);
+    ASSERT_TRUE (m.timeToPitchArrivalMs.has_value());
+    // Instantaneous switch 10 ms after PDC-compensated note-2: arrival should
+    // land well below 150 ms (not ~410 ms as with an inverted PDC sign).
+    EXPECT_GT (*m.timeToPitchArrivalMs, 0.0);
+    EXPECT_LT (*m.timeToPitchArrivalMs, 150.0);
+}

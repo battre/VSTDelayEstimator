@@ -54,7 +54,7 @@ public:
      *                            PitchArrival detector — pass {} for
      *                            the others
      *  @param midiNote           the sustained MIDI note
-     *  @param searchStart        note-on minus PDC; first sample to
+     *  @param searchStart        note-on plus PDC; first sample to
      *                            consider
      *  @param searchLen          how far past @p searchStart to search
      *  @param sampleRate         render sample rate

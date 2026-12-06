@@ -563,13 +563,14 @@ std::optional<double> AnalyzePage::recomputeOnsetMs (const CachedCell& cell,
     if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
         return std::nullopt;
     // The measurement pipeline writes the WAV starting at `kPreRollMs` of
-    // silence before the strategy's note-on; the strategy's `reference`
-    // for ms-conversion is then `noteOnSample - pdcSamples`.  Mirror that
-    // here so post-hoc results align with the original `time_to_*_ms`
+    // silence before the strategy's note-on; a plugin with `pdcSamples` of
+    // internal latency delays its output by `+pdcSamples`, so the strategy's
+    // PDC-compensated `reference` for ms-conversion is `noteOnSample + pdcSamples`.
+    // Mirror that here so post-hoc results align with the original `time_to_*_ms`
     // values exactly.
     constexpr int kPreRollMs = 100;
     const int noteOnSample = (kPreRollMs * cell.sampleRate) / 1'000;
-    const int reference    = noteOnSample - cell.pdcSamples;
+    const int reference    = noteOnSample + cell.pdcSamples;
     const int searchLen    = std::max (1, cell.audio.getNumSamples() - reference);
 
     const auto det = measure::makeOnsetDetector (kind, cfg);
@@ -609,7 +610,7 @@ std::optional<double> AnalyzePage::recomputeLegatoOnsetMs (
     // real value.
     constexpr int kLegatoHoldMs = 1'000;
     const int note2OnSample = ((kPreRollMs + kLegatoHoldMs) * cell.sampleRate) / 1'000;
-    const int reference     = note2OnSample - cell.pdcSamples;
+    const int reference     = note2OnSample + cell.pdcSamples;
 
     const auto det = measure::makeLegatoOnsetDetector (kind, cfg);
     const auto idx = det->findOnset (cell.pitchFrames, cell.audio,
@@ -640,7 +641,7 @@ std::optional<double> AnalyzePage::recomputeSustainOnsetMs (
         return std::nullopt;
     constexpr int kPreRollMs = 100;
     const int noteOnSample = (kPreRollMs * cell.sampleRate) / 1'000;
-    const int reference    = noteOnSample - cell.pdcSamples;
+    const int reference    = noteOnSample + cell.pdcSamples;
     const int searchLen    = std::max (1, cell.audio.getNumSamples() - reference);
 
     const auto det = measure::makeSustainOnsetDetector (kind, cfg);

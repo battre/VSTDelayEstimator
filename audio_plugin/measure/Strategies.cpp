@@ -71,7 +71,10 @@ float wholeBufferPeakDbfs (const juce::AudioBuffer<float>& audio) noexcept
  *  the PDC-compensated measurement note-on. */
 double sampleToMsAfterNoteOn (int sample, int noteOnSample, int pdcSamples, int sampleRate) noexcept
 {
-    const auto reference = noteOnSample - pdcSamples;
+    // A plugin with `pdcSamples` of internal latency delays its raw audio
+    // output by `+pdcSamples`, so the PDC-compensated zero point in the
+    // rendered buffer is `noteOnSample + pdcSamples`.
+    const auto reference = noteOnSample + pdcSamples;
     return (static_cast<double> (sample) - reference) * 1'000.0 / sampleRate;
 }
 
@@ -107,7 +110,8 @@ public:
         out.measurementNoteOnSample  = onS;
         out.measurementNoteOffSample = offS;
         out.targetMidiNote           = cell.midiNote;
-        out.totalSamples             = onS + msToSamples (kShortTailMs, sr);
+        out.totalSamples             = onS + msToSamples (kShortTailMs, sr)
+                                       + std::max (0, cfg.pdcSamples);
         return out;
     }
 
@@ -117,7 +121,7 @@ public:
     {
         CellMetrics m;
         const int sr        = cfg.sampleRate;
-        const int reference = prepared.measurementNoteOnSample - cfg.pdcSamples;
+        const int reference = prepared.measurementNoteOnSample + cfg.pdcSamples;
         const int searchLen = std::max (1, audio.getNumSamples() - reference);
 
         m.peakDbfs = wholeBufferPeakDbfs (audio);
@@ -182,7 +186,8 @@ public:
         out.measurementNoteOnSample  = onS;
         out.measurementNoteOffSample = offS;
         out.targetMidiNote           = cell.midiNote;
-        out.totalSamples             = offS + msToSamples (kSustainReleaseMs, sr);
+        out.totalSamples             = offS + msToSamples (kSustainReleaseMs, sr)
+                                       + std::max (0, cfg.pdcSamples);
         return out;
     }
 
@@ -192,7 +197,7 @@ public:
     {
         CellMetrics m;
         const int sr        = cfg.sampleRate;
-        const int reference = prepared.measurementNoteOnSample - cfg.pdcSamples;
+        const int reference = prepared.measurementNoteOnSample + cfg.pdcSamples;
         const int rmsWin    = msToSamples (kRmsWindowMs, sr);
 
         m.peakDbfs = wholeBufferPeakDbfs (audio);
@@ -224,7 +229,7 @@ public:
         }
 
         // Release: time to silence after note-off (PDC-compensated reference).
-        const int noteOffRef = prepared.measurementNoteOffSample - cfg.pdcSamples;
+        const int noteOffRef = prepared.measurementNoteOffSample + cfg.pdcSamples;
         if (noteOffRef >= 0 && noteOffRef < audio.getNumSamples())
         {
             const auto silence = features::timeToSilence (
@@ -323,7 +328,8 @@ public:
         out.measurementNoteOffSample = secondOffS;
         out.targetMidiNote           = cell.midiNote;
         out.note1MidiNote            = prevNote;
-        out.totalSamples             = secondOffS + msToSamples (kLegatoTailMs, sr);
+        out.totalSamples             = secondOffS + msToSamples (kLegatoTailMs, sr)
+                                       + std::max (0, cfg.pdcSamples);
         return out;
     }
 
@@ -333,7 +339,7 @@ public:
     {
         CellMetrics m;
         const int sr        = cfg.sampleRate;
-        const int reference = prepared.measurementNoteOnSample - cfg.pdcSamples;
+        const int reference = prepared.measurementNoteOnSample + cfg.pdcSamples;
         const int rmsWin    = msToSamples (kRmsWindowMs, sr);
 
         m.peakDbfs = wholeBufferPeakDbfs (audio);

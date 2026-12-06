@@ -33,6 +33,29 @@ namespace vstdelayest::measure
 namespace
 {
 
+/** Clamp a `[start, start+length)` search window to `[0, totalSamples)`.
+ *  Returns `{0, 0}` when the window is empty or entirely out of range. */
+struct ClampedRange
+{
+    int start  { 0 };
+    int length { 0 };
+};
+
+ClampedRange clampSearchRange (int start, int length, int totalSamples) noexcept
+{
+    if (totalSamples <= 0 || length <= 0 || start >= totalSamples)
+        return {};
+    if (start < 0)
+    {
+        length += start;
+        start   = 0;
+    }
+    if (length <= 0)
+        return {};
+    length = std::min (length, totalSamples - start);
+    return { start, length };
+}
+
 /** Fold a multi-channel buffer's `[start, start+length)` window into a
  *  fresh mono buffer with 1/N averaging.  Returns an empty buffer if the
  *  window is out of range. */
@@ -40,17 +63,16 @@ juce::AudioBuffer<float> foldToMono (const juce::AudioBuffer<float>& buf,
                                       int start, int length)
 {
     juce::AudioBuffer<float> out;
-    if (buf.getNumChannels() <= 0 || length <= 0)
+    if (buf.getNumChannels() <= 0)
         return out;
-    const int total = buf.getNumSamples();
-    if (start < 0 || start >= total)
+    const auto range = clampSearchRange (start, length, buf.getNumSamples());
+    if (range.length <= 0)
         return out;
-    length = std::min (length, total - start);
-    out.setSize (1, length);
+    out.setSize (1, range.length);
     out.clear();
     const float gain = 1.0f / static_cast<float> (buf.getNumChannels());
     for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-        out.addFrom (0, 0, buf, ch, start, length, gain);
+        out.addFrom (0, 0, buf, ch, range.start, range.length, gain);
     return out;
 }
 
@@ -89,7 +111,8 @@ public:
                                     int searchStart, int searchLength,
                                     int sampleRate) const override
     {
-        if (searchLength <= 0 || sampleRate < 4)
+        const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+        if (range.length <= 0 || sampleRate < 4)
             return std::nullopt;
         // Compare a 3 ms RMS window (1 ms hop) against the threshold instead
         // of individual sample magnitudes.  Same window the inspector's
@@ -100,9 +123,8 @@ public:
         constexpr int kHopMs    = 1;
         const int windowSamples = std::max (1, msToSamples (kWindowMs, sampleRate));
         const int hopSamples    = std::max (1, msToSamples (kHopMs,    sampleRate));
-        const int lastStart     = std::min (searchStart + searchLength,
-                                              buf.getNumSamples()) - windowSamples;
-        if (lastStart < searchStart)
+        const int lastStart     = range.start + range.length - windowSamples;
+        if (lastStart < range.start)
             return std::nullopt;
 
         // Fold to mono with the same recipe the inspector's RMS envelope
@@ -121,7 +143,7 @@ public:
             mono.addFrom (0, 0, buf, ch, 0, n, 1.0f / static_cast<float> (channels));
 
         const float thresholdLin = features::dbfsToLinear (threshold);
-        for (int s = searchStart; s <= lastStart; s += hopSamples)
+        for (int s = range.start; s <= lastStart; s += hopSamples)
             if (features::rms (mono, s, windowSamples) >= thresholdLin)
                 return s + windowSamples / 2;   // centre of window
         return std::nullopt;
@@ -143,11 +165,13 @@ public:
                                     int searchStart, int searchLength,
                                     int sampleRate) const override
     {
-        if (buf.getNumChannels() <= 0 || searchLength <= 0
-            || searchStart < 0 || searchStart >= buf.getNumSamples())
+        if (buf.getNumChannels() <= 0)
+            return std::nullopt;
+        const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+        if (range.length <= 0)
             return std::nullopt;
 
-        const auto mono = foldToMono (buf, searchStart, searchLength);
+        const auto mono = foldToMono (buf, range.start, range.length);
         const int n = mono.getNumSamples();
         if (n <= 0)
             return std::nullopt;
@@ -200,8 +224,8 @@ public:
         // reaches `threshold`.
         for (std::size_t s = 0; s <= peakWin; ++s)
             if (env[s] >= threshold)
-                return searchStart + static_cast<int> (s) + windowSamples / 2;
-        return searchStart + static_cast<int> (peakWin) + windowSamples / 2;
+                return range.start + static_cast<int> (s) + windowSamples / 2;
+        return range.start + static_cast<int> (peakWin) + windowSamples / 2;
     }
     const char* name() const noexcept override { return toString (OnsetDetectorKind::PeakRelative); }
 private:
@@ -223,13 +247,13 @@ public:
                                     int searchStart, int searchLength,
                                     int sampleRate) const override
     {
-        if (searchLength <= 0 || sampleRate < 4)
+        const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+        if (range.length <= 0 || sampleRate < 4)
             return std::nullopt;
         const int windowSamples = std::max (1, msToSamples (windowMsParam, sampleRate));
         const int hopSamples    = std::max (1, msToSamples (hopMsParam,    sampleRate));
-        const int lastStart     = std::min (searchStart + searchLength,
-                                              buf.getNumSamples()) - windowSamples;
-        if (lastStart < searchStart)
+        const int lastStart     = range.start + range.length - windowSamples;
+        if (lastStart < range.start)
             return std::nullopt;
 
         // Fold to mono with the same recipe the inspector's RMS envelope
@@ -287,10 +311,10 @@ public:
         for (int s = 0; s + windowSamples <= n; s += hopSamples)
             peakRms = std::max (peakRms, features::rms (mono, s, windowSamples));
 
-        float calibMin = features::rms (mono, searchStart, windowSamples);
+        float calibMin = features::rms (mono, range.start, windowSamples);
         for (int h = 1; h < kCalibHops; ++h)
         {
-            const int sc = searchStart + h * hopSamples;
+            const int sc = range.start + h * hopSamples;
             if (sc + windowSamples > n) break;
             calibMin = std::min (calibMin, features::rms (mono, sc, windowSamples));
         }
@@ -313,8 +337,8 @@ public:
         // happens to sit.  Bello/Dixon-style peak-picking on an onset
         // detection function.
         std::vector<std::pair<int, float>> rmsHist;
-        rmsHist.reserve (static_cast<std::size_t> ((lastStart - searchStart) / hopSamples + 2));
-        for (int s = searchStart; s <= lastStart; s += hopSamples)
+        rmsHist.reserve (static_cast<std::size_t> ((lastStart - range.start) / hopSamples + 2));
+        for (int s = range.start; s <= lastStart; s += hopSamples)
             rmsHist.emplace_back (s, features::rms (mono, s, windowSamples));
 
         if (rmsHist.size() < 2)
@@ -372,7 +396,8 @@ public:
                                     int searchStart, int searchLength,
                                     int sampleRate) const override
     {
-        if (searchLength <= 0 || sampleRate < 4)
+        const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+        if (range.length <= 0 || sampleRate < 4)
             return std::nullopt;
 
         // Zero-phase (forward + backward) 2nd-order Butterworth high-pass
@@ -474,10 +499,11 @@ public:
                                     int /*sampleRate*/) const override
     {
         const int fftSize = 1 << fftOrder;
-        if (searchLength < fftSize)
+        const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+        if (range.length < fftSize)
             return std::nullopt;
 
-        const auto mono = foldToMono (buf, searchStart, searchLength);
+        const auto mono = foldToMono (buf, range.start, range.length);
         if (mono.getNumSamples() < fftSize)
             return std::nullopt;
         if (peakAbsMono (mono) < 1.0e-6f)
@@ -533,7 +559,7 @@ public:
             // expects the detector marker to land where the rise is
             // visually — not half a window earlier.
             if (hfc[i] >= threshold)
-                return searchStart + static_cast<int> (i) * hop + fftSize / 2;
+                return range.start + static_cast<int> (i) * hop + fftSize / 2;
         }
         return std::nullopt;
     }
@@ -559,10 +585,11 @@ public:
                                     int /*sampleRate*/) const override
     {
         const int fftSize = 1 << fftOrder;
-        if (searchLength < fftSize)
+        const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+        if (range.length < fftSize)
             return std::nullopt;
 
-        const auto mono = foldToMono (buf, searchStart, searchLength);
+        const auto mono = foldToMono (buf, range.start, range.length);
         if (mono.getNumSamples() < fftSize)
             return std::nullopt;
         if (peakAbsMono (mono) < 1.0e-6f)
@@ -649,7 +676,7 @@ public:
             // Report the centre of the firing FFT frame; see HFC comment
             // — the inspector plots flux at start + fftSize/2.
             if (flux[i] >= threshold)
-                return searchStart + static_cast<int> (i) * hop + fftSize / 2;
+                return range.start + static_cast<int> (i) * hop + fftSize / 2;
         }
         return std::nullopt;
     }
@@ -681,10 +708,11 @@ public:
                                     int searchStart, int searchLength,
                                     int sampleRate) const override
     {
-        if (searchLength <= 0 || sampleRate < 4)
+        const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+        if (range.length <= 0 || sampleRate < 4)
             return std::nullopt;
 
-        const auto mono = foldToMono (buf, searchStart, searchLength);
+        const auto mono = foldToMono (buf, range.start, range.length);
         const int n = mono.getNumSamples();
         const int windowSamples = std::max (1, msToSamples (windowMsParam, sampleRate));
         const int hopSamples    = std::max (1, msToSamples (hopMsParam,    sampleRate));
@@ -710,7 +738,7 @@ public:
                 peakRms = r;
                 peakIdx = rmsVals.size();
             }
-            centres.push_back (searchStart + s + windowSamples / 2);
+            centres.push_back (range.start + s + windowSamples / 2);
             rmsVals.push_back (r);
         }
 
@@ -872,7 +900,8 @@ float rmsDerivativeNoiseFloor (const juce::AudioBuffer<float>& buf,
     constexpr float kCalibMaxFrac  = 0.05f;
     constexpr float kCalibHeadroom = 4.0f;
 
-    if (searchLength <= 0 || sampleRate <= 0) return kRatioFloor;
+    const auto range = clampSearchRange (searchStart, searchLength, buf.getNumSamples());
+    if (range.length <= 0 || sampleRate <= 0) return kRatioFloor;
     const int windowSamples = std::max (1, msToSamples (cfg.rmsWindowMs, sampleRate));
     const int hopSamples    = std::max (1, msToSamples (cfg.rmsHopMs,    sampleRate));
     const int n             = buf.getNumSamples();
@@ -894,10 +923,10 @@ float rmsDerivativeNoiseFloor (const juce::AudioBuffer<float>& buf,
     for (int s = 0; s + windowSamples <= n; s += hopSamples)
         peakRms = std::max (peakRms, features::rms (mono, s, windowSamples));
 
-    float calibMin = features::rms (mono, searchStart, windowSamples);
+    float calibMin = features::rms (mono, range.start, windowSamples);
     for (int h = 1; h < kCalibHops; ++h)
     {
-        const int sc = searchStart + h * hopSamples;
+        const int sc = range.start + h * hopSamples;
         if (sc + windowSamples > n) break;
         calibMin = std::min (calibMin, features::rms (mono, sc, windowSamples));
     }

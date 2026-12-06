@@ -431,8 +431,9 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
                     static_cast<int> (reader->lengthInSamples), 0, true, true);
 
     // Read pdc + metric times from features YAML.  The strategy anchors
-    // its measurement at note-2's note-on minus pdc; the persisted
-    // time_to_*_ms is relative to that anchor.
+    // its measurement at note-2's note-on plus pdc (the plugin delays its
+    // raw audio output by +pdc); the persisted time_to_*_ms is relative to
+    // that anchor.
     double timeTo90Ms     = 0.0;  bool has90       = false;
     double timeToPitchMs  = 0.0;  bool hasPitch    = false;
     std::map<std::string, double> onsetMs;
@@ -1889,7 +1890,11 @@ private:
     double offsetAnchorSec() const noexcept
     {
         if (analysis == nullptr) return 0.0;
-        return analysis->isLegato ? analysis->note2OnSec : analysis->note1OnSec;
+        const double base = analysis->isLegato ? analysis->note2OnSec : analysis->note1OnSec;
+        const double pdcSec = (analysis->sampleRate > 0)
+            ? (analysis->pdcSamples / static_cast<double> (analysis->sampleRate))
+            : 0.0;
+        return base + pdcSec;
     }
 
     void drawHover (juce::Graphics& g, juce::Rectangle<int> area)
@@ -2986,9 +2991,14 @@ private:
         const auto& cellEntry = cells[static_cast<std::size_t> (currentIndex)];
         // Convert the absolute WAV time back to ms-since-anchor and
         // persist it on disk.  The anchor matches the strategy's
-        // measurement reference (note 2 for legato, note 1 otherwise).
-        const double anchorSec = analysis.isLegato ? analysis.note2OnSec
-                                                       : analysis.note1OnSec;
+        // PDC-compensated measurement reference (note 2 + PDC for legato,
+        // note 1 + PDC otherwise).
+        const double baseSec = analysis.isLegato ? analysis.note2OnSec
+                                                  : analysis.note1OnSec;
+        const double pdcSec  = (analysis.sampleRate > 0)
+            ? (analysis.pdcSamples / static_cast<double> (analysis.sampleRate))
+            : 0.0;
+        const double anchorSec = baseSec + pdcSec;
         const double ms = (*hover - anchorSec) * 1000.0;
 
         try

@@ -528,3 +528,47 @@ TEST (OnsetDetector, PerceptualAttackTimeFastVsSlowRamp)
     const auto silent = makeSilentBuffer (total);
     EXPECT_FALSE (det->findOnset (silent, 0, total, kSampleRate).has_value());
 }
+
+TEST (OnsetDetector, NegativeSearchStartClampsSafely)
+{
+    using namespace vstdelayest::measure;
+
+    // 0.5 s of silence followed by a broadband transient burst at `onset`
+    // so every detector kind (time-domain and spectral) has a clear target.
+    const int total = kSampleRate;
+    const int onset = total / 2;
+    juce::AudioBuffer<float> buf (1, total);
+    buf.clear();
+    juce::Random rng (999);
+    const int burstLen = (40 * kSampleRate) / 1'000;
+    for (int i = 0; i < burstLen; ++i)
+    {
+        const float env = std::exp (-static_cast<float> (i)
+                                    / (static_cast<float> (kSampleRate) * 0.015f));
+        buf.setSample (0, onset + i, env * (rng.nextFloat() * 2.0f - 1.0f) * 0.8f);
+    }
+
+    OnsetDetectorConfig cfg;
+    const int negStart = -5'000;
+    const int span     = total - negStart;
+
+    for (const auto kind : allOnsetDetectorKinds())
+    {
+        SCOPED_TRACE (toString (kind));
+        const auto det = makeOnsetDetector (kind, cfg);
+
+        // Partially negative window clamps to [0, total) and still finds the onset.
+        const auto idx = det->findOnset (buf, negStart, span, kSampleRate);
+        ASSERT_TRUE (idx.has_value());
+        EXPECT_GE (*idx, 0);
+        EXPECT_NEAR (*idx, onset, cfg.spectralFftSize + (5 * kSampleRate) / 1'000);
+
+        // Entirely negative window (ends before sample 0) cleanly returns nullopt.
+        const auto oob = det->findOnset (buf, -5'000, 1'000, kSampleRate);
+        EXPECT_FALSE (oob.has_value());
+    }
+
+    const float floorVal = rmsDerivativeNoiseFloor (buf, negStart, span, kSampleRate, cfg);
+    EXPECT_TRUE (std::isfinite (floorVal));
+    EXPECT_GT (floorVal, 0.0f);
+}
