@@ -1,0 +1,470 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "Pipeline.h"
+
+#include <chrono>
+#include <stdexcept>
+#include <unordered_map>
+
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include "MidiBuilders.h"
+#include "OfflineRenderer.h"
+#include "PlanExpansion.h"
+#include "SampleConv.h"
+#include "../io/AudioIO.h"
+#include "../io/YamlIO.h"
+#include "../schemas/Articulation.h"
+
+namespace vstdelayest::measure
+{
+
+namespace
+{
+
+constexpr const char* kAudioSubdir    = "audio";
+constexpr const char* kFeaturesSubdir = "features";
+constexpr const char* kManifestName   = "manifest.yaml";
+
+constexpr int kPanicSettleMs = 5;
+/** Settle period between the per-cell CC1/CC11 burst and the
+ *  articulation prefix.  Gives the patch a moment to apply the CC
+ *  values so any keyswitch / layer-selection logic inside the prefix
+ *  observes the new state. */
+constexpr int kCcSettleMs    = 5;
+
+/** Optional → YAML node helper: writes the value when present, otherwise
+ *  leaves the key absent so the YAML stays compact. */
+template <typename T>
+void writeOpt (YAML::Node& node, const char* key, const std::optional<T>& v)
+{
+    if (v.has_value())
+        node[key] = *v;
+}
+
+YAML::Node metricsToYaml (const CellMetrics&            m,
+                            const schemas::Articulation&  art,
+                            int                           pdcSamples,
+                            int                           sampleRate)
+{
+    YAML::Node n;
+    n["schema"]      = "vstdelay/cell-features/v1";
+    n["sample_rate"] = sampleRate;
+    n["pdc_samples"] = pdcSamples;
+
+    YAML::Node metrics;
+    writeOpt (metrics, "time_to_threshold_ms",       m.timeToThresholdMs);
+    writeOpt (metrics, "time_to_peak_ms",            m.timeToPeakMs);
+    writeOpt (metrics, "time_to_90pct_sustain_ms",   m.timeToNinetyPctSustainMs);
+    writeOpt (metrics, "time_to_pitch_arrival_ms",   m.timeToPitchArrivalMs);
+    writeOpt (metrics, "sustain_drift_slope",        m.sustainDriftSlope);
+    writeOpt (metrics, "time_to_silence_ms",         m.timeToSilenceMs);
+    writeOpt (metrics, "sustain_level_dbfs",         m.sustainLevelDbfs);
+    writeOpt (metrics, "peak_dbfs",                  m.peakDbfs);
+    if (! m.onsetMsByDetector.empty())
+    {
+        YAML::Node onset (YAML::NodeType::Map);
+        for (const auto& [name, ms] : m.onsetMsByDetector)
+            onset[name] = ms;
+        metrics["onset_ms"] = onset;
+    }
+    if (! m.legatoOnsetMsByDetector.empty())
+    {
+        YAML::Node legato (YAML::NodeType::Map);
+        for (const auto& [name, ms] : m.legatoOnsetMsByDetector)
+            legato[name] = ms;
+        metrics["legato_onset_ms"] = legato;
+    }
+    if (! m.sustainOnsetMsByDetector.empty())
+    {
+        YAML::Node sustain (YAML::NodeType::Map);
+        for (const auto& [name, ms] : m.sustainOnsetMsByDetector)
+            sustain[name] = ms;
+        metrics["sustain_onset_ms"] = sustain;
+    }
+    // Persist the detector config that produced this cell's results so
+    // the Analyze tab can compare against the articulation's *current*
+    // config later and re-run only the cells whose snapshot has drifted.
+    // We always write the field that matches the articulation type
+    // (filled with defaults when the articulation hadn't customised it).
+    using AT = schemas::ArticulationType;
+    switch (art.type)
+    {
+        case AT::Short:
+            metrics["short_onset_config"]
+                = art.shortOnset.value_or (schemas::ShortOnsetConfig{});
+            break;
+        case AT::Sustain:
+        case AT::FromPrefix:
+            metrics["sustain_onset_config"]
+                = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
+            break;
+        case AT::Legato:
+            metrics["legato_onset_config"]
+                = art.legatoOnset.value_or (schemas::LegatoOnsetConfig{});
+            break;
+    }
+    n["metrics"] = metrics;
+    return n;
+}
+
+}  // namespace
+
+// ── Lifecycle ────────────────────────────────────────────────────────────────
+
+Pipeline::Pipeline (Settings s, hosting::HostedPluginManager& m)
+    : juce::Thread ("VstDelayPipeline"),
+      settings (std::move (s)),
+      manager  (m)
+{
+    planned = expandArticulations (settings.articulations, settings.measurementDefaults);
+}
+
+Pipeline::~Pipeline()
+{
+    cancel();
+    stopThread (10'000);
+}
+
+void Pipeline::cancel()
+{
+    cancelled.store (true, std::memory_order_release);
+    signalThreadShouldExit();
+}
+
+Pipeline::Progress Pipeline::snapshotProgress() const
+{
+    Progress p;
+    p.totalCells   = static_cast<int> (planned.size());
+    p.doneCells    = doneCells   .load (std::memory_order_acquire);
+    p.failedCells  = failedCells .load (std::memory_order_acquire);
+    p.skippedCells = skippedCells.load (std::memory_order_acquire);
+    p.cancelled    = cancelled   .load (std::memory_order_acquire);
+    p.finished     = finished    .load (std::memory_order_acquire);
+    {
+        std::scoped_lock lock (stateMutex);
+        p.currentCellId = currentCellId;
+    }
+    return p;
+}
+
+juce::File Pipeline::manifestFile() const
+{
+    return settings.outDir.getChildFile (kManifestName);
+}
+
+// ── Run loop ─────────────────────────────────────────────────────────────────
+
+void Pipeline::runSynchronously()
+{
+    run();
+}
+
+void Pipeline::run()
+{
+    while (! threadShouldExit() && stepOneCell())
+    { /* keep stepping */ }
+
+    if (! finalised)
+        finalizeOnce();
+}
+
+void Pipeline::initOnce()
+{
+    settings.outDir.createDirectory();
+    settings.outDir.getChildFile (kAudioSubdir)   .createDirectory();
+    settings.outDir.getChildFile (kFeaturesSubdir).createDirectory();
+
+    loadOrCreateManifest();
+
+    if (manager.getPluginInstance (settings.pluginId) == nullptr)
+        throw std::runtime_error ("Pipeline: plugin id not loaded");
+
+    artIndex.clear();
+    for (const auto& a : settings.articulations)
+        artIndex.emplace (a.name, &a);
+
+    pdcSamples = manager.getPluginInstance (settings.pluginId)->getLatencySamples();
+    initialised = true;
+}
+
+void Pipeline::finalizeOnce()
+{
+    if (finalised)
+        return;
+    if (initialised)
+    {
+        manifest.finishedAt = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+        try { saveManifest(); } catch (...) {}
+    }
+    finalised = true;
+    finished.store (true, std::memory_order_release);
+    sendChangeMessage();
+}
+
+bool Pipeline::stepOneCell()
+{
+    if (! initialised)
+    {
+        try { initOnce(); }
+        catch (const std::exception& e)
+        {
+            juce::Logger::writeToLog (juce::String ("Pipeline aborted: ") + e.what());
+            finalizeOnce();
+            return false;
+        }
+    }
+
+    if (cancelled.load (std::memory_order_acquire)
+        || nextCellIndex >= static_cast<int> (planned.size()))
+    {
+        finalizeOnce();
+        return false;
+    }
+
+    const auto& cell = planned[static_cast<std::size_t> (nextCellIndex++)];
+    const auto id = cellId (cell);
+    {
+        std::scoped_lock lock (stateMutex);
+        currentCellId = id;
+    }
+    sendChangeMessage();
+
+    if (! settings.force && isAlreadyDone (id))
+    {
+        skippedCells.fetch_add (1, std::memory_order_acq_rel);
+        if (onCellComplete)
+            onCellComplete (id, schemas::CellStatus::Skipped);
+        return nextCellIndex < static_cast<int> (planned.size());
+    }
+
+    const auto* artPtr = artIndex.count (cell.articulationName)
+                              ? artIndex[cell.articulationName]
+                              : nullptr;
+    if (artPtr == nullptr)
+    {
+        recordCellInManifest (id, {}, {}, schemas::CellStatus::Failed,
+                                "articulation not found");
+        failedCells.fetch_add (1, std::memory_order_acq_rel);
+        if (onCellComplete)
+            onCellComplete (id, schemas::CellStatus::Failed);
+        return nextCellIndex < static_cast<int> (planned.size());
+    }
+
+    StrategyConfig cfg;
+    cfg.articulation = *artPtr;
+    cfg.sampleRate   = settings.sampleRate;
+    cfg.pdcSamples   = pdcSamples;
+
+    auto strategy = makeStrategy (artPtr->type);
+    try
+    {
+        runOneCell (cell, cfg, *strategy);
+    }
+    catch (const std::exception& e)
+    {
+        recordCellInManifest (id, {}, {}, schemas::CellStatus::Failed, e.what());
+        failedCells.fetch_add (1, std::memory_order_acq_rel);
+        if (onCellComplete)
+            onCellComplete (id, schemas::CellStatus::Failed);
+    }
+
+    return nextCellIndex < static_cast<int> (planned.size())
+            && ! cancelled.load (std::memory_order_acquire);
+}
+
+void Pipeline::runOneCell (const Cell& cell,
+                            const StrategyConfig& cfg,
+                            Strategy& strategy)
+{
+    auto* instance = manager.getPluginInstance (settings.pluginId);
+    if (instance == nullptr)
+        throw std::runtime_error ("plugin instance disappeared mid-run");
+
+    const auto strategyOut = strategy.prepare (cell, cfg);
+
+    // Assemble the full MIDI buffer:
+    //   sample 0                    → panic (all-notes-off, all-CCs-off, etc.)
+    //   + kPanicSettleMs            → cell's CC1 / CC11 burst
+    //   + kCcSettleMs               → articulation prefix (keyswitches, reset CCs)
+    //   + prefix settle             → strategy's measurement MIDI
+    //
+    // Order matters: CC1/CC11 must land BEFORE the prefix so a keyswitch
+    // that selects a layer based on CC state sees this cell's values
+    // (not the previous cell's, which the panic's all-controllers-off
+    // also wipes back to zero — without re-emitting CCs here the prefix
+    // would observe CC1 = 0, CC11 = 0).
+    juce::MidiBuffer fullMidi;
+    appendPanic (fullMidi, /*sampleStart*/ 0);
+
+    const int ccStart       = msToSamples (kPanicSettleMs, cfg.sampleRate);
+    appendCellCcs (fullMidi, cell, ccStart);
+
+    const int prefixStart   = ccStart + msToSamples (kCcSettleMs, cfg.sampleRate);
+    const int measureStart  = appendPrefix (fullMidi, cfg.articulation,
+                                              prefixStart, cfg.sampleRate);
+
+    for (const auto m : strategyOut.midi)
+        fullMidi.addEvent (m.getMessage(), m.samplePosition + measureStart);
+
+    const int totalSamples = measureStart + strategyOut.totalSamples;
+
+    OfflineRenderer::Options renderOpts;
+    renderOpts.sampleRate  = cfg.sampleRate;
+    renderOpts.blockSize   = settings.blockSize;
+    renderOpts.numChannels = std::max (2, instance->getTotalNumOutputChannels());
+
+    auto fullAudio = OfflineRenderer::render (manager, settings.pluginId,
+                                                 fullMidi, totalSamples, renderOpts);
+
+    // Slice off the prefix portion: we only persist + analyse the measurement
+    // window, keeping per-cell WAVs small and analyses focused.
+    const int sliceStart = measureStart;
+    const int sliceLen   = fullAudio.getNumSamples() - sliceStart;
+    juce::AudioBuffer<float> measurementAudio (renderOpts.numChannels, sliceLen);
+    for (int ch = 0; ch < renderOpts.numChannels; ++ch)
+        measurementAudio.copyFrom (ch, 0, fullAudio, ch, sliceStart, sliceLen);
+
+    const auto metrics = strategy.extract (measurementAudio, strategyOut, cfg);
+
+    // Persist only the main stereo bus.  Multi-out plugins (Kontakt with
+    // 16 outputs being the common offender) inflate the WAV to dozens of
+    // mostly-silent channels, blowing up disk usage and confusing audio
+    // editors.  The measurement metrics already consume the first two
+    // channels only, so trimming here is lossless for analysis.
+    const int outChannels = std::min (2, measurementAudio.getNumChannels());
+    juce::AudioBuffer<float> stereoAudio (std::max (1, outChannels),
+                                              measurementAudio.getNumSamples());
+    stereoAudio.clear();
+    for (int ch = 0; ch < outChannels; ++ch)
+        stereoAudio.copyFrom (ch, 0, measurementAudio, ch, 0,
+                               measurementAudio.getNumSamples());
+
+    persistAudio    (cell, stereoAudio);
+    persistFeatures (cell, cfg.articulation, metrics, cfg.pdcSamples);
+
+    const auto id = cellId (cell);
+    recordCellInManifest (id,
+                            audioPathFor    (cell).getRelativePathFrom (settings.outDir).toStdString(),
+                            featuresPathFor (cell).getRelativePathFrom (settings.outDir).toStdString(),
+                            schemas::CellStatus::Done);
+
+    doneCells.fetch_add (1, std::memory_order_acq_rel);
+    if (onCellComplete)
+        onCellComplete (id, schemas::CellStatus::Done);
+}
+
+// ── Manifest I/O ─────────────────────────────────────────────────────────────
+
+void Pipeline::loadOrCreateManifest()
+{
+    const auto path = manifestFile();
+    if (path.existsAsFile() && ! settings.force)
+    {
+        try
+        {
+            manifest = io::YamlIO::load (path).as<schemas::Manifest>();
+        }
+        catch (...)
+        {
+            // Corrupt manifest: start fresh.
+            manifest = {};
+        }
+    }
+    else
+    {
+        manifest = {};
+    }
+
+    if (manifest.startedAt.empty())
+        manifest.startedAt = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+    manifest.sampleRate    = settings.sampleRate;
+    manifest.blockSize     = settings.blockSize;
+    manifest.pluginName    = settings.pluginName;
+    manifest.pluginVersion = settings.pluginVersion;
+    manifest.pluginPath    = settings.pluginPath;
+}
+
+void Pipeline::saveManifest()
+{
+    io::YamlIO::saveAtomic (manifestFile(),
+                              YAML::convert<schemas::Manifest>::encode (manifest));
+}
+
+bool Pipeline::isAlreadyDone (const std::string& id) const
+{
+    for (const auto& c : manifest.cells)
+        if (c.cellId == id && c.status == schemas::CellStatus::Done)
+            return true;
+    return false;
+}
+
+void Pipeline::recordCellInManifest (const std::string& id,
+                                       const std::string& audioPath,
+                                       const std::string& featuresPath,
+                                       schemas::CellStatus status,
+                                       const std::string& errorMessage)
+{
+    // Replace any pre-existing entry with the same cell id (resume after
+    // failure, force-rerender).
+    for (auto& c : manifest.cells)
+    {
+        if (c.cellId == id)
+        {
+            c.audioPath    = audioPath;
+            c.featuresPath = featuresPath;
+            c.status       = status;
+            c.errorMessage = errorMessage;
+            saveManifest();
+            return;
+        }
+    }
+    manifest.cells.push_back ({ id, audioPath, featuresPath, status, errorMessage });
+    saveManifest();
+}
+
+// ── On-disk paths ────────────────────────────────────────────────────────────
+
+juce::File Pipeline::audioPathFor (const Cell& cell) const
+{
+    return settings.outDir.getChildFile (kAudioSubdir)
+                          .getChildFile (juce::String (cellId (cell)) + ".wav");
+}
+
+juce::File Pipeline::featuresPathFor (const Cell& cell) const
+{
+    return settings.outDir.getChildFile (kFeaturesSubdir)
+                          .getChildFile (juce::String (cellId (cell)) + ".yaml");
+}
+
+void Pipeline::persistAudio (const Cell& cell, const juce::AudioBuffer<float>& audio)
+{
+    io::AudioIO::writeWav (audioPathFor (cell), audio,
+                            static_cast<double> (settings.sampleRate));
+}
+
+void Pipeline::persistFeatures (const Cell& cell,
+                                  const schemas::Articulation& art,
+                                  const CellMetrics& metrics,
+                                  int pdcSamplesArg)
+{
+    auto node = metricsToYaml (metrics, art, pdcSamplesArg, settings.sampleRate);
+    node["cell_id"] = cellId (cell);
+    io::YamlIO::saveAtomic (featuresPathFor (cell), node);
+}
+
+}  // namespace vstdelayest::measure

@@ -1,0 +1,7 @@
+build/
+libs/
+.cache/
+.DS_Store
+*.swp
+.vscode/
+.idea/

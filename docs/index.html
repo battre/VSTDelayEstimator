@@ -1,0 +1,1424 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VST Delay Estimator — user guide</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+
+<nav class="toc" aria-label="Table of contents">
+  <h1>VST Delay Estimator</h1>
+  <ol>
+    <li><a href="#overview">Overview</a></li>
+    <li><a href="#workflow">Workflow</a>
+      <ol>
+        <li><a href="#tab-configure">1. Configure</a></li>
+        <li><a href="#tab-articulations">2. Articulations</a></li>
+        <li><a href="#tab-checks">3. Sanity Checks</a></li>
+        <li><a href="#tab-measure">4. Measure</a></li>
+        <li><a href="#tab-analyze">5. Analyze</a></li>
+        <li><a href="#tab-audition">6. Audition</a></li>
+      </ol>
+    </li>
+    <li><a href="#detectors">Onset detectors</a>
+      <ol>
+        <li><a href="#det-short">Short</a>
+          <ol>
+            <li><a href="#det-short-abs">Absolute threshold</a></li>
+            <li><a href="#det-short-peak">Peak-relative</a></li>
+            <li><a href="#det-short-rms">RMS derivative</a></li>
+            <li><a href="#det-short-flux">Spectral flux</a></li>
+            <li><a href="#det-short-hfc">HFC</a></li>
+            <li><a href="#det-short-hp">HP-RMS</a></li>
+            <li><a href="#det-short-pat">Perceptual attack time</a></li>
+          </ol>
+        </li>
+        <li><a href="#det-sustain">Sustain</a>
+          <ol>
+            <li><a href="#det-sustain-pct">Percent of sustain</a></li>
+            <li><a href="#det-sustain-rms">RMS derivative peak</a></li>
+            <li><a href="#det-sustain-pitch">Pitch arrival</a></li>
+            <li><a href="#det-sustain-flux">Spectral flux peak</a></li>
+            <li><a href="#det-sustain-pat">Perceptual attack time</a></li>
+          </ol>
+        </li>
+        <li><a href="#det-legato">Legato</a>
+          <ol>
+            <li><a href="#det-legato-arrival">Pitch arrival</a></li>
+            <li><a href="#det-legato-departure">Pitch departure</a></li>
+            <li><a href="#det-legato-midpoint">Midpoint crossing</a></li>
+            <li><a href="#det-legato-slope">Pitch slope peak</a></li>
+            <li><a href="#det-legato-flux">Targeted spectral flux</a></li>
+            <li><a href="#det-legato-balance">Harmonic energy balance</a></li>
+          </ol>
+        </li>
+      </ol>
+    </li>
+    <li><a href="#files">Project files</a></li>
+    <li><a href="#glossary">Glossary</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<header class="page-header">
+  <h1>VST Delay Estimator — user guide</h1>
+  <p>
+    A measurement + audition tool that figures out the correct
+    <em>track delay</em> for each articulation of a sampled-instrument
+    plugin, so what your DAW plays back lands in time with the click.
+    This guide walks you through the six workflow tabs and explains
+    every onset detector — with small interactive charts you can poke
+    at to build a feel for what each one reacts to.
+  </p>
+</header>
+
+<!-- ─────────────────────────── OVERVIEW ─────────────────────────── -->
+
+<section id="overview">
+  <h2>What the app does</h2>
+  <p>
+    Sample-library articulations don't all start the moment a note-on
+    arrives.  Spiccato attacks sound the instant the bow hits the
+    string; slow legato strings need 30–80 ms before you perceive the
+    new note; sample-library "release tails" can introduce another
+    20–40 ms.  If your DAW plays your MIDI exactly on the grid, the
+    audible result lands late, by an amount that depends on the
+    articulation, the velocity, the patch, and even the keyswitch.
+  </p>
+  <p>
+    The fix is the DAW's <strong>track-delay</strong> control —
+    a per-track offset (usually in samples or milliseconds) that nudges
+    the MIDI earlier so the audible note arrives on the beat.  This
+    app measures the right delay automatically by running every
+    articulation through every velocity / CC1 / CC11 you configure,
+    rendering the audio offline, and analysing the recorded attack.
+  </p>
+
+  <h3>Launching the app</h3>
+  <p>
+    Build the standalone executable from source — instructions are in
+    the project's <a href="../README.md"><code>README.md</code></a>
+    under <em>Build from source</em>.  On macOS you get a
+    <code>.app</code> bundle plus a <code>.vst3</code> plugin you can
+    drop into any VST3-compatible DAW.  Either form runs the same UI.
+  </p>
+  <p>
+    Open the standalone app once.  You'll see a <em>Welcome</em>
+    screen — pick <em>New project</em> and choose an empty folder.
+    Everything the project produces (configuration YAML, per-cell
+    audio recordings, analysis reports) lives inside that folder, so
+    it's version-controllable and editable by hand.
+  </p>
+</section>
+
+<!-- ─────────────────────────── WORKFLOW ─────────────────────────── -->
+
+<section id="workflow">
+  <h2>Workflow</h2>
+  <p>
+    The sidebar on the left of the app exposes six tabs in the order
+    you'll usually visit them.  Earlier tabs configure the project;
+    later tabs run the measurement and let you tune the answer.  None
+    of the tabs are strictly mandatory after Configure + Articulations
+    — but Measure → Analyze is the canonical loop.
+  </p>
+
+  <h3 id="tab-configure">1. Configure</h3>
+  <p>
+    Pick a VST3 / AU instrument plugin and load a patch.  The plugin
+    runs <strong>inside the app's process</strong> so you can open its
+    editor in a floating window, dial in a patch the way you would in
+    your DAW, then click <em>Save patch</em>.  The app captures the
+    plugin's state into <code>&lt;project&gt;/patches/&lt;name&gt;.yaml</code>
+    plus a sidecar binary; on subsequent project opens the patch is
+    restored automatically.
+  </p>
+  <p>
+    The right-hand <em>Measurement defaults</em> block sets project-wide
+    defaults for the cells generated at measure-time:
+  </p>
+  <ul>
+    <li><strong>Velocities (CSV)</strong> — MIDI velocities measured for every articulation by default (e.g. <code>40, 80, 110</code>).</li>
+    <li><strong>CC1 (CSV)</strong> — mod-wheel values.  Each value spawns a parallel set of cells; defaults to <code>80</code>.</li>
+    <li><strong>CC11 (CSV)</strong> — expression values.  Same multiplicative behaviour; defaults to <code>127</code>.</li>
+    <li><strong>Repetitions</strong> — how many measurement passes per (note × velocity × CC1 × CC11) combination.  More repetitions give tighter medians but lengthen the run linearly.</li>
+    <li><strong>Warmup repetitions</strong> — discarded warm-up notes preceding each measurement burst — useful for libraries whose first hit is louder / longer than subsequent ones.</li>
+  </ul>
+  <div class="callout">
+    Every articulation inherits these unless it overrides them on its
+    own form (Articulations tab).  Both the cells you'll measure and
+    the audition recordings respect the resolved values.
+  </div>
+
+  <h3 id="tab-articulations">2. Articulations</h3>
+  <p>
+    Define each articulation the project will measure.  The left rail
+    lists every <code>articulations/*.yaml</code> file in the project;
+    the right side is a form bound to whichever row you've selected.
+  </p>
+  <h4>Top-level fields</h4>
+  <ul>
+    <li><strong>Name</strong> — used in cell IDs, the report, and as the filename.</li>
+    <li><strong>Type</strong> — <em>Short</em> (staccato / plucked), <em>Sustain</em> (held tone), or <em>Legato</em> (slurred transition between two notes).</li>
+    <li><strong>Settle (ms)</strong> — settle window after the prefix events have fired and before the measurement note plays.</li>
+    <li><strong>Range</strong> — min / max MIDI note + step (semitones) sweep the articulation gets measured across.</li>
+    <li><strong>Prefix events</strong> — MIDI keyswitches + setup CCs sent before the measurement note.</li>
+    <li><strong>Reset CCs</strong> — CC values applied between cells to reset stateful controllers (sustain pedal, hold-mode toggles, …).</li>
+  </ul>
+  <h4>Legato block (visible when type = Legato)</h4>
+  <ul>
+    <li><strong>Hold first (ms)</strong> — how long note 1 holds before note 2 arrives.</li>
+    <li><strong>Intervals</strong> — semitone gaps from note 1 to note 2 (CSV, e.g. <code>2, 5, 7, 12</code>).</li>
+    <li><strong>Up / Down</strong> toggles — whether to measure ascending or descending pairs.</li>
+  </ul>
+  <h4>Measurement overrides</h4>
+  <p>
+    Per-articulation overrides for velocities / CC1 / CC11 / repetitions
+    / warmup.  Leave any field empty to inherit from the project
+    defaults set on Configure; the placeholder text shows what value
+    will apply if you do.
+  </p>
+  <h4>Onset detector blocks</h4>
+  <p>
+    Three pickers — Short, Sustain, Legato — let you choose the
+    detector kind and tune its parameters per articulation.  These
+    drive what gets baked into the per-cell feature YAML at measure
+    time.  See the <a href="#detectors">Onset detectors</a> section
+    for a per-detector explanation.
+  </p>
+  <div class="callout warn">
+    <strong>Unsaved-edit prompt.</strong> The form tracks dirty state.
+    If you have unsaved edits and click another tab in the sidebar, the
+    app asks before navigating away (Save / Discard / Cancel).
+  </div>
+
+  <h3 id="tab-checks">3. Sanity Checks</h3>
+  <p>
+    A pre-flight to confirm the patch behaves the way the measurement
+    needs it to.  Pick an articulation, set a probe note + velocity,
+    then run any of:
+  </p>
+  <ul>
+    <li><strong>Metronome</strong> — generates a stereo click + sweep so you can verify audio is reaching your DAW / speakers at all.</li>
+    <li><strong>Round-robin probe</strong> — fires up to 12 hits at the same note + velocity, stops once it sees a sample repeat 3 times, and reports the round-robin <em>count</em> + ordering signature (<em>cyclic</em>, <em>random</em>, or <em>inconclusive</em>).  Written back to the articulation YAML as a <code>round_robin:</code> block — the measurement pipeline reads it to decide how many repetitions to plan.</li>
+    <li><strong>Prefix-silence detection</strong> — renders the articulation's prefix events alone and confirms the patch produces silence (no stuck notes leaking through).</li>
+  </ul>
+  <p>
+    Each check writes a timestamped subdirectory under
+    <code>&lt;project&gt;/checks/</code> with the rendered WAV + the
+    feature data so you can revisit a result later via the result-list
+    row's <em>Play</em> / <em>Reveal</em> buttons.
+  </p>
+
+  <h3 id="tab-measure">4. Measure</h3>
+  <p>
+    Runs the offline measurement pipeline.  Tick which articulations
+    to include, pick an output directory (or click <em>New</em> to
+    generate a fresh timestamped one), and press <em>Start</em>.
+  </p>
+  <p>
+    The pipeline expands every articulation into a grid of <em>cells</em>:
+  </p>
+  <pre><code>cells  =  notes  ×  velocities  ×  cc1  ×  cc11  ×  repetitions</code></pre>
+  <p>
+    For each cell it sends:
+  </p>
+  <ol>
+    <li>A panic (all-notes-off + all-CCs-off + all-sound-off on every channel).</li>
+    <li>The cell's CC1 + CC11 values (so the patch is in the right controller state <em>before</em> the keyswitch fires).</li>
+    <li>The articulation's prefix events (keyswitches / reset CCs).</li>
+    <li>A pre-roll, then the measurement note(s).</li>
+  </ol>
+  <p>
+    Audio is rendered offline through the hosted plugin and the
+    relevant slice is saved as <code>&lt;runDir&gt;/audio/&lt;cellId&gt;.wav</code>.
+    Per-cell features (every detector's onset reading, sustain level,
+    peak dBFS, etc.) are extracted immediately and saved as
+    <code>&lt;runDir&gt;/features/&lt;cellId&gt;.yaml</code>.  A
+    <code>manifest.yaml</code> indexes every cell + its status.
+  </p>
+  <div class="callout">
+    <strong>Mute output</strong> is on by default so most sampler
+    patches don't blast you with unexpected loudness during the run.
+    Untick it if you want to hear the cells tick along live.
+  </div>
+
+  <h3 id="tab-analyze">5. Analyze</h3>
+  <p>
+    Aggregates per-articulation latency statistics and writes the
+    recommended <code>track_delay_ms</code> back into each
+    articulation's YAML.  The table at the bottom of the tab shows
+    one row per articulation (or per articulation × split key); each
+    row has count, median delay, IQR, and the recommended track delay.
+  </p>
+  <h4>Detector pickers</h4>
+  <p>
+    Three pickers at the top — Short, Sustain, Legato — show
+    <em>Articulation default</em> by default, which means the table
+    uses each articulation's own saved detector + parameters.  Pick an
+    explicit detector here to override every articulation of that type
+    for this analysis session only.  When an override is active the
+    page surfaces a hint: <em>Detector overrides on this page are not
+    persisted — change Articulations to persist.</em>
+  </p>
+  <h4>Split toggles</h4>
+  <p>
+    <strong>Velocity</strong>, <strong>Pitch</strong>, <strong>Legato
+    direction</strong>, <strong>CC1</strong>, and <strong>CC11</strong>
+    each split the rows by that axis so you can see e.g. how the
+    recommended delay changes across velocities.
+  </p>
+  <h4>Reload vs Run analysis</h4>
+  <p>
+    <em>Reload</em> re-reads each cell's saved feature YAML and
+    rebuilds the table — cheap, no detectors re-run.  Use this after
+    changing only the split toggles or the page picker's <em>kind</em>.
+  </p>
+  <p>
+    <em>Run analysis</em> compares each cell's stored detector-config
+    snapshot against the articulation's current YAML config and, when
+    they differ, re-runs every detector on the cached audio with the
+    current config + persists the freshened map back to the cell's
+    features YAML.  Then it writes the recommendation to the
+    articulation YAML.  Use this after changing detector parameters on
+    the Articulations tab.
+  </p>
+  <p>
+    The log under the table reports both numbers when a page-level
+    override produced a different recommendation than the article's
+    own configuration:
+  </p>
+  <pre><code>Bartok snap — articulation config: recommended_track_delay_ms = -38 (written to YAML)
+Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42 (preview only, not persisted)</code></pre>
+  <h4>View cells</h4>
+  <p>
+    Opens a cell inspector window showing the waveform, an
+    <strong>RMS</strong> lane
+    (root-mean-square — a moving-average "loudness curve" wrapped around
+    the waveform; everywhere the rest of the docs says <em>RMS</em>
+    that's what we mean), a pitch lane, a spectral-flux lane, and every
+    detector's marker, for the row's audio.  Double-clicking a row in
+    the table does the same thing.
+  </p>
+
+  <h3 id="tab-audition">6. Audition</h3>
+  <p>
+    Listen to an articulation against a click and tweak the track
+    delay live.  Pick an articulation, pick a note mode (<em>Single
+    note</em>, <em>Sweep</em>, or — for legato articulations —
+    <em>Legato slur</em>), set BPM + velocity + CC values, hit
+    <em>Play</em>, then drag the <em>Track delay</em> slider in 0.5 ms
+    increments until what you hear lands in time with the metronome.
+    Click <em>Save chosen delay</em> to persist that as
+    <code>chosen_track_delay_ms</code> on the articulation — most
+    downstream tooling prefers this user value over the analyzer's
+    recommendation when both are present.
+  </p>
+  <p>
+    Two-note slurs get a second delay slider so you can audition
+    different track-delay compensations for note 1 vs note 2
+    independently; only note 1's value is written to YAML on save
+    (note 2 is a preview).
+  </p>
+</section>
+
+<!-- ────────────────────────── DETECTORS ────────────────────────── -->
+
+<section id="detectors">
+  <h2>Onset detectors</h2>
+  <p>
+    The app measures <em>perceptual onset</em> — the moment a listener
+    says "the note happened" — rather than the moment the MIDI note-on
+    is delivered or the moment the audio first exceeds zero.  Different
+    detectors look at different signals (amplitude, RMS, spectral
+    content, pitch) and have different sweet spots.  The measurement
+    pipeline runs <strong>every</strong> detector on each cell and
+    persists every result; the Analyze tab picks one to drive the
+    recommendation, and you can switch between them at any time.
+  </p>
+  <p>
+    The charts below run against synthetic signals so the principles
+    show through.  Drag the sliders to see how the firing point moves.
+  </p>
+
+  <!-- ── SHORT ──────────────────────────────────────────────────── -->
+
+  <h3 id="det-short">Short articulations</h3>
+  <p>
+    Use these for staccato, pizzicato, plucked, struck, or any
+    articulation with a clear amplitude attack inside the first
+    ~50 ms.  Seven detector kinds; <em>RMS derivative</em> is the
+    recommended general default.
+  </p>
+
+  <!-- 1. Absolute threshold -->
+  <div class="detector" data-chart="AbsoluteThresholdChart" id="det-short-abs">
+    <h3>Absolute threshold</h3>
+    <p class="summary">
+      Fires the moment a 3 ms RMS window first exceeds a fixed dBFS
+      level (matching the cell inspector's hover RMS readout).
+      Cheapest detector; fully deterministic.
+    </p>
+    <p>
+      <strong>Use when</strong> samples are clean (negligible pre-attack
+      hiss, no bow scrape, no pick click).  <strong>Avoid when</strong>
+      the recording carries even a few millivolts of broadband noise
+      before the attack — the detector fires on the noise rather than
+      the note.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Threshold (dBFS)</strong> — the absolute gate.  Default −40.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Threshold (dBFS)
+        <div class="row">
+          <input type="range" data-param="thresholdDb"
+                 min="-80" max="0" step="0.5" value="-40"
+                 data-format="$1 dBFS" data-fixed="1">
+          <span class="value" data-value="thresholdDb">−40.0 dBFS</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>3 ms RMS</span>
+      <span class="thresh"><i></i>threshold</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- 2. Peak-relative -->
+  <div class="detector" data-chart="PeakRelativeChart" id="det-short-peak">
+    <h3>Peak-relative <span class="tag rec">good for percussive</span></h3>
+    <p class="summary">
+      Computes a 1 ms RMS envelope (instead of raw sample
+      <code>|x|</code>) to eliminate sample-level phase and round-robin
+      waveform jitter, finds its peak in the cell, then scans forward
+      from the start of the search window for the first window whose
+      level is within <em>N</em> dB of the peak (stopping at the peak
+      itself so we never overshoot it).  Locks onto the contact moment,
+      not the loudest decay sample.
+    </p>
+    <p>
+      <em>Why forward-scan on a 1 ms RMS envelope?</em>
+      Using a 1 ms RMS envelope removes phase-dependent jitter across
+      round-robin takes, and scanning forward avoids getting trapped by
+      waveform zero-crossings: as the slider gets closer to
+      <code>0&nbsp;dB</code> the detector returns a later window (closer
+      to the peak); smaller values return earlier windows (further down
+      the rise) — which is what the slider visibly does in the chart
+      below.
+    </p>
+    <p>
+      <strong>Use when</strong> the attack has a sharp peak: pianos,
+      mallets, plucks, snare hits.  <strong>Avoid when</strong> the
+      sound has a slow attack (legato strings, soft brass swells) —
+      there's no sharp peak to anchor on.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Peak below (dB)</strong> — how many dB below the peak to threshold at.  Default −18 (≈ 12 % of peak).</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>dB below peak
+        <div class="row">
+          <input type="range" data-param="dbBelowPeak"
+                 min="-60" max="-1" step="0.5" value="-18"
+                 data-format="$1 dB" data-fixed="1">
+          <span class="value" data-value="dbBelowPeak">−18.0 dB</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>1 ms RMS</span>
+      <span class="thresh"><i></i>level at dB-below-peak</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- 3. RMS derivative -->
+  <div class="detector" data-chart="RmsDerivativeChart" id="det-short-rms">
+    <h3>RMS derivative <span class="tag rec">recommended default</span></h3>
+    <p class="summary">
+      Smooths the signal into an RMS envelope, takes its half-wave-
+      rectified derivative (d/dt), and fires at the first frame
+      reaching a fraction of the peak d/dt — gated by an adaptive
+      noise floor expressed in dB below the cell's eventual peak.
+      Threshold scales with the attack's own prominence rather than
+      with where the noise floor sits, so it works equally well at
+      low and high velocities.
+    </p>
+    <p>
+      Unpacking that sentence:
+    </p>
+    <ul>
+      <li>
+        <strong>RMS envelope</strong> — instead of the raw, fast-wiggling
+        waveform, the detector works with a smoothed "loudness curve"
+        (root-mean-square over a short window).  It looks like the
+        outline that wraps around the waveform on the inspector.
+      </li>
+      <li>
+        <strong>Half-wave-rectified derivative (d/dt)</strong> — for each
+        point on that loudness curve we measure <em>how fast it is rising
+        right now</em>.  "Half-wave-rectified" just means we ignore the
+        moments when the loudness is going <em>down</em> — we only care
+        about rises.  The result is a second curve that's flat-ish while
+        the loudness is steady, then spikes during the attack.
+      </li>
+      <li>
+        <strong>Fraction of the peak d/dt</strong> — the detector first
+        finds the steepest point of the attack (the peak of the
+        rate-of-rise curve), then walks <em>back in time</em> to the
+        earliest moment where the rate-of-rise has already reached, say,
+        30 % of that peak.  That earlier moment is what it calls the
+        onset.  Because the threshold is a fraction of the cell's own
+        peak — not a fixed dB value — the same setting works for a soft
+        note (small peak, small threshold) and a loud note (big peak,
+        big threshold) alike.
+      </li>
+      <li>
+        <strong>Adaptive noise floor</strong> — a safety gate.  If a tiny
+        rate-of-rise wiggle happens while the cell is still essentially
+        silent (e.g. a stray bow scrape before the real attack), the
+        detector ignores it.  "X dB below the cell's eventual peak" means
+        the gate is set relative to how loud the cell ends up being, so
+        again the same setting works at every velocity.
+      </li>
+    </ul>
+    <p>
+      In short: <em>find the steepest part of the rise, walk back to
+      the earliest moment that's clearly already rising, but never
+      fire while the cell is still in the noise floor.</em>
+    </p>
+    <p>
+      <strong>Use when</strong> you need a single robust default
+      across an articulation's velocity range.
+      <strong>Tune when</strong> the chosen frame lands too early
+      (raise the peak fraction or floor) or too late (lower them).
+      Reports the centre of the firing hop, so absolute precision is
+      ±~1.5 ms.
+    </p>
+    <h4>Parameters</h4>
+    <ul class="params">
+      <li><strong>RMS d/dt (peak frac)</strong> — fires when the rate-of-rise reaches this fraction of the cell's peak rate.  Lower = earlier (0.1–0.2); higher = closer to the steepest moment (0.5–0.8).</li>
+      <li><strong>Floor (dB below peak)</strong> — adaptive noise gate.  Drop to −30…−40 for impulsive attacks; raise to −10…−15 for slow swells.</li>
+      <li><strong>RMS window (ms)</strong> — smoothing window.  Smaller = faster, noisier; larger = smoother but later.  Default 3 ms; the chart below keeps this fixed for clarity, but the app's slider exposes it (range 1–20 ms).</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Peak fraction
+        <div class="row">
+          <input type="range" data-param="peakFrac"
+                 min="0.05" max="0.9" step="0.01" value="0.30"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="peakFrac">30 %</span>
+        </div>
+      </label>
+      <label>Floor (dB below peak)
+        <div class="row">
+          <input type="range" data-param="floorDb"
+                 min="-60" max="-3" step="1" value="-20"
+                 data-format="$1 dB" data-fixed="0">
+          <span class="value" data-value="floorDb">−20 dB</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>RMS envelope</span>
+      <span class="derived"><i></i>half-wave d/dt</span>
+      <span class="thresh"><i></i>thresholds</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- 4. Spectral flux -->
+  <div class="detector" data-chart="SpectralFluxChart" id="det-short-flux">
+    <h3>Spectral flux (SuperFlux) <span class="tag rec">good for tonal</span></h3>
+    <p class="summary">
+      <strong>SuperFlux</strong> (Böck &amp; Widmer 2013): log-compressed
+      STFT magnitude flux <code>log(1 + 100·|X|)</code> with a 3-bin
+      frequency max-filter for vibrato suppression and peak-fraction
+      picking.  The standard go-to onset detector in the MIR literature
+      for sounds where <strong>amplitude changes little but the spectrum
+      changes a lot</strong> — pitched winds, soft bowed strings,
+      anything with a slow amplitude attack but a sharp timbral change.
+    </p>
+    <p>
+      <em>What "SuperFlux" adds over plain spectral flux.</em>  Take the
+      audio, slice it into short overlapping windows, run an
+      <strong>STFT</strong> (Short-Time Fourier Transform) on each, and
+      compress every bin's magnitude logarithmically via
+      <code>log(1 + 100·|X|)</code> so quiet upper harmonics aren't
+      drowned out by a loud fundamental.  Instead of diffing bin
+      <code>k</code> against the previous frame's bin <code>k</code>,
+      SuperFlux diffs against the <strong>maximum of the 3-bin
+      neighbourhood</strong> <code>{k−1, k, k+1}</code> in the previous
+      frame, and half-wave-rectifies (counting only positive increases).
+      If a note has vibrato and a harmonic shifts slightly into an
+      adjacent bin, the 3-bin max-filter absorbs it instead of causing
+      false spikes.  Finally, the detector picks the first frame
+      reaching a peak-fraction threshold (mapped from the rise-factor
+      knob via <code>1 − 1/factor</code>, gated by an adaptive median
+      floor so steady noise never triggers while attacks after digital
+      silence fire cleanly).
+    </p>
+    <p>
+      <em>Why "amplitude changes little but the spectrum does".</em>
+      On a bowed string the bow contacts the string and the loudness
+      ramps in slowly — perhaps a 100 ms attack instead of a 5 ms
+      pluck.  A peak-relative or RMS-derivative detector struggles
+      because there's no sharp loudness peak to anchor on; the rise
+      is too smooth.  But on the same recording, the
+      <strong>spectrum</strong> changes abruptly: before the bow
+      moves there might be only a faint hiss; the moment the string
+      starts singing you suddenly have a fundamental + a stack of
+      harmonics where there used to be silence.  Each of those new
+      harmonics is a sharp positive change in its FFT bin — they all
+      add up, and the flux curve spikes even though the broadband
+      loudness barely moved.  Same idea for soft brass swells, organ
+      stops, anything tonal.
+    </p>
+    <p>
+      <strong>Use when</strong> a Peak-relative or RMS-derivative
+      detector misses the perceptual onset on tonal material, especially
+      with vibrato.
+      <strong>Avoid when</strong> the recording has broadband
+      pre-attack noise bursts — that noise also injects energy into many
+      bins.  Heavier than the RMS-family detectors (an FFT per hop).
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Flux rise factor</strong> — mapped to a peak-fraction threshold (<code>1 − 1/factor</code>) with an adaptive median floor.  Lower = earlier (soft transients); higher = stricter (closer to the novelty peak).  Default 2× (= 50 % of peak flux).</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Rise factor (→ peak fraction)
+        <div class="row">
+          <input type="range" data-param="riseFactor"
+                 min="1.1" max="10" step="0.05" value="2.0"
+                 data-format="× $1" data-fixed="2">
+          <span class="value" data-value="riseFactor">× 2.00</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i class="dot"></i>STFT magnitude (schematic)</span>
+      <span class="derived"><i></i>SuperFlux novelty</span>
+      <span class="thresh"><i></i>threshold</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- 5. HFC -->
+  <div class="detector" data-chart="HfcChart" id="det-short-hfc">
+    <h3>HFC (high-frequency content) <span class="tag rec">good for transients</span></h3>
+    <p class="summary">
+      STFT power weighted by bin index <code>Σ k·|X[k]|²</code> (Masri
+      1996, Bello 2005) with <strong>peak-fraction picking</strong>.
+      The weighting makes the curve spike on broadband transient
+      bursts ahead of the body — claves, marcato, snare-style attacks —
+      and peak-fraction thresholding works cleanly even after true
+      digital silence (where a running mean would be zero).
+    </p>
+    <p>
+      <strong>Use when</strong> the attack has a sharp percussive burst
+      with a wide spectrum (drums, hand-percussion, marcato strings).
+      <strong>Avoid when</strong> the attack is soft (slow brass, legato
+      strings) — there's no high-frequency burst to weight, so the
+      detector fires late.  Same FFT cost as Spectral flux.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>HFC rise factor</strong> — mapped to a peak-fraction threshold (<code>1 − 1/factor</code>).  Default 2.5× (= 60 % of peak HFC).</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Rise factor (→ peak fraction)
+        <div class="row">
+          <input type="range" data-param="riseFactor"
+                 min="1.1" max="10" step="0.05" value="2.5"
+                 data-format="× $1" data-fixed="2">
+          <span class="value" data-value="riseFactor">× 2.50</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i class="dot"></i>STFT (schematic)</span>
+      <span class="derived"><i></i>HFC novelty</span>
+      <span class="thresh"><i></i>threshold</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- 6. HP-RMS -->
+  <div class="detector" data-chart="HpRmsChart" id="det-short-hp">
+    <h3>HP-RMS <span class="tag rec">good for low-pitched</span></h3>
+    <p class="summary">
+      Plain RMS derivative applied to a <strong>zero-phase
+      (forward-backward) 2nd-order Butterworth high-pass-filtered</strong>
+      copy of the signal (24 dB/oct rolloff, exact zero group delay).
+      Designed for low-pitched material — piano-bass, kick, bass
+      pizzicato — where the fundamental's long first-cycle period would
+      otherwise smear the broadband RMS rise across tens of ms.  The
+      zero-phase filter strips that low energy without introducing any
+      time shift, so the derivative locks onto the attack noise.
+    </p>
+    <p>
+      <strong>Use when</strong> the fundamental sits below ~200 Hz.
+      <strong>Avoid when</strong> the material is high-pitched — it
+      behaves almost identically to plain RMS-derivative on that
+      content, with no benefit and a small filter cost.
+    </p>
+    <h4>Parameters</h4>
+    <ul class="params">
+      <li><strong>HP cutoff (Hz)</strong> — high-pass corner frequency of the zero-phase 24 dB/oct Butterworth filter.  Default 200; tune to taste for the patch.  The chart's effect on the HP-filtered envelope is schematic.</li>
+      <li><strong>RMS d/dt (peak frac)</strong> — same role as in the plain RMS-derivative detector: fraction of the cell's own peak rate-of-rise at which to fire.  Default 0.3.</li>
+      <li><strong>Floor (dB below peak)</strong> — adaptive noise gate computed against the HP-filtered RMS peak.  Default −20.</li>
+      <li>RMS window length is shared with the plain RMS-derivative detector (default 3 ms).</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>HP cutoff (Hz)
+        <div class="row">
+          <input type="range" data-param="cutoffHz"
+                 min="40" max="1200" step="10" value="200"
+                 data-format="$1 Hz" data-fixed="0">
+          <span class="value" data-value="cutoffHz">200 Hz</span>
+        </div>
+      </label>
+      <label>Peak fraction
+        <div class="row">
+          <input type="range" data-param="peakFrac"
+                 min="0.05" max="0.9" step="0.01" value="0.30"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="peakFrac">30 %</span>
+        </div>
+      </label>
+      <label>Floor (dB below peak)
+        <div class="row">
+          <input type="range" data-param="floorDb"
+                 min="-60" max="-3" step="1" value="-20"
+                 data-format="$1 dB" data-fixed="0">
+          <span class="value" data-value="floorDb">−20 dB</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>broadband RMS</span>
+      <span class="derived"><i></i>HP-filtered RMS / d/dt</span>
+      <span class="thresh"><i></i>thresholds</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- 7. Perceptual attack time -->
+  <div class="detector" data-chart="PerceptualAttackTimeChart" id="det-short-pat">
+    <h3>Perceptual attack time (PAT) <span class="tag rec">psychoacoustic</span></h3>
+    <p class="summary">
+      Gordon (1987) <strong>Perceptual Attack Time</strong>: computes a
+      short RMS envelope, compresses it into perceptual loudness
+      <code>L(t) = log(1 + 100·RMS)</code>, isolates the rising attack
+      up to the peak RMS (gated by the adaptive floor), and returns the
+      time centroid weighted by the squared positive loudness slope
+      <code>w(t) = max(0, ΔL)²</code>.
+    </p>
+    <p>
+      Instead of picking a single threshold crossing (which shifts
+      earlier or later depending on attack shape), the slope-weighted
+      centroid naturally tracks the perceived rhythmic beat centre
+      across both fast percussive hits and slower ramped attacks.
+    </p>
+    <p>
+      <strong>Use when</strong> you want a psychoacoustically grounded
+      beat-centre estimate across mixed attack shapes (e.g. marcato,
+      spiccato, bowed staccato) without tuning a peak-fraction knob.
+      <strong>Avoid when</strong> you specifically want the very first
+      contact transient rather than the perceptual centre of the attack.
+    </p>
+    <h4>Parameters</h4>
+    <ul class="params">
+      <li><strong>Floor (dB below peak)</strong> — adaptive noise gate below which rising hops are excluded from the centroid.  Default −20.</li>
+      <li>RMS window length is shared with the RMS-derivative detector (default 3 ms).</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Floor (dB below peak)
+        <div class="row">
+          <input type="range" data-param="floorDb"
+                 min="-60" max="-3" step="1" value="-20"
+                 data-format="$1 dB" data-fixed="0">
+          <span class="value" data-value="floorDb">−20 dB</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>compressed loudness L(t)</span>
+      <span class="derived"><i></i>slope weights max(0, ΔL)²</span>
+      <span class="thresh"><i></i>floor gate</span>
+      <span class="fire"><i></i>PAT centroid</span>
+    </div>
+  </div>
+
+  <!-- ── SUSTAIN ────────────────────────────────────────────────── -->
+
+  <h3 id="det-sustain">Sustain articulations</h3>
+  <p>
+    For held tones (bowed strings, organs, pads, sustained brass).
+    The defining problem here is that sustains can be either fast-ADSR
+    (perceptual onset right after the attack peak) or long swells
+    (perceptual onset somewhere in the middle of the rise, well before
+    the full-volume plateau).  Five detector kinds; pick one that
+    matches the patch.
+  </p>
+
+  <!-- Percent of sustain -->
+  <div class="detector" data-chart="PercentSustainChart" id="det-sustain-pct">
+    <h3>Percent of sustain</h3>
+    <p class="summary">
+      The app measures the patch's sustain level over a 1500–2500 ms
+      post-note-on window, then this detector fires when the RMS first
+      reaches <em>N</em>&nbsp;% of that level.  At 90 % it reproduces
+      the legacy "time-to-90 %-sustain" metric exactly.
+    </p>
+    <p>
+      <strong>Use when</strong> you want to reproduce a previously-
+      measured number (continuity with old runs).
+      <strong>Don't use when</strong> the patch swells — at 90 % the
+      detector lands far past the audible onset.  Drop the percent to
+      0.3–0.5 to catch the perceptual onset earlier in the rise.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Sustain percent</strong> — fraction of the measured sustain level the RMS must reach.  Default 0.9.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Sustain percent
+        <div class="row">
+          <input type="range" data-param="percent"
+                 min="0.05" max="1.0" step="0.01" value="0.90"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="percent">90 %</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>RMS envelope</span>
+      <span class="thresh"><i></i>N % of sustain level</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Sustain RMS derivative peak -->
+  <div class="detector" data-chart="SustainRmsDerivativeChart" id="det-sustain-rms">
+    <h3>RMS derivative peak</h3>
+    <p class="summary">
+      Same recipe as the Short RMS-derivative detector, but applied to
+      the sustain shape after smoothing the RMS envelope with a
+      <strong>~25 ms symmetric moving average</strong> to eliminate
+      low-frequency fundamental period ripple (e.g. 65 Hz cello/bass)
+      and bow-scrape jitter before taking <code>d/dt</code>.  Fires at a
+      fraction of the peak rate of rise — which lands in the
+      <em>middle</em> of a swell's ramp, well before the plateau.
+    </p>
+    <p>
+      <strong>Use when</strong> in doubt — it's the most generally
+      useful sustain detector across patch shapes.
+      <strong>Tune when</strong> the firing point lands too early
+      (raise peak fraction) or too late (lower it).
+    </p>
+    <h4>Parameters</h4>
+    <ul class="params">
+      <li><strong>RMS d/dt (peak frac)</strong> — fraction of the peak rate-of-rise at which to fire.  Default 0.3.</li>
+      <li><strong>Floor (dB below peak)</strong> — adaptive noise gate.  Default −40 (more generous than the Short default because slow swells start far below their eventual peak).  Raise to −20…−15 for impulsive sustains; drop toward −60 only if you're sure the cell never carries pre-attack noise.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Peak fraction
+        <div class="row">
+          <input type="range" data-param="peakFrac"
+                 min="0.05" max="0.9" step="0.01" value="0.30"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="peakFrac">30 %</span>
+        </div>
+      </label>
+      <label>Floor (dB below peak)
+        <div class="row">
+          <input type="range" data-param="floorDb"
+                 min="-60" max="-3" step="1" value="-40"
+                 data-format="$1 dB" data-fixed="0">
+          <span class="value" data-value="floorDb">−40 dB</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>RMS envelope</span>
+      <span class="derived"><i></i>half-wave d/dt</span>
+      <span class="thresh"><i></i>thresholds</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Sustain pitch arrival -->
+  <div class="detector" data-chart="SustainPitchArrivalChart" id="det-sustain-pitch">
+    <h3>Pitch arrival</h3>
+    <p class="summary">
+      Runs YIN pitch detection and fires when the pitch enters a
+      ±<em>N</em>-cent band around the sustained note <em>and stays
+      there</em> for the sustain window.  Catches transient overshoot
+      and vibrato dips on the way to a stable note.
+    </p>
+    <p>
+      <strong>Use when</strong> the patch has a clearly tonal sustain
+      and you care about pitch stabilisation as the "onset" event.
+      <strong>Avoid when</strong> the pitch oscillates around the
+      target (heavy vibrato) — a single dip out of the band suppresses
+      detection entirely.  Inherent latency from the YIN window.
+    </p>
+    <p>
+      <em>How the sustain slider behaves in the chart:</em> the
+      reported onset is the <strong>start</strong> of the stable hold,
+      not the end of the confirmation window.  Widening the slider
+      widens the pink shaded region — the detector watches that
+      region before committing to an onset.  The onset marker itself
+      only jumps when the slider grows past the length of an in-band
+      segment, forcing the detector to skip that segment and report
+      the next one over.
+    </p>
+    <h4>Parameters</h4>
+    <ul class="params">
+      <li><strong>Cents tolerance (±)</strong> — half-width of the destination band.  Default ±50 ¢ (wider than legato — long sustains can have stronger vibrato).</li>
+      <li><strong>Sustain (ms)</strong> — minimum hold time inside the band.  Default 100 ms.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Cents tolerance (±)
+        <div class="row">
+          <input type="range" data-param="tolCents"
+                 min="5" max="200" step="1" value="50"
+                 data-format="± $1 ¢" data-fixed="0">
+          <span class="value" data-value="tolCents">± 50 ¢</span>
+        </div>
+      </label>
+      <label>Sustain (ms)
+        <div class="row">
+          <input type="range" data-param="sustainMs"
+                 min="0" max="500" step="5" value="100"
+                 data-format="$1 ms" data-fixed="0">
+          <span class="value" data-value="sustainMs">100 ms</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>pitch (cents)</span>
+      <span class="thresh"><i></i>band</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Sustain spectral flux peak -->
+  <div class="detector" data-chart="SustainSpectralFluxPeakChart" id="det-sustain-flux">
+    <h3>Spectral flux peak (SuperFlux)</h3>
+    <p class="summary">
+      <strong>SuperFlux</strong> across the entire search window:
+      log-compressed STFT magnitudes <code>log(1 + 100·|X|)</code> with
+      a 3-bin frequency max-filter to suppress vibrato, firing at the
+      first frame reaching a fraction of peak flux.  Catches tonal
+      swells whose harmonic content evolves abruptly (sample crossfades,
+      pad layer transitions) without false-triggering on vibrato.
+    </p>
+    <p>
+      <strong>Use when</strong> the amplitude rise is slow but the
+      timbre changes abruptly mid-rise.
+      <strong>Avoid when</strong> the harmonic content is stable while
+      the amplitude moves — the flux curve will be flat.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Flux d/dt (peak frac)</strong> — fraction of the peak flux.  Default 0.3.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Peak fraction
+        <div class="row">
+          <input type="range" data-param="peakFrac"
+                 min="0.05" max="0.9" step="0.01" value="0.30"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="peakFrac">30 %</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i class="dot"></i>STFT (schematic)</span>
+      <span class="derived"><i></i>SuperFlux novelty</span>
+      <span class="thresh"><i></i>threshold</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Sustain Perceptual attack time -->
+  <div class="detector" data-chart="SustainPerceptualAttackTimeChart" id="det-sustain-pat">
+    <h3>Perceptual attack time (PAT) <span class="tag rec">recommended default</span></h3>
+    <p class="summary">
+      Gordon (1987) <strong>Perceptual Attack Time</strong> adapted for
+      sustained notes and swells: smooths the RMS envelope with a 3-pass
+      ~25 ms symmetric boxcar (Gaussian-like), normalises by peak RMS
+      before log-loudness compression
+      <code>L(t) = log(1 + 100·RMS/peak)</code>, stops at the end of the
+      first significant attack lobe (ignoring secondary bow crescendos,
+      falling back to 90 % of peak on monotonic swells), and returns the
+      time centroid weighted by squared positive loudness slope
+      <code>w(t) = max(0, ΔL)²</code>.
+    </p>
+    <p>
+      <strong>Use when</strong> you want a single psychoacoustic
+      beat-centre estimate that adapts naturally to both fast ADSR
+      sustains and long bowed swells without tuning a peak-fraction
+      slider.  <strong>Tune when</strong> pre-attack bow noise or room
+      ambience pulls the centroid early (raise the floor gate).
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Floor (dB below peak)</strong> — adaptive noise gate below which rising frames are excluded from the centroid.  Default −40.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Floor (dB below peak)
+        <div class="row">
+          <input type="range" data-param="floorDb"
+                 min="-60" max="-3" step="1" value="-40"
+                 data-format="$1 dB" data-fixed="0">
+          <span class="value" data-value="floorDb">−40 dB</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>smoothed log-loudness L(t)</span>
+      <span class="derived"><i></i>slope weights max(0, ΔL)²</span>
+      <span class="thresh"><i></i>floor gate</span>
+      <span class="fire"><i></i>PAT centroid</span>
+    </div>
+  </div>
+
+  <!-- ── LEGATO ─────────────────────────────────────────────────── -->
+
+  <h3 id="det-legato">Legato transitions</h3>
+  <p>
+    Legato cells anchor on <strong>pitch or harmonic dynamics</strong>,
+    not amplitude.  In a smooth slur the loudness envelope stays roughly
+    flat across the transition, so the old "90 %-sustain" marker
+    fires somewhere near note 1's onset — useless for finding the
+    moment note 2 perceptually arrives.  Six detectors are available:
+    four pitch-based detectors running on the YIN pitch trace (using an
+    <strong>interval-aware octave-error filter</strong> so YIN's
+    subharmonic glitches are suppressed without clipping large real
+    leaps &gt; 7 semitones like octaves), plus two STFT harmonic
+    detectors that catch sample-library crossfades and large intervals
+    without relying on pitch tracking.
+  </p>
+
+  <!-- Pitch arrival -->
+  <div class="detector" data-chart="LegatoPitchArrivalChart" id="det-legato-arrival">
+    <h3>Pitch arrival</h3>
+    <p class="summary">
+      Returns the first frame where the pitch is within ±<em>N</em>
+      cents of note 2 and stays there for the sustain window.
+    </p>
+    <p>
+      <strong>Use when</strong> note 2 settles cleanly and you want the
+      stabilisation event.  <strong>Reports stabilisation, not
+      transition</strong> — there's inherent latency from the YIN
+      window (about 20 ms at 48 kHz with the default 2048-sample
+      analysis) plus the sustain hold.
+    </p>
+    <p>
+      <em>Reading the chart:</em> the solid pink line marks the
+      reported onset (the start of the stable hold).  The dashed pink
+      line + shaded region show the confirmation window — the detector
+      watches the shaded span before committing to the onset.
+      Widening the sustain slider widens the shaded region but only
+      moves the onset marker when the slider grows past the length of
+      an in-band segment (forcing the detector to skip it and report
+      the next one).
+    </p>
+    <h4>Parameters</h4>
+    <ul class="params">
+      <li><strong>Cents tolerance (±)</strong> — half-width of the destination band.  Default ±20 ¢ (tighter than the sustain default — legato slurs settle quickly so we don't need the wider vibrato margin).</li>
+      <li><strong>Sustain (ms)</strong> — minimum hold time inside the band.  Default 50 ms.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Cents tolerance (±)
+        <div class="row">
+          <input type="range" data-param="tolCents"
+                 min="2" max="100" step="1" value="20"
+                 data-format="± $1 ¢" data-fixed="0">
+          <span class="value" data-value="tolCents">± 20 ¢</span>
+        </div>
+      </label>
+      <label>Sustain (ms)
+        <div class="row">
+          <input type="range" data-param="sustainMs"
+                 min="0" max="200" step="5" value="50"
+                 data-format="$1 ms" data-fixed="0">
+          <span class="value" data-value="sustainMs">50 ms</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>pitch (cents)</span>
+      <span class="thresh"><i></i>note-2 band</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Pitch departure -->
+  <div class="detector" data-chart="LegatoPitchDepartureChart" id="det-legato-departure">
+    <h3>Pitch departure</h3>
+    <p class="summary">
+      The mirror of pitch arrival: fires the first frame whose pitch
+      deviates from note 1 by more than the tolerance — or the first
+      loss of pitch confidence once note 1 has been seen, which is the
+      most common signature of a fast slur where YIN drops out during
+      the slide.
+    </p>
+    <p>
+      <strong>Use when</strong> the slide is fast enough that YIN
+      loses lock briefly between note 1 and note 2.
+      <strong>Avoid when</strong> the held note 1 has vibrato that
+      crosses the tolerance band, or when the patch is out of tune —
+      both fire spurious departures.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Cents tolerance (±)</strong> — half-width of the source band.  Default ±20 ¢.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Cents tolerance (±)
+        <div class="row">
+          <input type="range" data-param="tolCents"
+                 min="2" max="100" step="1" value="20"
+                 data-format="± $1 ¢" data-fixed="0">
+          <span class="value" data-value="tolCents">± 20 ¢</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>pitch (cents)</span>
+      <span class="thresh"><i></i>note-1 band</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Midpoint crossing -->
+  <div class="detector" data-chart="LegatoMidpointChart" id="det-legato-midpoint">
+    <h3>Midpoint crossing</h3>
+    <p class="summary">
+      Geometric anchor: fires the first frame whose pitch is closer
+      (in cents) to note 2 than to note 1.  No tolerance, no sustain
+      hold, no knobs.  Uses the <strong>interval-aware octave-error
+      filter</strong> (preserving frequencies across
+      <code>[min(f1, f2)/1.15, max(f1, f2)·1.15]</code>) so large leaps
+      &gt; 7 semitones — including octaves and 10ths — work cleanly
+      while rejecting subharmonic glitches.
+    </p>
+    <p>
+      <strong>Use when</strong> you want a parameter-free legato
+      detector.  <strong>Requires</strong> the pitch to actually slide
+      between the two notes; patches that crossfade without a real
+      slide return nothing.
+    </p>
+    <h4>Parameters</h4>
+    <ul class="params"><li>None — purely geometric.</li></ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="legend">
+      <span class="signal"><i></i>pitch (cents)</span>
+      <span class="thresh"><i></i>midpoint</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Pitch slope peak -->
+  <div class="detector" data-chart="LegatoPitchSlopePeakChart" id="det-legato-slope">
+    <h3>Pitch slope peak <span class="tag rec">recommended default</span></h3>
+    <p class="summary">
+      Computes |Δcents / Δt| across the slide (after interval-aware
+      octave-error filtering so large leaps &gt; 7 semitones like
+      octaves are preserved), finds the peak, and fires at the first
+      frame reaching a fraction of that peak.  Threshold scales with the
+      slide's prominence rather than absolute cents — robust against
+      wobbles and intonation drift.
+    </p>
+    <p>
+      <strong>Use when</strong> the slur has a real, perceptible pitch
+      slide.  <strong>Avoid when</strong> the patch crossfades two
+      samples without sliding — the slope curve stays flat and the
+      detector returns nothing.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Slope d/dt (peak frac)</strong> — fraction of peak |Δcents / Δt| at which to fire.  Lower fires earlier in the slide; higher fires at peak velocity.  Default 0.3.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Peak fraction
+        <div class="row">
+          <input type="range" data-param="peakFrac"
+                 min="0.05" max="0.9" step="0.01" value="0.30"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="peakFrac">30 %</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i></i>pitch (cents)</span>
+      <span class="derived"><i></i>|Δcents / Δt|</span>
+      <span class="thresh"><i></i>threshold</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Targeted spectral flux -->
+  <div class="detector" data-chart="LegatoTargetedFluxChart" id="det-legato-flux">
+    <h3>Targeted spectral flux (SuperFlux)</h3>
+    <p class="summary">
+      <strong>SuperFlux</strong> (log-magnitude compression
+      <code>log(1 + 100·|X|)</code> + 3-bin frequency max-filter vibrato
+      suppression) accumulated only in narrow bands around note 2's
+      <strong>non-shared harmonics</strong> — excluding partials that
+      overlap with note 1.  When all of note 2's harmonics overlap note
+      1's (e.g. ascending octaves), it subtracts note 1's pre-transition
+      mean log-magnitude template first.  Catches sample-library
+      transition crossfades that have no pitch slide — the kind that
+      defeats all four pitch-based detectors above.
+    </p>
+    <p>
+      <strong>Use when</strong> the legato patch swaps between
+      pre-recorded samples (most modern sample libraries) rather than
+      bending the pitch.  <strong>Avoid when</strong> the patch is
+      inharmonic — narrowband targeting around the integer harmonics
+      misses the actual energy.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Flux d/dt (peak frac)</strong> — fraction of peak targeted SuperFlux.  Default 0.3.</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Peak fraction
+        <div class="row">
+          <input type="range" data-param="peakFrac"
+                 min="0.05" max="0.9" step="0.01" value="0.30"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="peakFrac">30 %</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i class="dot"></i>STFT (schematic)</span>
+      <span class="thresh"><i></i>non-shared note-2 bands</span>
+      <span class="derived"><i></i>targeted SuperFlux</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+
+  <!-- Harmonic energy balance -->
+  <div class="detector" data-chart="LegatoHarmonicBalanceChart" id="det-legato-balance">
+    <h3>Harmonic energy balance <span class="tag rec">crossfades &amp; slides</span></h3>
+    <p class="summary">
+      Compares STFT energy in note 1's and note 2's
+      <strong>non-shared harmonic bands</strong> via the ratio
+      <code>R(t) = E2 / (E1 + E2)</code> (with pre-transition magnitude
+      template subtraction fallback for octaves), smooths
+      <code>R(t)</code> with a 3-frame moving average, and fires when
+      the balance crosses a configurable threshold (default 50 % = equal
+      energy between notes).
+    </p>
+    <p>
+      Because it works directly on harmonic band energy rather than YIN
+      pitch tracking, it is completely immune to YIN octave-error
+      glitches and confidence dropouts, and handles both smooth pitch
+      slides and sample-library crossfades — including large intervals.
+    </p>
+    <p>
+      <strong>Use when</strong> you want a single robust legato detector
+      that works across slides, crossfades, and large leaps without YIN
+      artefacts.  <strong>Avoid when</strong> the patch is strongly
+      inharmonic or percussive.
+    </p>
+    <h4>Parameter</h4>
+    <ul class="params">
+      <li><strong>Balance threshold</strong> — fraction of combined harmonic energy belonging to note 2 (<code>E2 / (E1 + E2)</code>) at which to fire.  Lower = earlier in the transition; higher = closer to full note-2 arrival.  Default 0.50 (50 %).</li>
+    </ul>
+    <div class="chart-wrap"><canvas></canvas></div>
+    <div class="chart-controls">
+      <label>Balance threshold
+        <div class="row">
+          <input type="range" data-param="balanceThreshold"
+                 min="0.10" max="0.90" step="0.01" value="0.50"
+                 data-format="$1 %" data-scale="100" data-fixed="0">
+          <span class="value" data-value="balanceThreshold">50 %</span>
+        </div>
+      </label>
+    </div>
+    <div class="legend">
+      <span class="signal"><i class="dot"></i>STFT (note-1 &amp; note-2 bands)</span>
+      <span class="derived"><i></i>R(t) = E2 / (E1 + E2)</span>
+      <span class="thresh"><i></i>balance threshold</span>
+      <span class="fire"><i></i>firing point</span>
+    </div>
+  </div>
+</section>
+
+<!-- ─────────────────────── PROJECT FILES ─────────────────────── -->
+
+<section id="files">
+  <h2>Project files</h2>
+  <p>
+    A project is just a folder full of YAML.  Everything the app
+    writes is human-readable and editable; you can keep a project in
+    git, diff between runs, and hand-craft articulations if you need
+    to.
+  </p>
+
+  <table>
+    <thead>
+      <tr><th>File</th><th>Location</th><th>What's in it</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>project.yaml</code></td>
+        <td><code>&lt;project&gt;/project.yaml</code></td>
+        <td>Plugin + patch paths, articulation list, last run dir,
+            measurement defaults, measure selection.</td>
+      </tr>
+      <tr>
+        <td>Articulation YAMLs</td>
+        <td><code>&lt;project&gt;/articulations/*.yaml</code></td>
+        <td>Per-articulation definition: name, type, range, prefix,
+            detectors, measurement overrides,
+            <code>recommended_track_delay_ms</code>,
+            <code>chosen_track_delay_ms</code>,
+            <code>round_robin:</code> block.</td>
+      </tr>
+      <tr>
+        <td><code>manifest.yaml</code></td>
+        <td><code>&lt;project&gt;/runs/&lt;run-id&gt;/manifest.yaml</code></td>
+        <td>Run metadata: start / finish, sample rate, block size,
+            plugin snapshot, per-cell status + audio + features paths.</td>
+      </tr>
+      <tr>
+        <td>Per-cell features YAML</td>
+        <td><code>…/runs/&lt;run-id&gt;/features/&lt;cellId&gt;.yaml</code></td>
+        <td>Every detector's onset reading
+            (<code>metrics.onset_ms.*</code>,
+            <code>metrics.legato_onset_ms.*</code>,
+            <code>metrics.sustain_onset_ms.*</code>), the detector
+            config snapshot, peak dBFS, sustain level, optional manual
+            anchor.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3>Cell ID format</h3>
+  <p>
+    Every cell has a stable ID that's used as the WAV filename + the
+    features YAML name + the row key in the manifest:
+  </p>
+  <pre><code>&lt;art-name&gt;__n&lt;note&gt;[from&lt;prev&gt;_&lt;dir&gt;]__v&lt;vel&gt;__c1_&lt;cc1&gt;__c11_&lt;cc11&gt;__r&lt;rep&gt;[__warmup]</code></pre>
+  <p>
+    Worked examples:
+  </p>
+  <table>
+    <thead>
+      <tr><th>ID</th><th>Means</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>sustain__n60__v80__c1_80__c11_127__r0</code></td>
+        <td>Sustain articulation, middle C, velocity 80, CC1=80, CC11=127, first repetition.</td>
+      </tr>
+      <tr>
+        <td><code>legato__n60from55_up__v80__c1_80__c11_127__r2</code></td>
+        <td>Legato articulation, ascending slur from G3 (note 55) to C4 (note 60), velocity 80, third repetition.</td>
+      </tr>
+      <tr>
+        <td><code>staccato__n55__v40__c1_80__c11_127__r0__warmup</code></td>
+        <td>Short articulation, warm-up cell (excluded from aggregates).</td>
+      </tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- ─────────────────────────── GLOSSARY ────────────────────────── -->
+
+<section id="glossary">
+  <h2>Glossary</h2>
+  <dl>
+    <p><strong>Articulation</strong> — one playing style of an
+       instrument patch: spiccato, sustain, legato, etc.  In the
+       app, one YAML file per articulation.</p>
+    <p><strong>Cell</strong> — one (articulation × note × velocity ×
+       CC1 × CC11 × repetition) tuple.  Each cell produces one WAV +
+       one features YAML.</p>
+    <p><strong>Onset</strong> — the moment a listener would say "the
+       note happened".  Not the same as the audio first exceeding zero,
+       or the loudest sample.</p>
+    <p><strong>Track delay</strong> — the per-track MIDI offset (in
+       milliseconds or samples) a DAW lets you set so an
+       early-starting articulation isn't audibly late, or so a
+       late-starting one isn't audibly early.  Negative values move
+       the MIDI <em>earlier</em>; positive values move it later.</p>
+    <p><strong>PDC</strong> — plugin delay compensation.  The latency
+       a plugin reports it introduces; the host removes it
+       automatically.  The app subtracts the reported PDC before
+       reporting onsets, so the numbers you see are <em>on top of</em>
+       what PDC already corrects.</p>
+    <p><strong>Round robin (RR)</strong> — how many alternating
+       samples a patch cycles through when the same note + velocity
+       fires repeatedly.  Knowing the RR count lets the measurement
+       plan enough repetitions to hit each sample at least once.</p>
+    <p><strong>Warmup repetition</strong> — a measurement cell whose
+       result is recorded but excluded from the per-articulation
+       aggregate.  Some libraries play the first hit louder or longer
+       than subsequent ones; warming up filters that out.</p>
+    <p><strong>YIN</strong> — a pitch-detection algorithm (de
+       Cheveigné &amp; Kawahara, 2002).  The app uses it for every
+       pitch-based detector and exposes the resulting trace in the
+       cell inspector.</p>
+    <p><strong>RMS</strong> — root-mean-square amplitude over a short
+       window.  Smooths the raw waveform into an envelope so
+       derivatives behave nicely.</p>
+    <p><strong>STFT</strong> — short-time Fourier transform.  Splits
+       the signal into a sequence of frequency-domain frames; the
+       spectral-flux and HFC detectors run on these frames.</p>
+    <p><strong>Spectral flux / SuperFlux</strong> — a per-frame measure
+       of how much the spectrum just changed.  SuperFlux (Böck &amp;
+       Widmer, 2013) adds log-magnitude compression and a 3-bin
+       frequency max-filter so vibrato doesn't trigger false peaks.</p>
+    <p><strong>PAT (Perceptual Attack Time)</strong> — Gordon's (1987)
+       psychoacoustic onset metric: the time centroid of a note's rising
+       compressed loudness slope, tracking where listeners perceive the
+       rhythmic beat.</p>
+    <p><strong>HFC</strong> — high-frequency content; STFT power
+       weighted by frequency bin.  Spikes on broadband transients.</p>
+  </dl>
+</section>
+
+</main>
+</div>
+
+<script src="charts/signals.js"></script>
+<script src="charts/dsp.js"></script>
+<script src="charts/detector-charts.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

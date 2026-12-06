@@ -1,0 +1,574 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "AuditionPage.h"
+
+#include "ArticulationFormIo.h"
+
+#include "../PageCommon.h"
+#include "../../app/Theme.h"
+#include "../../app/Utf8.h"
+#include "../../io/YamlIO.h"
+
+namespace vstdelayest::ui::pages
+{
+
+using common::styleField;
+
+AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
+    : engine (e), project (p)
+{
+    styleField (articulationLabel,    "Articulation");
+    styleField (noteModeLabel,        "Note mode");
+    styleField (noteLabel,            "Note");
+    styleField (velocityLabel,        "Velocity");
+    styleField (legatoPatternLabel,   "Pattern");
+    styleField (legatoIntervalLabel,  "Interval");
+    styleField (legatoDirectionLabel, "Direction");
+    styleField (bpmLabel,             "BPM");
+    styleField (delayLabel,           "Note 1 delay (ms)");
+    styleField (delayLabel2,          "Note 2 delay (ms)");
+    styleField (monitorLabel,         "Monitor");
+
+    addAndMakeVisible (articulationLabel);
+    addAndMakeVisible (articulationCombo);
+    addAndMakeVisible (noteModeLabel);
+    addAndMakeVisible (noteModeCombo);
+    addAndMakeVisible (noteLabel);
+    addAndMakeVisible (noteSlider);
+    addAndMakeVisible (velocityLabel);
+    addAndMakeVisible (velocitySlider);
+    addAndMakeVisible (legatoPatternLabel);
+    addAndMakeVisible (legatoPatternCombo);
+    addAndMakeVisible (legatoIntervalLabel);
+    addAndMakeVisible (legatoIntervalCombo);
+    addAndMakeVisible (legatoDirectionLabel);
+    addAndMakeVisible (legatoDirectionCombo);
+    addAndMakeVisible (bpmLabel);
+    addAndMakeVisible (bpmSlider);
+    addAndMakeVisible (delayLabel);
+    addAndMakeVisible (delaySlider);
+    addAndMakeVisible (delayLabel2);
+    addAndMakeVisible (delaySlider2);
+    addAndMakeVisible (monitorLabel);
+    addAndMakeVisible (monitorCombo);
+    addAndMakeVisible (playButton);
+    addAndMakeVisible (resetZero);
+    addAndMakeVisible (resetRec);
+    addAndMakeVisible (saveButton);
+
+    using Mode = audition::PhraseBuilderOptions::NoteMode;
+    noteModeCombo.addItem ("Range centre",   static_cast<int> (Mode::RangeCentre)  + 1);
+    noteModeCombo.addItem ("Specific note",  static_cast<int> (Mode::SpecificNote) + 1);
+    noteModeCombo.addItem ("Walk range",     static_cast<int> (Mode::WalkRange)    + 1);
+    noteModeCombo.setSelectedId (static_cast<int> (Mode::RangeCentre) + 1,
+                                    juce::dontSendNotification);
+    noteModeCombo.onChange = [this]
+    {
+        refreshControlVisibility();
+        rebuildPhrase();
+    };
+
+    // Note inc-dec.  The valueToText hook renders "C4", "F#3" etc. instead
+    // of the raw MIDI number so the user can see what they're picking.
+    noteSlider.setSliderStyle (juce::Slider::IncDecButtons);
+    noteSlider.setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_Vertical);
+    noteSlider.setRange (0.0, 127.0, 1.0);
+    noteSlider.setValue (60.0, juce::dontSendNotification);
+    noteSlider.setColour (juce::Slider::textBoxTextColourId,       theme::text());
+    noteSlider.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
+    noteSlider.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
+    noteSlider.textFromValueFunction = [] (double v)
+    {
+        return juce::MidiMessage::getMidiNoteName (
+            juce::jlimit (0, 127, static_cast<int> (std::round (v))),
+            /*useSharps*/        true,
+            /*includeOctaveNum*/ true,
+            /*octaveForMiddleC*/ 4);
+    };
+    noteSlider.onValueChange = [this] { rebuildPhrase(); };
+
+    velocitySlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    velocitySlider.setRange (1.0, 127.0, 1.0);
+    velocitySlider.setValue (100.0, juce::dontSendNotification);
+    velocitySlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 60, 22);
+    velocitySlider.setColour (juce::Slider::textBoxTextColourId,       theme::text());
+    velocitySlider.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
+    velocitySlider.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
+    velocitySlider.onValueChange = [this] { rebuildPhrase(); };
+
+    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
+    legatoPatternCombo.addItem ("Two-note slur", static_cast<int> (Pattern::TwoNoteSlur) + 1);
+    legatoPatternCombo.addItem ("Single note",    static_cast<int> (Pattern::SingleNote)  + 1);
+    legatoPatternCombo.setSelectedId (static_cast<int> (Pattern::TwoNoteSlur) + 1,
+                                        juce::dontSendNotification);
+    legatoPatternCombo.onChange = [this]
+    {
+        refreshControlVisibility();
+        rebuildPhrase();
+    };
+
+    legatoIntervalCombo.onChange = [this]
+    {
+        if (currentIndex >= 0)
+            legatoIntervalByIndex[currentIndex] = std::abs (legatoIntervalCombo.getSelectedId());
+        rebuildPhrase();
+    };
+
+    legatoDirectionCombo.addItem ("Up",   1);
+    legatoDirectionCombo.addItem ("Down", 2);
+    legatoDirectionCombo.setSelectedId (1, juce::dontSendNotification);
+    legatoDirectionCombo.onChange = [this] { rebuildPhrase(); };
+
+    bpmSlider.setSliderStyle (juce::Slider::IncDecButtons);
+    bpmSlider.setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_Vertical);
+    bpmSlider.setRange (40.0, 240.0, 1.0);
+    bpmSlider.setValue (engine.getBpm(), juce::dontSendNotification);
+    bpmSlider.setColour (juce::Slider::textBoxTextColourId,       theme::text());
+    bpmSlider.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
+    bpmSlider.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
+    bpmSlider.onValueChange = [this] { engine.setBpm (bpmSlider.getValue()); };
+
+    delaySlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    delaySlider.setRange (-500.0, 100.0, 1);
+    delaySlider.setValue (engine.getDelayMs(), juce::dontSendNotification);
+    delaySlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 22);
+    delaySlider.setColour (juce::Slider::textBoxTextColourId,       theme::text());
+    delaySlider.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
+    delaySlider.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
+    delaySlider.onValueChange = [this]
+    {
+        engine.setDelayMs (delaySlider.getValue());
+        // The note-2 offset is derived from (delay2 - delay1) at phrase
+        // build time — moving delay 1 alone changes that difference, so
+        // rebuild to update the slur partner's per-event offset.
+        rebuildPhrase();
+    };
+
+    delaySlider2.setSliderStyle (juce::Slider::LinearHorizontal);
+    delaySlider2.setRange (-500.0, 100.0, 1);
+    delaySlider2.setValue (engine.getDelayMs(), juce::dontSendNotification);
+    delaySlider2.setTextBoxStyle (juce::Slider::TextBoxRight, false, 80, 22);
+    delaySlider2.setColour (juce::Slider::textBoxTextColourId,       theme::text());
+    delaySlider2.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
+    delaySlider2.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
+    delaySlider2.onValueChange = [this] { rebuildPhrase(); };
+
+    monitorCombo.addItem ("Overlay (click + instrument on both channels)", 1);
+    monitorCombo.addItem ("Click L, instrument R", 2);
+    monitorCombo.addItem ("Click R, instrument L", 3);
+    monitorCombo.setSelectedId (1, juce::dontSendNotification);
+    monitorCombo.onChange = [this]
+    {
+        using MonMode = audition::AuditionEngine::MonitorMode;
+        switch (monitorCombo.getSelectedId())
+        {
+            case 2: engine.setMonitorMode (MonMode::ClickLeftInstrumentRight); break;
+            case 3: engine.setMonitorMode (MonMode::ClickRightInstrumentLeft); break;
+            default: engine.setMonitorMode (MonMode::Overlay); break;
+        }
+    };
+
+    playButton.setClickingTogglesState (true);
+    playButton.onClick = [this] { togglePlay(); };
+
+    resetZero.onClick = [this] { resetDelayTo (0); };
+    resetRec .onClick = [this]
+    {
+        if (currentIndex < 0) return;
+        if (const auto rec = articulations[static_cast<std::size_t> (currentIndex)]
+                                .data.recommendedTrackDelayMs;
+            rec.has_value())
+            resetDelayTo (*rec);
+        else
+            statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
+                                  juce::dontSendNotification);
+    };
+    saveButton.onClick = [this] { saveChosenDelay(); };
+
+    statusLabel.setColour (juce::Label::textColourId, theme::textDim());
+    statusLabel.setFont (juce::FontOptions (12.0f));
+    addAndMakeVisible (statusLabel);
+
+    articulationCombo.onChange = [this] { onArticulationChanged(); };
+
+    refreshArticulationCombo();
+}
+
+AuditionPage::~AuditionPage()
+{
+    engine.pause();
+    engine.allNotesOff();
+}
+
+void AuditionPage::paint (juce::Graphics& g) { g.fillAll (theme::bg()); }
+
+void AuditionPage::resized()
+{
+    auto bounds = getLocalBounds().reduced (16);
+
+    auto row1 = bounds.removeFromTop (32);
+    articulationLabel.setBounds (row1.removeFromLeft (90));
+    articulationCombo.setBounds (row1.removeFromLeft (260));
+    bounds.removeFromTop (8);
+
+    auto rowNote = bounds.removeFromTop (32);
+    noteModeLabel.setBounds (rowNote.removeFromLeft (90));
+    noteModeCombo.setBounds (rowNote.removeFromLeft (160));
+    rowNote.removeFromLeft (12);
+    // Only takes layout space when the user has picked Specific note.
+    if (noteSlider.isVisible())
+    {
+        noteLabel .setBounds (rowNote.removeFromLeft (40));
+        noteSlider.setBounds (rowNote.removeFromLeft (120));
+    }
+    bounds.removeFromTop (8);
+
+    auto rowVel = bounds.removeFromTop (32);
+    velocityLabel .setBounds (rowVel.removeFromLeft (90));
+    velocitySlider.setBounds (rowVel.removeFromLeft (260));
+    bounds.removeFromTop (8);
+
+    // Legato controls.  Hidden for Short / Sustain / FromPrefix; when
+    // visible they occupy their own row so the layout is predictable.
+    if (legatoPatternCombo.isVisible())
+    {
+        auto rowLeg = bounds.removeFromTop (32);
+        legatoPatternLabel.setBounds (rowLeg.removeFromLeft (90));
+        legatoPatternCombo.setBounds (rowLeg.removeFromLeft (140));
+        rowLeg.removeFromLeft (8);
+        if (legatoIntervalCombo.isVisible())
+        {
+            legatoIntervalLabel.setBounds (rowLeg.removeFromLeft (60));
+            legatoIntervalCombo.setBounds (rowLeg.removeFromLeft (90));
+            rowLeg.removeFromLeft (8);
+            legatoDirectionLabel.setBounds (rowLeg.removeFromLeft (70));
+            legatoDirectionCombo.setBounds (rowLeg.removeFromLeft (80));
+        }
+        bounds.removeFromTop (8);
+    }
+
+    auto row2 = bounds.removeFromTop (32);
+    bpmLabel.setBounds (row2.removeFromLeft (60));
+    bpmSlider.setBounds (row2.removeFromLeft (140));
+    bounds.removeFromTop (12);
+
+    delayLabel.setBounds (bounds.removeFromTop (20));
+    delaySlider.setBounds (bounds.removeFromTop (32));
+    bounds.removeFromTop (8);
+
+    if (delaySlider2.isVisible())
+    {
+        delayLabel2 .setBounds (bounds.removeFromTop (20));
+        delaySlider2.setBounds (bounds.removeFromTop (32));
+        bounds.removeFromTop (8);
+    }
+
+    auto rowMon = bounds.removeFromTop (32);
+    monitorLabel.setBounds (rowMon.removeFromLeft (90));
+    monitorCombo.setBounds (rowMon.removeFromLeft (320));
+    bounds.removeFromTop (8);
+
+    auto row3 = bounds.removeFromTop (32);
+    playButton.setBounds (row3.removeFromLeft (80));
+    row3.removeFromLeft (8);
+    resetZero .setBounds (row3.removeFromLeft (60));
+    row3.removeFromLeft (8);
+    resetRec  .setBounds (row3.removeFromLeft (140));
+    row3.removeFromLeft (8);
+    saveButton.setBounds (row3.removeFromLeft (160));
+    bounds.removeFromTop (12);
+
+    statusLabel.setBounds (bounds.removeFromTop (24));
+}
+
+void AuditionPage::visibilityChanged()
+{
+    if (! isVisible())
+    {
+        engine.pause();
+        engine.allNotesOff();
+        playButton.setToggleState (false, juce::dontSendNotification);
+        playButton.setButtonText ("Play");
+        return;
+    }
+    refreshArticulationCombo();
+}
+
+void AuditionPage::refreshArticulationCombo()
+{
+    articulations.clear();
+    articulationCombo.clear (juce::dontSendNotification);
+
+    int comboId = 1;
+    for (const auto& f : project.articulationFiles())
+    {
+        try
+        {
+            auto art = ArticulationFormIo::load (f);
+            ArticulationEntry entry;
+            entry.file         = f;
+            entry.displayName  = juce::String (art.name);
+            entry.data         = std::move (art);
+            articulationCombo.addItem (entry.displayName, comboId++);
+            articulations.push_back (std::move (entry));
+        }
+        catch (...) { /* skip unreadable */ }
+    }
+
+    if (! articulations.empty())
+    {
+        if (currentIndex < 0 || currentIndex >= static_cast<int> (articulations.size()))
+            currentIndex = 0;
+        articulationCombo.setSelectedId (currentIndex + 1, juce::dontSendNotification);
+        onArticulationChanged();
+    }
+    else
+    {
+        currentIndex = -1;
+        statusLabel.setText ("No articulations in this project yet.",
+                              juce::dontSendNotification);
+    }
+}
+
+void AuditionPage::onArticulationChanged()
+{
+    const int id = articulationCombo.getSelectedId();
+    if (id <= 0 || id > static_cast<int> (articulations.size()))
+        return;
+    currentIndex = id - 1;
+    const auto& entry = articulations[static_cast<std::size_t> (currentIndex)];
+
+    engine.setArticulation (entry.data);
+
+    // Constrain the Note inc-dec to this articulation's playable range
+    // (with the range's step granularity) and seed it at the range
+    // centre.  The user can still override by switching note mode to
+    // Specific note; this just gives a sensible starting point.
+    const auto& r = entry.data.range;
+    const int lo = std::min (r.low, r.high);
+    const int hi = std::max (r.low, r.high);
+    const int step = r.step > 0 ? r.step : 1;
+    noteSlider.setRange (static_cast<double> (lo),
+                            static_cast<double> (hi),
+                            static_cast<double> (step));
+    noteSlider.setValue ((lo + hi) / 2.0, juce::dontSendNotification);
+
+    // BPM is NOT touched here — the user picked it once and audition
+    // tempo carries across articulation switches so timing comparisons
+    // stay fair.
+
+    // Default pattern per type: Sustain → SingleNote (preserves the
+    // classic single-held-note shape); Legato → TwoNoteSlur.  The user
+    // can still pick either via the combo.
+    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
+    const auto defaultPattern = entry.data.type == schemas::ArticulationType::Legato
+                                    ? Pattern::TwoNoteSlur
+                                    : Pattern::SingleNote;
+    legatoPatternCombo.setSelectedId (static_cast<int> (defaultPattern) + 1,
+                                         juce::dontSendNotification);
+
+    refreshLegatoIntervalCombo();
+    refreshControlVisibility();
+
+    // Seed the delay slider with chosen → recommended → 0.  Note 2 starts
+    // at the same value so the slur is in-phase until the user offsets it.
+    int initial = 0;
+    if (entry.data.chosenTrackDelayMs.has_value())
+        initial = *entry.data.chosenTrackDelayMs;
+    else if (entry.data.recommendedTrackDelayMs.has_value())
+        initial = *entry.data.recommendedTrackDelayMs;
+    resetDelayTo (initial);
+    delaySlider2.setValue (static_cast<double> (initial), juce::dontSendNotification);
+
+    rebuildPhrase();
+
+    statusLabel.setText (entry.displayName
+                             + (entry.data.chosenTrackDelayMs.has_value()
+                                    ? app::utf8 (u8" — chosen ")
+                                          + juce::String (*entry.data.chosenTrackDelayMs) + " ms"
+                                    : (entry.data.recommendedTrackDelayMs.has_value()
+                                          ? app::utf8 (u8" — recommended ")
+                                                + juce::String (*entry.data.recommendedTrackDelayMs) + " ms"
+                                          : app::utf8 (u8" — no delay set"))),
+                          juce::dontSendNotification);
+}
+
+void AuditionPage::refreshControlVisibility()
+{
+    using Mode    = audition::PhraseBuilderOptions::NoteMode;
+    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
+
+    const auto mode = static_cast<Mode> (
+        std::max (0, noteModeCombo.getSelectedId() - 1));
+    const bool showSpecificNote = (mode == Mode::SpecificNote);
+    noteLabel .setVisible (showSpecificNote);
+    noteSlider.setVisible (showSpecificNote);
+
+    // Pattern controls are useful for both Legato (slurred transitions)
+    // AND Sustain (audition a held note with an interval partner, e.g.
+    // a 1-semitone neighbour tone).  Short articulations are always
+    // staccato hits, so the pattern controls stay hidden there.
+    const auto type = currentIndex >= 0
+                          ? articulations[static_cast<std::size_t> (currentIndex)].data.type
+                          : schemas::ArticulationType::Sustain;
+    const bool patternApplies = type == schemas::ArticulationType::Legato
+                                    || type == schemas::ArticulationType::Sustain
+                                    || type == schemas::ArticulationType::FromPrefix;
+    legatoPatternLabel.setVisible (patternApplies);
+    legatoPatternCombo.setVisible (patternApplies);
+
+    const auto pattern = static_cast<Pattern> (
+        std::max (0, legatoPatternCombo.getSelectedId() - 1));
+    const bool showSlurControls = patternApplies && pattern == Pattern::TwoNoteSlur;
+    legatoIntervalLabel .setVisible (showSlurControls);
+    legatoIntervalCombo .setVisible (showSlurControls);
+    legatoDirectionLabel.setVisible (showSlurControls);
+    legatoDirectionCombo.setVisible (showSlurControls);
+
+    // Note-2 delay slider only makes sense when there's a partner note
+    // in flight — hide it for SingleNote / non-pattern articulations.
+    delayLabel2 .setVisible (showSlurControls);
+    delaySlider2.setVisible (showSlurControls);
+
+    resized();
+}
+
+void AuditionPage::refreshLegatoIntervalCombo()
+{
+    legatoIntervalCombo.clear (juce::dontSendNotification);
+    if (currentIndex < 0)
+        return;
+
+    // Pull the candidate intervals from the articulation's LegatoConfig.
+    // Each combo item's id == the absolute semitone count, so onChange
+    // can read it back via getSelectedId().  Falls back to {2} for
+    // articulations without a LegatoConfig (or with an empty one) so the
+    // combo always has at least one entry to pick.
+    const auto& art = articulations[static_cast<std::size_t> (currentIndex)].data;
+    std::vector<int> candidates;
+    if (art.legato.has_value() && ! art.legato->intervals.empty())
+        for (const auto i : art.legato->intervals)
+            candidates.push_back (std::abs (i));
+    // 1 semitone is always offered — useful for auditioning neighbour
+    // tones on Sustains and the smallest legato step on Legatos, even
+    // when the articulation's LegatoConfig doesn't list it.
+    candidates.push_back (1);
+    if (candidates.empty())
+        candidates.push_back (2);
+    std::sort (candidates.begin(), candidates.end());
+    candidates.erase (std::unique (candidates.begin(), candidates.end()),
+                        candidates.end());
+
+    for (const auto i : candidates)
+        legatoIntervalCombo.addItem (juce::String (i) + " semi", i);
+
+    // Restore the user's last pick for this articulation if any; otherwise
+    // pick the smallest interval available.
+    const auto remembered = legatoIntervalByIndex.find (currentIndex);
+    const int desired = remembered != legatoIntervalByIndex.end()
+                              ? remembered->second
+                              : candidates.front();
+    const int target = std::count (candidates.begin(), candidates.end(), desired) > 0
+                              ? desired
+                              : candidates.front();
+    legatoIntervalCombo.setSelectedId (target, juce::dontSendNotification);
+}
+
+audition::PhraseBuilderOptions AuditionPage::currentOptions() const
+{
+    audition::PhraseBuilderOptions o;
+    using Mode    = audition::PhraseBuilderOptions::NoteMode;
+    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
+    o.noteMode = static_cast<Mode> (std::max (0, noteModeCombo.getSelectedId() - 1));
+    o.specificNote = juce::jlimit (0, 127,
+                                     static_cast<int> (std::round (noteSlider.getValue())));
+    o.velocity     = juce::jlimit (1, 127,
+                                     static_cast<int> (std::round (velocitySlider.getValue())));
+    o.legatoPattern   = static_cast<Pattern> (
+        std::max (0, legatoPatternCombo.getSelectedId() - 1));
+    o.legatoInterval  = std::abs (legatoIntervalCombo.getSelectedId());
+    if (o.legatoInterval == 0) o.legatoInterval = 2;
+    o.legatoDirectionUp = (legatoDirectionCombo.getSelectedId() != 2);
+    // Note-2 delay is encoded as a per-event offset from the master
+    // (note-1) delay so the engine just adds it; the engine's master
+    // delayMs continues to drive note-1's position.
+    o.note2DelayOffsetMs = delaySlider2.getValue() - delaySlider.getValue();
+    return o;
+}
+
+void AuditionPage::rebuildPhrase()
+{
+    if (currentIndex < 0)
+        return;
+    const auto& art = articulations[static_cast<std::size_t> (currentIndex)].data;
+    engine.setPhrase (audition::buildPhrase (art, currentOptions()));
+}
+
+void AuditionPage::togglePlay()
+{
+    if (currentIndex < 0)
+    {
+        playButton.setToggleState (false, juce::dontSendNotification);
+        return;
+    }
+    if (playButton.getToggleState())
+    {
+        engine.play();
+        playButton.setButtonText ("Pause");
+    }
+    else
+    {
+        engine.pause();
+        engine.allNotesOff();
+        playButton.setButtonText ("Play");
+    }
+}
+
+void AuditionPage::resetDelayTo (int ms)
+{
+    delaySlider.setValue (static_cast<double> (ms), juce::sendNotificationSync);
+}
+
+void AuditionPage::saveChosenDelay()
+{
+    if (currentIndex < 0)
+        return;
+
+    const int ms = static_cast<int> (std::round (delaySlider.getValue()));
+    auto& entry  = articulations[static_cast<std::size_t> (currentIndex)];
+
+    try
+    {
+        io::YamlIO::mutate (entry.file, [ms] (YAML::Node& n)
+        {
+            n["chosen_track_delay_ms"] = ms;
+        });
+        entry.data.chosenTrackDelayMs = ms;
+        statusLabel.setText (entry.displayName + ": chosen_track_delay_ms = "
+                                  + juce::String (ms) + " written.",
+                              juce::dontSendNotification);
+        if (onProjectMutated)
+            onProjectMutated();
+    }
+    catch (const std::exception& e)
+    {
+        statusLabel.setText (juce::String ("Save failed: ") + e.what(),
+                              juce::dontSendNotification);
+    }
+}
+
+}  // namespace vstdelayest::ui::pages

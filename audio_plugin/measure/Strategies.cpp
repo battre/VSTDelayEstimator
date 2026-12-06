@@ -1,0 +1,434 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "Strategies.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "Features.h"
+#include "LegatoOnsetDetector.h"
+#include "OnsetDetector.h"
+#include "SampleConv.h"
+#include "SustainOnsetDetector.h"
+#include "../analysis/ArrivalDetector.h"
+#include "../analysis/YinPitchDetector.h"
+
+namespace vstdelayest::measure
+{
+
+namespace
+{
+
+constexpr int    kPreRollMs           = 100;
+constexpr float  kShortThresholdDbfs  = -40.0f;
+constexpr float  kSustainThresholdDbfs = -60.0f;
+constexpr int    kRmsWindowMs        = 10;
+constexpr int    kSilenceMinMs       = 50;
+
+constexpr int    kShortHoldMs   = 100;
+constexpr int    kShortTailMs   = 1'000;
+
+constexpr int    kSustainHoldMs       = 3'000;
+constexpr int    kSustainReleaseMs    = 600;
+constexpr int    kSustainWindowStartMs = 1'500;
+constexpr int    kSustainWindowDurMs   = 1'000;
+
+constexpr int    kLegatoSecondHoldMs = 2'000;
+constexpr int    kLegatoTailMs       = 500;
+/** Milliseconds the previous note stays held *after* the transitioning
+ *  note's note-on.  Without this overlap the host sends note-off and the
+ *  new note-on at the same sample, which scripted libraries (Kontakt's
+ *  legato patches in particular) interpret as two separate articulations
+ *  rather than a slur — the legato transition sample never fires and
+ *  voice-limited patches may drop the second note entirely. */
+constexpr int    kLegatoOverlapMs    = 50;
+
+/** Peak amplitude (dBFS) of the entire rendered cell.  -200 dBFS for a
+ *  buffer of all zeros (`linearToDbfs` floor). */
+float wholeBufferPeakDbfs (const juce::AudioBuffer<float>& audio) noexcept
+{
+    if (audio.getNumSamples() <= 0 || audio.getNumChannels() <= 0)
+        return -200.0f;
+    return features::linearToDbfs (
+        features::peak (audio, 0, audio.getNumSamples()));
+}
+
+/** Convert a sample index in the audio buffer to milliseconds relative to
+ *  the PDC-compensated measurement note-on. */
+double sampleToMsAfterNoteOn (int sample, int noteOnSample, int pdcSamples, int sampleRate) noexcept
+{
+    const auto reference = noteOnSample - pdcSamples;
+    return (static_cast<double> (sample) - reference) * 1'000.0 / sampleRate;
+}
+
+void appendNote (juce::MidiBuffer& midi,
+                  int channel, int note, int velocity,
+                  int onSample, int offSample)
+{
+    midi.addEvent (juce::MidiMessage::noteOn  (channel, note,
+                                                  juce::uint8 (juce::jlimit (1, 127, velocity))),
+                    onSample);
+    midi.addEvent (juce::MidiMessage::noteOff (channel, note), offSample);
+}
+// Per-cell CC1/CC11 emission lives in Pipeline / MidiBuilders so the
+// values land BEFORE the articulation prefix's keyswitch — patches that
+// use CC1 to select a dynamic layer would otherwise see the layer pick
+// happen first against the previous cell's CC values.
+
+}  // namespace
+
+// ── ShortStrategy ────────────────────────────────────────────────────────────
+
+class ShortStrategy final : public Strategy
+{
+public:
+    StrategyOutput prepare (const Cell& cell, const StrategyConfig& cfg) const override
+    {
+        StrategyOutput out;
+        const int sr  = cfg.sampleRate;
+        const int onS = msToSamples (kPreRollMs, sr);
+        const int offS = onS + msToSamples (kShortHoldMs, sr);
+        appendNote (out.midi, /*channel*/ 1, cell.midiNote, cell.velocity, onS, offS);
+
+        out.measurementNoteOnSample  = onS;
+        out.measurementNoteOffSample = offS;
+        out.targetMidiNote           = cell.midiNote;
+        out.totalSamples             = onS + msToSamples (kShortTailMs, sr);
+        return out;
+    }
+
+    CellMetrics extract (const juce::AudioBuffer<float>& audio,
+                          const StrategyOutput& prepared,
+                          const StrategyConfig& cfg) const override
+    {
+        CellMetrics m;
+        const int sr        = cfg.sampleRate;
+        const int reference = prepared.measurementNoteOnSample - cfg.pdcSamples;
+        const int searchLen = std::max (1, audio.getNumSamples() - reference);
+
+        m.peakDbfs = wholeBufferPeakDbfs (audio);
+
+        if (const auto p = features::timeToPeak (audio, reference, searchLen); p.has_value())
+            m.timeToPeakMs = sampleToMsAfterNoteOn (*p, prepared.measurementNoteOnSample,
+                                                       cfg.pdcSamples, sr);
+        if (const auto t = features::firstSampleAbove (audio, kShortThresholdDbfs,
+                                                        reference, searchLen); t.has_value())
+            m.timeToThresholdMs = sampleToMsAfterNoteOn (*t, prepared.measurementNoteOnSample,
+                                                           cfg.pdcSamples, sr);
+
+        // Onset estimates from every registered detector.  We translate
+        // the articulation's `shortOnset` parameters into the detector
+        // config and run them all so the analyze page can switch which
+        // value drives the recommendation without re-rendering audio.
+        OnsetDetectorConfig dcfg;
+        if (cfg.articulation.shortOnset.has_value())
+        {
+            const auto& cs = *cfg.articulation.shortOnset;
+            dcfg.absoluteDbfs              = cs.absoluteDbfs;
+            dcfg.peakRelativeDbBelowPeak   = cs.peakRelativeDbBelowPeak;
+            dcfg.rmsWindowMs               = cs.rmsWindowMs;
+            dcfg.rmsHopMs                  = cs.rmsHopMs;
+            dcfg.rmsRiseRatio              = cs.rmsRiseRatio;
+            dcfg.rmsDtPeakFraction         = cs.rmsDtPeakFraction;
+            dcfg.rmsPeakFloorDb            = cs.rmsPeakFloorDb;
+            dcfg.spectralFftSize           = cs.spectralFftSize;
+            dcfg.spectralHopSize           = cs.spectralHopSize;
+            dcfg.spectralFluxRiseFactor    = cs.spectralFluxRiseFactor;
+            dcfg.hfcRiseFactor             = cs.hfcRiseFactor;
+            dcfg.highPassCutoffHz          = cs.highPassCutoffHz;
+        }
+        for (const auto kind : allOnsetDetectorKinds())
+        {
+            const auto detector = makeOnsetDetector (kind, dcfg);
+            if (const auto idx = detector->findOnset (audio, reference, searchLen, sr);
+                idx.has_value())
+            {
+                const auto ms = sampleToMsAfterNoteOn (
+                    *idx, prepared.measurementNoteOnSample, cfg.pdcSamples, sr);
+                m.onsetMsByDetector.emplace (detector->name(), ms);
+            }
+        }
+        return m;
+    }
+};
+
+// ── SustainStrategy ──────────────────────────────────────────────────────────
+
+class SustainStrategy final : public Strategy
+{
+public:
+    StrategyOutput prepare (const Cell& cell, const StrategyConfig& cfg) const override
+    {
+        StrategyOutput out;
+        const int sr   = cfg.sampleRate;
+        const int onS  = msToSamples (kPreRollMs, sr);
+        const int offS = onS + msToSamples (kSustainHoldMs, sr);
+        appendNote (out.midi, 1, cell.midiNote, cell.velocity, onS, offS);
+
+        out.measurementNoteOnSample  = onS;
+        out.measurementNoteOffSample = offS;
+        out.targetMidiNote           = cell.midiNote;
+        out.totalSamples             = offS + msToSamples (kSustainReleaseMs, sr);
+        return out;
+    }
+
+    CellMetrics extract (const juce::AudioBuffer<float>& audio,
+                          const StrategyOutput& prepared,
+                          const StrategyConfig& cfg) const override
+    {
+        CellMetrics m;
+        const int sr        = cfg.sampleRate;
+        const int reference = prepared.measurementNoteOnSample - cfg.pdcSamples;
+        const int rmsWin    = msToSamples (kRmsWindowMs, sr);
+
+        m.peakDbfs = wholeBufferPeakDbfs (audio);
+
+        // Sustain level: RMS over a stable window after attack settles.
+        const int sustainStart = reference + msToSamples (kSustainWindowStartMs, sr);
+        const int sustainLen   = msToSamples (kSustainWindowDurMs,   sr);
+        const auto sustainLin  = features::sustainLevel (audio, sustainStart, sustainLen);
+        m.sustainLevelDbfs = features::linearToDbfs (sustainLin);
+
+        if (const auto t = features::firstSampleAbove (audio, kSustainThresholdDbfs,
+                                                        reference,
+                                                        std::max (1, audio.getNumSamples() - reference));
+            t.has_value())
+            m.timeToThresholdMs = sampleToMsAfterNoteOn (*t, prepared.measurementNoteOnSample,
+                                                           cfg.pdcSamples, sr);
+
+        if (sustainLin > 0.0f)
+        {
+            if (const auto t90 = features::timeToNinetyPctSustain (
+                    audio, reference,
+                    std::max (1, audio.getNumSamples() - reference),
+                    sustainLin, rmsWin);
+                t90.has_value())
+                m.timeToNinetyPctSustainMs = sampleToMsAfterNoteOn (
+                    *t90, prepared.measurementNoteOnSample, cfg.pdcSamples, sr);
+
+            m.sustainDriftSlope = features::sustainDriftSlope (audio, sustainStart, sustainLen, rmsWin);
+        }
+
+        // Release: time to silence after note-off (PDC-compensated reference).
+        const int noteOffRef = prepared.measurementNoteOffSample - cfg.pdcSamples;
+        if (noteOffRef >= 0 && noteOffRef < audio.getNumSamples())
+        {
+            const auto silence = features::timeToSilence (
+                audio, noteOffRef, kSustainThresholdDbfs,
+                msToSamples (kSilenceMinMs, sr), rmsWin);
+            if (silence.has_value())
+                m.timeToSilenceMs = (static_cast<double> (*silence) - noteOffRef)
+                                       * 1'000.0 / sr;
+        }
+
+        // Sustain-onset estimates from every registered detector.  Same
+        // post-hoc-switching story as Short / Legato: we compute every
+        // detector at measure time and persist the map so the Analyze
+        // tab can change which one drives the recommendation without
+        // re-rendering audio.
+        SustainOnsetDetectorConfig sdcfg;
+        if (cfg.articulation.sustainOnset.has_value())
+        {
+            const auto& cs = *cfg.articulation.sustainOnset;
+            sdcfg.rmsWindowMs           = cs.rmsWindowMs;
+            sdcfg.sustainPercent        = cs.sustainPercent;
+            sdcfg.rmsDtPeakFraction     = cs.rmsDtPeakFraction;
+            sdcfg.rmsPeakFloorDb        = cs.rmsPeakFloorDb;
+            sdcfg.pitchConfidence       = cs.pitchConfidence;
+            sdcfg.arrivalCentsTolerance = cs.arrivalCentsTolerance;
+            sdcfg.arrivalSustainMs      = cs.arrivalSustainMs;
+            sdcfg.spectralFftSize       = cs.spectralFftSize;
+            sdcfg.spectralHopSize       = cs.spectralHopSize;
+            sdcfg.fluxDtPeakFraction    = cs.fluxDtPeakFraction;
+        }
+
+        // PitchArrival needs YIN frames; the other three don't.  Only
+        // run YIN when at least one mono channel of audio is present
+        // (always true here) and when the frame computation might
+        // matter — cheapest to just always compute, ~10 ms per cell.
+        const int searchLen = std::max (1, audio.getNumSamples() - reference);
+        std::vector<analysis::PitchFrame> pitchFrames;
+        {
+            juce::AudioBuffer<float> mono (1, audio.getNumSamples());
+            mono.clear();
+            for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                mono.addFrom (0, 0, audio, ch, 0, audio.getNumSamples(),
+                                1.0f / static_cast<float> (std::max (1, audio.getNumChannels())));
+            analysis::YinPitchDetector det;
+            pitchFrames = det.analyse (mono, sr, msToSamples (10, sr));
+        }
+
+        for (const auto kind : allSustainOnsetDetectorKinds())
+        {
+            const auto detector = makeSustainOnsetDetector (kind, sdcfg);
+            if (const auto idx = detector->findOnset (
+                    audio, pitchFrames, prepared.targetMidiNote,
+                    reference, searchLen, sr,
+                    m.sustainLevelDbfs.value_or (0.0f));
+                idx.has_value())
+            {
+                const auto ms = sampleToMsAfterNoteOn (
+                    *idx, prepared.measurementNoteOnSample, cfg.pdcSamples, sr);
+                m.sustainOnsetMsByDetector.emplace (detector->name(), ms);
+            }
+        }
+        return m;
+    }
+};
+
+// ── LegatoStrategy ───────────────────────────────────────────────────────────
+
+class LegatoStrategy final : public Strategy
+{
+public:
+    StrategyOutput prepare (const Cell& cell, const StrategyConfig& cfg) const override
+    {
+        StrategyOutput out;
+        const int sr           = cfg.sampleRate;
+        const int holdFirstMs  = cell.previousNote.has_value()
+                                    && cfg.articulation.legato.has_value()
+                                  ? cfg.articulation.legato->holdFirstMs
+                                  : 1'000;
+
+        const int firstOnS    = msToSamples (kPreRollMs, sr);
+        const int secondOnS   = firstOnS + msToSamples (holdFirstMs, sr);
+        const int secondOffS  = secondOnS + msToSamples (kLegatoSecondHoldMs, sr);
+        const int overlap     = msToSamples (kLegatoOverlapMs, sr);
+
+        const int prevNote = cell.previousNote.value_or (
+            std::max (0, cell.midiNote - 2));
+
+        // Note-1 (the held note): velocity = the cell's velocity for symmetry.
+        // Its release lands AFTER note-2's note-on so the library sees a
+        // legato transition instead of two staccato notes.
+        appendNote (out.midi, 1, prevNote, cell.velocity, firstOnS, secondOnS + overlap);
+        // Note-2 (the transitioning note).
+        appendNote (out.midi, 1, cell.midiNote, cell.velocity, secondOnS, secondOffS);
+
+        out.measurementNoteOnSample  = secondOnS;
+        out.measurementNoteOffSample = secondOffS;
+        out.targetMidiNote           = cell.midiNote;
+        out.note1MidiNote            = prevNote;
+        out.totalSamples             = secondOffS + msToSamples (kLegatoTailMs, sr);
+        return out;
+    }
+
+    CellMetrics extract (const juce::AudioBuffer<float>& audio,
+                          const StrategyOutput& prepared,
+                          const StrategyConfig& cfg) const override
+    {
+        CellMetrics m;
+        const int sr        = cfg.sampleRate;
+        const int reference = prepared.measurementNoteOnSample - cfg.pdcSamples;
+        const int rmsWin    = msToSamples (kRmsWindowMs, sr);
+
+        m.peakDbfs = wholeBufferPeakDbfs (audio);
+
+        // Attack metrics for note 2 (same logic as SustainStrategy but with
+        // the sustain window measured after note 2's onset).
+        const int sustainStart = reference + msToSamples (kSustainWindowStartMs, sr);
+        const int sustainLen   = msToSamples (kSustainWindowDurMs,   sr);
+        const auto sustainLin  = features::sustainLevel (audio, sustainStart, sustainLen);
+        m.sustainLevelDbfs = features::linearToDbfs (sustainLin);
+
+        if (sustainLin > 0.0f)
+        {
+            if (const auto t90 = features::timeToNinetyPctSustain (
+                    audio, reference,
+                    std::max (1, audio.getNumSamples() - reference),
+                    sustainLin, rmsWin);
+                t90.has_value())
+                m.timeToNinetyPctSustainMs = sampleToMsAfterNoteOn (
+                    *t90, prepared.measurementNoteOnSample, cfg.pdcSamples, sr);
+        }
+
+        // Pitch-arrival on note 2.  Flatten audio to mono first; YIN treats
+        // the buffer as channel 0 only.  The frames are then reused by every
+        // pitch-based legato detector below so we don't pay YIN twice.
+        if (audio.getNumSamples() > 0 && audio.getNumChannels() > 0)
+        {
+            juce::AudioBuffer<float> mono (1, audio.getNumSamples());
+            mono.clear();
+            for (int ch = 0; ch < audio.getNumChannels(); ++ch)
+                mono.addFrom (0, 0, audio, ch, 0, audio.getNumSamples(),
+                               1.0f / static_cast<float> (audio.getNumChannels()));
+
+            analysis::YinPitchDetector det;
+            const auto frames = det.analyse (mono, sr, msToSamples (10, sr));
+            const double noteOnTimeS = static_cast<double> (reference) / sr;
+
+            analysis::ArrivalDetector::Options opts;
+            const auto arrival = analysis::ArrivalDetector::firstArrivalTime (
+                frames, prepared.targetMidiNote, noteOnTimeS, opts);
+            if (arrival.has_value())
+                m.timeToPitchArrivalMs = *arrival * 1'000.0;
+
+            // Run every legato detector with the articulation's
+            // `legatoOnset` config (defaults when absent) and persist
+            // each result.  The analyze tab can switch between detectors
+            // without re-rendering.
+            LegatoOnsetDetectorConfig lcfg;
+            if (cfg.articulation.legatoOnset.has_value())
+            {
+                const auto& cs = *cfg.articulation.legatoOnset;
+                lcfg.pitchConfidence         = cs.pitchConfidence;
+                lcfg.arrivalCentsTolerance   = cs.arrivalCentsTolerance;
+                lcfg.arrivalSustainMs        = cs.arrivalSustainMs;
+                lcfg.departureCentsTolerance = cs.departureCentsTolerance;
+                lcfg.slopeDtPeakFraction     = cs.slopeDtPeakFraction;
+                lcfg.spectralFftSize         = cs.spectralFftSize;
+                lcfg.spectralHopSize         = cs.spectralHopSize;
+                lcfg.numHarmonics            = cs.numHarmonics;
+                lcfg.bandwidthCents          = cs.bandwidthCents;
+                lcfg.fluxDtPeakFraction      = cs.fluxDtPeakFraction;
+            }
+
+            for (const auto kind : allLegatoOnsetDetectorKinds())
+            {
+                const auto detector = makeLegatoOnsetDetector (kind, lcfg);
+                if (const auto idx = detector->findOnset (
+                        frames, audio,
+                        prepared.note1MidiNote, prepared.targetMidiNote,
+                        reference, sr);
+                    idx.has_value())
+                {
+                    const auto ms = sampleToMsAfterNoteOn (
+                        *idx, prepared.measurementNoteOnSample,
+                        cfg.pdcSamples, sr);
+                    m.legatoOnsetMsByDetector.emplace (detector->name(), ms);
+                }
+            }
+        }
+        return m;
+    }
+};
+
+// ── Factory ──────────────────────────────────────────────────────────────────
+
+std::unique_ptr<Strategy> makeStrategy (schemas::ArticulationType type)
+{
+    switch (type)
+    {
+        case schemas::ArticulationType::Short:      return std::make_unique<ShortStrategy>();
+        case schemas::ArticulationType::Sustain:    return std::make_unique<SustainStrategy>();
+        case schemas::ArticulationType::Legato:     return std::make_unique<LegatoStrategy>();
+        case schemas::ArticulationType::FromPrefix: return std::make_unique<SustainStrategy>();
+    }
+    return std::make_unique<SustainStrategy>();
+}
+
+}  // namespace vstdelayest::measure

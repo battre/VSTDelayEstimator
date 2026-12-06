@@ -1,0 +1,440 @@
+# VST Delay Estimator
+
+A measurement and audition tool that figures out the correct *track delay*
+for each articulation of a sampled instrument plugin, so what your DAW
+plays back lands in time with the click.
+
+Note: This is an exploration. The UI is by no means perfect or easy to
+understand.
+
+Ships as both a **macOS Standalone app** and a **VST3 plugin**.
+
+A walkthrough of every tab + an interactive reference for each onset
+detector lives in [`docs/index.html`](docs/index.html) — open it in a
+browser after cloning; no build step required.
+
+## Workflow
+
+The app drives you through seven steps:
+
+1. **Configure** — pick a VST3 / AU instrument plugin and load a patch.
+2. **Articulations** — describe each articulation: keyswitch prefix, playable
+   range, type (short / sustain / legato).
+3. **Checks** — sanity-check the patch with a metronome, an adaptive
+   round-robin probe (renders up to 12 hits, stops after 3 strikes,
+   reports `count` + `cyclic / random / inconclusive` ordering — written
+   to a `round_robin:` block in the articulation YAML), and a
+   prefix-silence detection.
+4. **Plan** — define a measurement plan (which articulations × which
+   velocities × how many repetitions).
+5. **Measure** — render every cell of the plan offline through the hosted
+   plugin and capture per-cell features (time-to-peak, time-to-90 %-sustain,
+   pitch arrival, release time).
+6. **Analyze** — aggregate per-articulation latency statistics (median, IQR,
+   per-velocity spread) and write the recommended `track_delay_ms` back
+   into each articulation's YAML.
+7. **Audition** — listen to one articulation against a click while dragging
+   a delay slider in 0.5 ms increments; save the chosen delay back to the
+   YAML when it sounds right.
+
+Articulation, plan, and run state are stored as plain YAML inside a project
+directory you choose, so everything is version-controllable and editable
+by hand.
+
+## Build from source
+
+The app and VST3 plugin are built from this repository on your own machine.
+Pre-built binaries are not distributed yet, so you'll need a working C++
+toolchain.  Follow the section that matches your operating system.
+
+JUCE 8.0.12, yaml-cpp 0.8.0, and GoogleTest 1.14.0 are downloaded
+automatically by CMake (via CPM) the first time you configure the project —
+you do not need to install them yourself.
+
+The build produces two artefacts:
+
+- A **Standalone app** you can launch directly.
+- A **VST3 plugin** you can also load inside any VST3-compatible DAW
+  (Reaper, Cubase, Studio One, Ableton Live 11+, FL Studio, etc.).
+
+### macOS
+
+Supported: macOS 11 Big Sur or newer, Apple Silicon or Intel.  Builds a
+universal binary (works on both architectures regardless of which Mac you
+build on).
+
+**1. Install Xcode command-line tools.**  Open *Terminal* and run:
+
+```bash
+xcode-select --install
+```
+
+A dialog will offer to install the tools (~1 GB).  Accept it and wait
+for it to finish.  This gives you Apple's `clang` compiler and the
+linker.  You do **not** need the full Xcode app from the App Store.
+
+**2. Install CMake and Ninja.**  The easiest path is [Homebrew](https://brew.sh):
+
+```bash
+# Install Homebrew once if you don't already have it (skip if you do):
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+# Then install the two build tools:
+brew install cmake ninja
+```
+
+Alternatively, download CMake from <https://cmake.org/download/> (pick
+the macOS *.dmg* installer and let it add itself to your PATH) and
+install Ninja from <https://github.com/ninja-build/ninja/releases>
+(unzip the binary somewhere on your PATH like `/usr/local/bin`).
+
+Verify both are visible to your shell:
+
+```bash
+cmake --version    # expect 3.25 or higher
+ninja --version    # any recent version is fine
+```
+
+**3. Clone the repository.**
+
+```bash
+git clone https://github.com/battre/VSTDelayEstimator.git
+cd VSTDelayEstimator
+```
+
+**4. Configure and build.**  From the project root:
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+```
+
+The first configure step (`cmake -S . -B build …`) downloads JUCE,
+yaml-cpp, and GoogleTest into `libs/` — expect ~5 minutes the first
+time, much faster on subsequent runs.  The build step takes another
+2–10 minutes depending on your Mac.
+
+**5. Find the artefacts.**  After a successful build:
+
+- `build/VSTDelayEstimator_artefacts/Standalone/VST Delay Estimator.app` —
+  double-click to launch.
+- `build/VSTDelayEstimator_artefacts/VST3/VST Delay Estimator.vst3` —
+  the plugin (ad-hoc signed during build).
+
+**6. Install the VST3 (optional).**  To use the plugin inside a DAW,
+copy it into the user VST3 folder:
+
+```bash
+mkdir -p ~/Library/Audio/Plug-Ins/VST3
+cp -R "build/VSTDelayEstimator_artefacts/VST3/VST Delay Estimator.vst3" \
+      ~/Library/Audio/Plug-Ins/VST3/
+```
+
+Rescan plugins inside your DAW and *VST Delay Estimator* will appear
+under the manufacturer name *VSTDelayEstimator*.
+
+**Note on Gatekeeper:** because the app is ad-hoc signed (not notarised),
+macOS may warn the first time you open the Standalone app.  Right-click
+the `.app` → *Open* → *Open* in the dialog to bypass the warning once;
+subsequent launches just work.
+
+### Windows
+
+Supported: Windows 10 or newer, 64-bit.
+
+**1. Install Visual Studio Build Tools.**  Download the *Build Tools for
+Visual Studio 2022* installer from
+<https://visualstudio.microsoft.com/downloads/> (scroll down to *Tools
+for Visual Studio* → *Build Tools for Visual Studio 2022*; the free
+Community edition of Visual Studio itself works too).
+
+Run the installer and tick the **"Desktop development with C++"**
+workload.  Make sure these individual components are selected:
+
+- *MSVC v143 – VS 2022 C++ x64/x86 build tools* (or newer)
+- *Windows 11 SDK* (or *Windows 10 SDK*)
+- *C++ CMake tools for Windows*
+
+This takes ~7 GB.  You don't need the full Visual Studio IDE — Build
+Tools alone is enough.
+
+**2. Install Git.**  If you don't already have it, get *Git for Windows*
+from <https://git-scm.com/download/win> and accept the defaults.
+
+**3. Verify the install.**  Open *Developer Command Prompt for VS 2022*
+from the Start menu (this preconfigures the compiler env vars) and run:
+
+```cmd
+cmake --version    :: expect 3.25 or higher; comes with the CMake tools component
+cl                 :: should print "Microsoft (R) C/C++ Optimizing Compiler"
+```
+
+If `cmake` isn't found, install it separately from
+<https://cmake.org/download/> and re-open the Developer Command Prompt.
+
+**4. Clone the repository.**
+
+```cmd
+git clone https://github.com/<your-fork>/VSTDelayEstimator.git
+cd VSTDelayEstimator
+```
+
+**5. Configure and build.**  From the *Developer Command Prompt*, in
+the project root:
+
+```cmd
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+```
+
+Substitute *"Visual Studio 17 2022"* with your installed VS version if
+different.  The first configure downloads JUCE, yaml-cpp, and
+GoogleTest into `libs/` — expect ~5–10 minutes the first time.  The
+build step takes another 5–15 minutes.
+
+If you prefer the Ninja generator (faster incremental builds), install
+Ninja from <https://github.com/ninja-build/ninja/releases>, place
+`ninja.exe` somewhere on your PATH, and replace the configure line with:
+
+```cmd
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+```
+
+**6. Find the artefacts.**  After a successful build:
+
+- `build\VSTDelayEstimator_artefacts\Release\Standalone\VST Delay Estimator.exe` —
+  double-click to launch.
+- `build\VSTDelayEstimator_artefacts\Release\VST3\VST Delay Estimator.vst3` —
+  the plugin folder.
+
+(With Ninja the paths drop the `Release\` segment.)
+
+**7. Install the VST3 (optional).**  CMake on Windows automatically
+copies the built VST3 into your user VST3 folder
+(`%LOCALAPPDATA%\Programs\Common\VST3`) so most DAWs pick it up
+without an extra step.  Rescan plugins in your DAW; *VST Delay
+Estimator* will appear under *VSTDelayEstimator*.
+
+If your DAW scans the system folder instead, copy it manually:
+
+```cmd
+xcopy /E /I /Y "build\VSTDelayEstimator_artefacts\Release\VST3\VST Delay Estimator.vst3" ^
+               "%CommonProgramFiles%\VST3\VST Delay Estimator.vst3"
+```
+
+**Note on SmartScreen:** the executable is not code-signed, so Windows
+Defender SmartScreen may show a *"Windows protected your PC"* warning
+the first time you run the Standalone.  Click *More info* → *Run
+anyway* to launch it; the warning won't reappear afterwards.
+
+### Updating to a newer revision
+
+After pulling new commits, rebuild with:
+
+```bash
+cmake --build build --config Release
+```
+
+You only need to re-run `cmake -S . -B build …` if the build files in
+the repo changed (CMakeLists.txt, etc.) — CMake will detect that
+automatically on the next build and reconfigure as needed.
+
+## Test
+
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+Most tests are pure unit tests and run on every commit.  A handful of
+*integration* tests rely on a real third-party plugin (Surge XT is the
+canonical reference) and are skipped unless you point the test runner at
+one:
+
+```bash
+VSTDELAYEST_TEST_PLUGIN=/Library/Audio/Plug-Ins/VST3/Surge\ XT.vst3 \
+  ctest --test-dir build --output-on-failure
+```
+
+The integration tests load the supplied plugin out-of-process, render a
+short MIDI buffer through it, and verify the offline-renderer / hosting /
+pipeline glue end-to-end.
+
+## Project layout
+
+- `audio_plugin/` — the engine module (JUCE module). Schemas, hosting,
+  measurement pipeline, analysis, audition, all UI pages.  Shared between
+  the Standalone target and the VST3 target.
+- `src/` — the JUCE plugin client glue: `PluginProcessor`, `PluginEditor`,
+  `StandaloneApp`.
+- `test/` — GoogleTest suite, mirroring the `audio_plugin/` subdirectory
+  structure.
+- `cmake/` — CompilerWarnings + CPM bootstrap.
+- `libs/` — vendor source pulled in by CPM (JUCE, yaml-cpp, googletest).
+- `assets/` — placeholder app icons; replace with real artwork before
+  shipping.
+
+## Plugin hosting
+
+The hosted instrument runs **inside the same process** as the app.  When
+no measurement is active, `PluginProcessor::processBlock` continuously
+drives every hosted plugin so scripted libraries (Kontakt + CSS Strings,
+Pianoteq, etc.) keep their UI alive and the user can hear what the patch
+is doing.  The offline renderer takes an exclusive lock for the duration
+of a measurement run.
+
+Plugin scanning runs **out-of-process** in a long-lived JUCE
+`ChildProcessCoordinator` / `ChildProcessWorker` pair so a misbehaving
+plugin DLL cannot crash the main app.  The worker dispatches the actual
+`findAllTypesForFile` call to its message thread, which is required for
+Cocoa-touching plugins.
+
+## Onset detectors for short articulations
+
+Short articulations (staccato, pizzicato, percussive hits) are measured
+against a per-cell "perceptual onset" — the moment a listener would say
+"the note happened" — rather than the loudest sample.  The measurement
+pipeline runs **every** detector below on each recorded cell and
+persists all results under `metrics.onset_ms.<name>` in
+`<runDir>/features/<cellId>.yaml`, so the Analyze tab can switch
+detectors (and tune parameters) without re-rendering.
+
+The Analyze tab's *Short onset* combo + parameter sliders override the
+detector live; *Run analysis* with an explicit pick writes that choice
+back to the articulation YAML's `short_onset.kind`.  The Articulations
+form has the same picker so each articulation can carry its own default.
+
+| Detector | Strengths | Caveats / when not to use |
+|----------|-----------|---------------------------|
+| **Absolute threshold** | Cheapest. Fully deterministic. Fires on the first sample crossing a fixed dBFS gate. | Trips on pre-attack noise (bow scrape, breath, pick). Only useful if your samples are very clean. |
+| **Peak-relative** (recommended for percussive / plucked) | Finds the absolute peak, walks backward to *N* dB below it (default −18 dB).  Locks onto the contact moment, not the loudest decay sample. | Doesn't work for slow attacks (legato strings, soft brass swells) — there's no sharp peak to anchor on.  Sensitive to peak chosen — a single late spike skews the result. |
+| **RMS derivative** (recommended general default) | Computes the half-wave-rectified rate-of-rise (d/dt) of a short RMS window across the search region, then triggers at a fraction of the peak d/dt (default 30 %). Threshold scales with the attack's own prominence — not with where the noise floor sits — so it works equally well at low and high velocities. Gated by an adaptive noise floor at −20 dB below the cell's peak by default. | Reports the centre of the firing hop.  Two sliders to tune: *RMS d/dt threshold (peak frac)* — lower (0.1–0.2) fires earlier in the rise, higher (0.5–0.8) fires closer to the steepest moment.  *Floor (dB below peak)* — drop to −30..−40 for impulsive attacks, raise to −10..−15 for slow swells.  The inspector draws the noise floor as a dashed line on the RMS lane so you can see where the gate sits. |
+| **Spectral flux** (recommended for tonal articulations) | STFT half-wave-rectified magnitude flux (Bello 2005, Dixon 2006). The MIR "gold standard" for sounds where amplitude changes little but the *spectrum* does — pitched winds, soft bowed strings. | Heavier (FFT per hop). Can fire on broadband pre-attack noise. Fewer than ~4 frames of input → returns nothing. |
+| **HFC** (recommended for transient / drums) | Bello/Masri high-frequency-content: STFT magnitude weighted by bin index. Strong for percussive hits with a broadband transient burst ahead of the body — claves, marcato, snare-style attacks. | Late on slow attacks (no HF burst to weight). Same cost as spectral flux. |
+| **HP-RMS** (recommended for low-pitched / bass) | RMS derivative on a high-pass-filtered copy of the signal (default 200 Hz cutoff). Designed for low piano, kick, bass pizz — first-cycle periods are long enough that broadband RMS lags by tens of ms; the HP filter strips that low energy so the derivative locks onto the attack noise. | Almost the same as the plain RMS-derivative for high-pitched material — only use it when the fundamental sits below ~200 Hz.  Tune the cutoff to taste. |
+
+### Tuning workflow
+
+1. Pick a detector on the Articulations form per articulation, or leave
+   the page-level combo on *Auto* and the project will use a sensible
+   per-articulation default (RMS derivative).
+2. Run measurement.
+3. On the Analyze tab, switch the *Short onset* combo to compare
+   detectors instantly on the same recording — the audio is cached in
+   memory after the first read.  The sliders that appear below the
+   combo (peak-below-dB, RMS window, RMS d/dt peak-fraction, noise
+   floor, HFC/flux rise factors, HP cutoff) re-run the
+   detector on the cached audio so you can tune sensitivity without
+   ever re-rendering.
+4. Open the *Cell inspector* on a representative row to see every
+   detector's onset drawn as a coloured vertical line, with offsets
+   from note-on listed in the hover overlay.
+5. When you're happy with a detector + parameter set, click
+   *Run analysis* and the active detector + recommendation are written
+   back to the articulation YAML.
+
+### Future work
+
+A perceptually-motivated **gammatone / auditory-model multi-band
+detector** (Harsin 1997, Villing 2003) would split the signal through a
+cochlea-modelling filterbank, compute per-band onsets, and integrate.
+It tracks perceptual attack time more faithfully than amplitude- or
+spectrum-based detectors for complex onsets (winds with breath noise,
+percussion with body resonance).  Not implemented yet — the existing
+six detectors cover the common cases without the additional DSP cost.
+
+## Legato transition detectors
+
+Legato cells anchor on **pitch dynamics**, not amplitude.  A smooth
+slur keeps the loudness envelope flat across the transition, so the
+old 90 %-of-sustain marker fires near note 1's onset — useless for
+finding the moment note 2 perceptually arrives.  The pipeline runs
+**every** legato detector below on each Legato cell and persists all
+results under `metrics.legato_onset_ms.<name>` in the per-cell
+features YAML, so the Analyze tab can switch detectors (and tune
+parameters) without re-rendering.
+
+The Analyze tab's *Legato onset* combo + parameter sliders override
+the detector live; *Run analysis* with an explicit pick writes that
+choice back to the articulation YAML's `legato_onset.kind`.  The
+Articulations form has the same picker so each articulation can carry
+its own default.
+
+| Detector | Strengths | Caveats / when not to use |
+|----------|-----------|---------------------------|
+| **Pitch arrival** | Stable.  Returns the first frame where the pitch is within ±N cents of note 2 and stays there for the sustain window.  Defaults match PRD §4.5 (±20 ¢, 50 ms). | Reports stabilisation, not transition.  Inherent latency from the YIN window (2048 samples at measure time; the cell inspector re-runs on a 512-sample window to track fast slides without aliasing).  A wobble that briefly dips out of the band suppresses arrival entirely. |
+| **Pitch departure** | First frame whose pitch deviates from note 1 by more than the tolerance — or the first loss of pitch confidence once note 1 has been seen, which is the most common signature of a fast slur where YIN drops out during the slide. | Sensitive to vibrato on the held note 1, and to intonation drift on patches that aren't perfectly tuned. |
+| **Pitch midpoint crossing** | First frame whose pitch is closer to note 2 than to note 1 (in cents).  Robust geometric anchor — no stability or tolerance knobs to tune.  Bridges across low-confidence frames (the pitch is still meaningful during a YIN-confidence dip, it just isn't *certain*). | Requires the pitch to actually slide between the two notes.  Patches that crossfade without sliding return nothing. |
+| **Pitch slope peak** (recommended) | Finds the peak of \|Δcents/Δt\| across the slide and fires at the first frame reaching a fraction of that peak (default 30 %).  Threshold scales with the slide's prominence rather than absolute cents tolerances.  Robust against wobbles and intonation drift. | Same "needs an actual pitch slide" caveat as the midpoint crossing detector. |
+| **Targeted spectral flux** | STFT half-wave-rectified magnitude flux accumulated only in narrow bands around note 2's first few harmonics.  Catches sample-library "transition layer" crossfades that have no pitch slide.  Doesn't rely on pitch detection at all. | Heavier (FFT per hop, 2048 samples by default).  Sensitive to the number of harmonics + bandwidth choice — defaults work for tonal sources, may need widening for inharmonic patches. |
+
+All pitch-based detectors share an **octave-error filter** that
+suppresses YIN's subharmonic / super-harmonic glitches (≥ 1.5× jumps
+from the held-note anchor) before the slope / midpoint geometry runs.
+Without it a single 49 Hz or 494 Hz frame during the slide would peg
+the slope curve and drag the midpoint crossing off the true transition.
+
+### Tuning workflow
+
+1. Pick a detector on the Articulations form per articulation, or
+   leave the page-level *Legato onset* combo on *Auto* and the project
+   will use a sensible per-articulation default (pitch slope peak).
+2. Run measurement.
+3. On the Analyze tab, switch the *Legato onset* combo to compare
+   detectors instantly on the same recording — the pitch frames are
+   cached in memory after the first read.  The sliders that appear
+   below the combo (cents tolerance, sustain, slope d/dt fraction,
+   flux d/dt fraction) re-run the detector on the cached audio so you
+   can tune sensitivity without ever re-rendering.  Reloads run
+   asynchronously on a worker thread pool (one job per cell, scaled to
+   the host's core count) with a progress bar in the status row, so
+   even large measurement runs stay responsive while every legato
+   detector is re-evaluated.
+4. Open the *Cell inspector* on a representative Legato row.  Detector
+   vertical lines are off by default — right-click the *Onsets* button
+   to toggle individual detectors on; the subset survives navigating
+   between cells.  Offsets from note-2 onset are listed in the hover
+   overlay.  Toggle the *Pitch slope* trace on the analysis lane to
+   see the curve the slope-peak detector reads from; the dashed line
+   on the pitch lane marks the cents-midpoint between the two notes.
+   *Prev / Next* (or *Page Up / Down*) keeps the transport playing as
+   you walk through cells, and the looped *Set anchor* region (shortcut
+   *A*) and waveform zoom persist across the navigation so you can A/B
+   the same time-window against each cell's audio.
+5. When you're happy with a detector + parameter set, click
+   *Run analysis* and the active detector + recommendation are
+   written back to the articulation YAML.
+
+## Known limitations
+
+- Audio output is required for the **Audition** page and for the
+  live-monitoring side-effect that keeps Kontakt's UI tracking — check
+  *Options → Audio/MIDI Settings* in the Standalone if you hear nothing.
+- The Audition page renders the click + phrase live; a glitch-free
+  `LoopPlayer` based on a swappable-buffer `AudioTransportSource`
+  (WP-19's original scope) is still pending.
+- Project duplication runs synchronously on the message thread — large
+  sample collections will briefly stall the UI.
+- macOS TCC will prompt for *Files & Folders* permission the first time
+  the plugin scan worker reads from `/Library/Audio/Plug-Ins/VST3/`.
+- App icon, code-signing identity, notarisation, and CI are not yet
+  wired up.
+
+## License
+
+Copyright © 2026 Dominic Battré.
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the
+Free Software Foundation, either version 3 of the License, or (at your
+option) any later version.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+General Public License for more details.
+
+You should have received a copy of the GNU General Public License along
+with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+The full GPLv3 text lives in the [`LICENSE`](LICENSE) file at the
+project root.

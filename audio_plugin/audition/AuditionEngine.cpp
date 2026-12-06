@@ -1,0 +1,315 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "AuditionEngine.h"
+
+#include <algorithm>
+#include <cmath>
+#include <variant>
+
+namespace vstdelayest::audition
+{
+
+namespace
+{
+
+constexpr float kClickFrequencyHz   = 1000.0f;
+constexpr int   kClickDurationMs    = 10;
+constexpr float kClickAmplitude     = 0.18f;
+
+}  // namespace
+
+AuditionEngine::AuditionEngine()
+{
+    activePhrase = defaultPhraseFor (schemas::ArticulationType::Sustain);
+}
+
+// ── Message-thread setters ──────────────────────────────────────────────────
+
+void AuditionEngine::setArticulation (const schemas::Articulation& art)
+{
+    std::scoped_lock lock (stateMutex);
+    articulation = art;
+    ++generationCounter;
+}
+
+void AuditionEngine::setPhrase (Phrase p)
+{
+    std::scoped_lock lock (stateMutex);
+    phrase = std::move (p);
+    ++generationCounter;
+}
+
+void AuditionEngine::setBpm (double b)
+{
+    bpm.store (std::max (20.0, std::min (300.0, b)), std::memory_order_release);
+}
+
+void AuditionEngine::setDelayMs (double d)
+{
+    delayMs.store (d, std::memory_order_release);
+}
+
+void AuditionEngine::play()
+{
+    playing.store (true, std::memory_order_release);
+}
+
+void AuditionEngine::pause()
+{
+    playing.store (false, std::memory_order_release);
+}
+
+void AuditionEngine::rewind()
+{
+    std::scoped_lock lock (stateMutex);
+    ++generationCounter;  // force audio thread to re-snapshot and reset
+}
+
+void AuditionEngine::allNotesOff()
+{
+    panicPending.store (true, std::memory_order_release);
+}
+
+// ── Audio-thread entry ──────────────────────────────────────────────────────
+
+void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
+                                     juce::MidiBuffer&         midiOut,
+                                     double                    sampleRate)
+{
+    if (sampleRate <= 0.0)
+        return;
+
+    // Pull the latest snapshot if anything on the message thread bumped it.
+    {
+        std::unique_lock<std::mutex> lock (stateMutex, std::try_to_lock);
+        if (lock.owns_lock() && generationCounter != lastGenerationSeen)
+        {
+            activePhrase       = phrase;
+            activeArticulation = articulation;
+            lastGenerationSeen = generationCounter;
+
+            samplePosInLoop = 0;
+            pendingPrefix         = activeArticulation.prefix.events;
+            pendingResetCcs       = activeArticulation.resetCcs;
+            settleSamplesRemaining = 0;
+            clickRemainingSamples  = 0;
+        }
+    }
+
+    // Drain a pending panic regardless of play state so Stop / Pause can
+    // actually flush held notes even while the engine isn't generating
+    // new phrase MIDI.
+    if (panicPending.exchange (false, std::memory_order_acq_rel))
+    {
+        for (int ch = 1; ch <= 16; ++ch)
+        {
+            midiOut.addEvent (juce::MidiMessage::allSoundOff       (ch), 0);
+            midiOut.addEvent (juce::MidiMessage::allNotesOff       (ch), 0);
+            midiOut.addEvent (juce::MidiMessage::allControllersOff (ch), 0);
+        }
+    }
+
+    if (! playing.load (std::memory_order_acquire))
+        return;
+
+    const int numSamples = outBuffer.getNumSamples();
+    if (numSamples <= 0 || activePhrase.lengthBeats <= 0.0)
+        return;
+
+    // Emit any pending prefix events at the very start of the block.
+    if (! pendingPrefix.empty() || ! pendingResetCcs.empty())
+    {
+        emitPrefix (midiOut, /*sampleOffset*/ 0);
+        // Schedule a settle window before the phrase starts.
+        settleSamplesRemaining = static_cast<std::int64_t> (
+            (activeArticulation.prefix.settleMs / 1000.0) * sampleRate);
+        pendingPrefix.clear();
+        pendingResetCcs.clear();
+    }
+
+    if (settleSamplesRemaining > 0)
+    {
+        const auto consume = std::min<std::int64_t> (settleSamplesRemaining, numSamples);
+        settleSamplesRemaining -= consume;
+        // Emit no click / phrase events during settle; the plugin needs the
+        // keyswitch to land before we start measuring anything.
+        return;
+    }
+
+    const double currentBpm     = std::max (1.0, bpm.load (std::memory_order_acquire));
+    const double samplesPerBeat = (60.0 / currentBpm) * sampleRate;
+    const double currentDelayMs = delayMs.load (std::memory_order_acquire);
+    const double delaySamples   = (currentDelayMs / 1000.0) * sampleRate;
+
+    const std::int64_t loopLengthSamples =
+        static_cast<std::int64_t> (activePhrase.lengthBeats * samplesPerBeat);
+    if (loopLengthSamples <= 0)
+        return;
+
+    const std::int64_t blockStart = samplePosInLoop;
+    const std::int64_t blockEnd   = blockStart + numSamples;
+
+    // The active phrase already carries absolute MIDI note numbers —
+    // the AuditionPage's PhraseBuilder positions notes per the user's
+    // note-mode + specific-note picks before handing it to us.  No
+    // transposition here.
+
+    // Find every beat tick (whole-beat boundaries) that falls inside this
+    // block — that's where the click sounds.
+    const auto firstBeatIndex = static_cast<std::int64_t> (
+        std::ceil (static_cast<double> (blockStart) / samplesPerBeat));
+    const auto lastBeatIndex  = static_cast<std::int64_t> (
+        std::floor (static_cast<double> (blockEnd - 1) / samplesPerBeat));
+    for (std::int64_t beat = firstBeatIndex; beat <= lastBeatIndex; ++beat)
+    {
+        const auto beatSample = static_cast<std::int64_t> (
+            std::llround (static_cast<double> (beat) * samplesPerBeat));
+        const int offset = static_cast<int> (beatSample - blockStart);
+        if (offset >= 0 && offset < numSamples)
+            clickRemainingSamples = std::max (clickRemainingSamples,
+                                                 static_cast<int> ((kClickDurationMs / 1000.0) * sampleRate));
+        // Start of every click resets the phase so back-to-back beats don't
+        // crackle from a phase mismatch.
+        if (offset >= 0 && offset < numSamples)
+            clickPhase = 0;
+    }
+
+    // Render the click into the output buffer for the duration of this block.
+    if (clickRemainingSamples > 0)
+        emitClick (outBuffer, 0, numSamples, sampleRate);
+
+    // Schedule phrase MIDI: for each event, compute its sample position
+    // inside the current loop iteration plus the delay offset, then emit
+    // if it falls inside this block.  We also look one loop ahead so the
+    // wrap-around emits cleanly.
+    for (int iteration = 0; iteration <= 1; ++iteration)
+    {
+        const std::int64_t iterStart = (iteration == 0 ? 0 : loopLengthSamples);
+        for (const auto& e : activePhrase.events)
+        {
+            const double perEventOffsetSamples =
+                (e.delayOffsetMs / 1000.0) * sampleRate;
+            const auto eventSample = static_cast<std::int64_t> (
+                std::llround (e.beats * samplesPerBeat + delaySamples
+                                + perEventOffsetSamples)) + iterStart;
+            if (eventSample < blockStart || eventSample >= blockEnd)
+                continue;
+            const int offset = static_cast<int> (eventSample - blockStart);
+            emitNote (midiOut, offset, e);
+        }
+    }
+
+    samplePosInLoop = blockEnd;
+    if (samplePosInLoop >= loopLengthSamples)
+        samplePosInLoop -= loopLengthSamples;
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+
+void AuditionEngine::emitClick (juce::AudioBuffer<float>& outBuffer,
+                                  int /*offsetInBlock*/,
+                                  int numSamples,
+                                  double sampleRate)
+{
+    if (clickRemainingSamples <= 0)
+        return;
+
+    const double phaseInc = juce::MathConstants<double>::twoPi
+                              * kClickFrequencyHz / sampleRate;
+    const int numCh = outBuffer.getNumChannels();
+    const int toRender = std::min (numSamples, clickRemainingSamples);
+    const int clickTotal = static_cast<int> ((kClickDurationMs / 1000.0) * sampleRate);
+
+    // Decide which output channel(s) get the click for this monitor mode.
+    // Overlay: every channel.  Split modes restrict to one channel; the
+    // hosted plugin's output is routed to the complementary channel via
+    // HostedPluginManager::setLiveOutputChannelMask (driven from
+    // PluginProcessor::processBlock).
+    const auto mode = monitorMode.load (std::memory_order_acquire);
+    const bool toCh0 = (mode != MonitorMode::ClickRightInstrumentLeft);
+    const bool toCh1 = (mode != MonitorMode::ClickLeftInstrumentRight);
+
+    for (int s = 0; s < toRender; ++s)
+    {
+        const float phase  = static_cast<float> (clickPhase * phaseInc);
+        const float remain = static_cast<float> (clickRemainingSamples - s);
+        const float env    = remain / static_cast<float> (std::max (1, clickTotal));
+        const float sample = std::sin (phase) * env * kClickAmplitude;
+        if (numCh > 0 && toCh0) outBuffer.addSample (0, s, sample);
+        if (numCh > 1 && toCh1) outBuffer.addSample (1, s, sample);
+        ++clickPhase;
+    }
+    clickRemainingSamples -= toRender;
+}
+
+void AuditionEngine::emitNote (juce::MidiBuffer& midiOut,
+                                 int sampleOffset,
+                                 const PhraseEvent& e)
+{
+    const int note = juce::jlimit (0, 127, e.note);
+    const int vel  = juce::jlimit (1, 127, e.velocity);
+    if (e.noteOn)
+        midiOut.addEvent (juce::MidiMessage::noteOn (1, note, static_cast<juce::uint8> (vel)),
+                            sampleOffset);
+    else
+        midiOut.addEvent (juce::MidiMessage::noteOff (1, note), sampleOffset);
+}
+
+void AuditionEngine::emitPrefix (juce::MidiBuffer& midiOut, int sampleOffset)
+{
+    int offset = sampleOffset;
+    for (const auto& r : pendingResetCcs)
+    {
+        midiOut.addEvent (juce::MidiMessage::controllerEvent (1, r.controller, r.value),
+                            offset);
+        ++offset;
+    }
+    for (const auto& ev : pendingPrefix)
+    {
+        std::visit ([&] (const auto& e)
+        {
+            using T = std::decay_t<decltype (e)>;
+            if constexpr (std::is_same_v<T, schemas::CcEvent>)
+            {
+                midiOut.addEvent (juce::MidiMessage::controllerEvent (
+                                       e.channel, e.controller, e.value),
+                                    offset);
+            }
+            else if constexpr (std::is_same_v<T, schemas::NoteEvent>)
+            {
+                midiOut.addEvent (juce::MidiMessage::noteOn (
+                                       e.channel, e.note,
+                                       static_cast<juce::uint8> (juce::jlimit (1, 127, e.velocity))),
+                                    offset);
+                // Sample-rate-agnostic: place the note-off one block-internal
+                // sample after the note-on so this stays a tidy short
+                // keyswitch; settleSamplesRemaining absorbs the proper gap
+                // before the phrase begins.
+                midiOut.addEvent (juce::MidiMessage::noteOff (e.channel, e.note),
+                                    offset + 1);
+            }
+            else if constexpr (std::is_same_v<T, schemas::ProgramChangeEvent>)
+            {
+                midiOut.addEvent (juce::MidiMessage::programChange (e.channel, e.program),
+                                    offset);
+            }
+        }, ev);
+        ++offset;
+    }
+}
+
+}  // namespace vstdelayest::audition

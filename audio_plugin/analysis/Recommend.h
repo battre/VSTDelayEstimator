@@ -1,0 +1,67 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+#include <map>
+#include <optional>
+
+#include <juce_core/juce_core.h>
+
+#include "Aggregate.h"
+#include "Thresholds.h"
+
+namespace vstdelayest::analysis
+{
+
+/** Headline output of analysis: the negative track delay (in milliseconds)
+ *  the user should dial into their DAW for one articulation, plus an
+ *  optional per-velocity table when the per-velocity spread is large
+ *  enough to matter.  Always integer-millisecond — that's the resolution
+ *  at which DAWs let users dial track delays. */
+struct Recommendation
+{
+    int                recommendedTrackDelayMs { 0 };
+    std::map<int, int> recommendedTrackDelayMsByVelocity;
+};
+
+/** Derive a Recommendation from an articulation's aggregate.
+ *
+ *  Policy: take the negative of the overall median (rounded to the nearest
+ *  millisecond) as the headline number.  If `agg.velocitySpreadMs()` exceeds
+ *  `t.velocitySpreadThresholdMs` (default 10 ms), also emit one entry per
+ *  velocity bucket using the same negate-and-round transform.
+ *
+ *  An empty aggregate (zero cells) returns a Recommendation with zero
+ *  delay and no per-velocity table — the caller is expected to skip
+ *  write-back in that case. */
+[[nodiscard]] Recommendation computeRecommendation (
+    const ArticulationAggregate& agg,
+    const Thresholds&            t = {});
+
+/** Write @a rec back into the articulation YAML at @a path.
+ *
+ *  Touches only `recommended_track_delay_ms` and (optionally)
+ *  `recommended_track_delay_ms_by_velocity`.  All other keys — including
+ *  `chosen_track_delay_ms`, `name`, `prefix`, etc. — are preserved as-is
+ *  via `io::YamlIO::mutate`.  An empty per-velocity map removes any
+ *  pre-existing one to avoid stale entries lingering after the spread
+ *  drops below the threshold on a re-analysis run.
+ *  @throws io::YamlIOError on I/O failure. */
+void writeBackRecommendation (const juce::File&     articulationPath,
+                                const Recommendation& rec);
+
+}  // namespace vstdelayest::analysis

@@ -1,0 +1,482 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+// Tests for Cell, Strategies, and PlanExpansion.
+//
+// All tests are pure / no-plugin: synthetic audio buffers feed Strategy::
+// extract, and we assert each strategy reports the expected metric set.
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <numbers>
+
+#include <juce_audio_basics/juce_audio_basics.h>
+
+#include <audio_plugin/measure/Cell.h>
+#include <audio_plugin/measure/PlanExpansion.h>
+#include <audio_plugin/measure/Strategies.h>
+#include <audio_plugin/schemas/Articulation.h>
+
+namespace
+{
+
+constexpr int kSampleRate = 48'000;
+
+vstdelayest::schemas::Articulation makeArticulation (const std::string& name,
+                                                       vstdelayest::schemas::ArticulationType type)
+{
+    vstdelayest::schemas::Articulation a;
+    a.name = name;
+    a.type = type;
+    a.range = vstdelayest::schemas::PlayableRange { 60, 64, 2 };  // 60, 62, 64
+    if (type == vstdelayest::schemas::ArticulationType::Legato)
+    {
+        vstdelayest::schemas::LegatoConfig l;
+        l.holdFirstMs = 200;
+        l.intervals   = { 2, 5 };
+        l.directions  = { vstdelayest::schemas::LegatoDirection::Up,
+                            vstdelayest::schemas::LegatoDirection::Down };
+        a.legato = l;
+    }
+    return a;
+}
+
+/** Make an audio buffer with a synthetic exponential attack starting at
+ *  @a attackStart and decaying back to silence near the end. */
+juce::AudioBuffer<float> makeExponentialAttack (int totalSamples,
+                                                 int attackStart,
+                                                 float peakLinear)
+{
+    juce::AudioBuffer<float> b (1, totalSamples);
+    auto* d = b.getWritePointer (0);
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        if (i < attackStart) { d[i] = 0.0f; continue; }
+        const float t = static_cast<float> (i - attackStart);
+        // Tight attack ~10 ms, exponential decay over rest of buffer.
+        const float attackEnv = 1.0f - std::exp (-t / (kSampleRate * 0.010f));
+        const float decayEnv  = std::exp (-t / (kSampleRate * 0.20f));
+        d[i] = peakLinear * attackEnv * decayEnv;
+    }
+    return b;
+}
+
+/** Make an audio buffer that ramps from silence to @a sustainLevel over
+ *  @a attackSamples then holds, then drops to silence at @a noteOffSample. */
+juce::AudioBuffer<float> makeStepSustain (int totalSamples,
+                                           int noteOnSample,
+                                           int attackSamples,
+                                           int noteOffSample,
+                                           float sustainLevel)
+{
+    juce::AudioBuffer<float> b (1, totalSamples);
+    auto* d = b.getWritePointer (0);
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        if (i < noteOnSample) { d[i] = 0.0f; continue; }
+        if (i >= noteOffSample) { d[i] = 0.0f; continue; }
+        const int into = i - noteOnSample;
+        if (into < attackSamples)
+            d[i] = sustainLevel * (static_cast<float> (into) / static_cast<float> (attackSamples));
+        else
+            d[i] = sustainLevel;
+    }
+    return b;
+}
+
+/** Make a sine that switches frequency at @a switchSample.  Used to
+ *  exercise the legato pitch-arrival branch. */
+juce::AudioBuffer<float> makePitchSwitch (int totalSamples,
+                                            int switchSample,
+                                            double freqBeforeHz,
+                                            double freqAfterHz,
+                                            float amp = 0.5f)
+{
+    juce::AudioBuffer<float> b (1, totalSamples);
+    auto* d = b.getWritePointer (0);
+    double phase = 0.0;
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        const double f = (i < switchSample) ? freqBeforeHz : freqAfterHz;
+        phase += 2.0 * std::numbers::pi * f / kSampleRate;
+        d[i] = amp * static_cast<float> (std::sin (phase));
+    }
+    return b;
+}
+
+}  // namespace
+
+// ── Cell ID formatting ───────────────────────────────────────────────────────
+
+TEST (Cell, IdEncodesAllFields)
+{
+    using namespace vstdelayest::measure;
+    Cell c;
+    c.articulationName = "Sustain";
+    c.midiNote         = 60;
+    c.velocity         = 80;
+    c.repetitionIndex  = 2;
+    EXPECT_EQ (cellId (c), "sustain__n60__v80__c1_80__c11_127__r2");
+}
+
+TEST (Cell, IdMarksWarmup)
+{
+    using namespace vstdelayest::measure;
+    Cell c;
+    c.articulationName = "short";
+    c.midiNote         = 36;
+    c.velocity         = 110;
+    c.isWarmup         = true;
+    EXPECT_EQ (cellId (c), "short__n36__v110__c1_80__c11_127__r0__warmup");
+}
+
+TEST (Cell, IdEncodesLegatoPrevAndDirection)
+{
+    using namespace vstdelayest::measure;
+    using vstdelayest::schemas::LegatoDirection;
+    Cell c;
+    c.articulationName = "Leg-Up";
+    c.midiNote         = 67;
+    c.previousNote     = 60;
+    c.direction        = LegatoDirection::Up;
+    c.velocity         = 80;
+    EXPECT_EQ (cellId (c), "leg-up__n67from60_up__v80__c1_80__c11_127__r0");
+}
+
+TEST (Cell, IdSanitisesUnsafeCharacters)
+{
+    using namespace vstdelayest::measure;
+    Cell c;
+    c.articulationName = "Strings/Violin Legato";
+    c.midiNote         = 60;
+    c.velocity         = 80;
+    EXPECT_EQ (cellId (c), "stringsviolinlegato__n60__v80__c1_80__c11_127__r0");
+}
+
+// ── Articulation expansion ──────────────────────────────────────────────────
+
+TEST (ArticulationExpansion, NonLegatoCrossProduct)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    auto art = makeArticulation ("sustain", schemas::ArticulationType::Sustain);
+    schemas::MeasurementDefaults defaults;
+    defaults.velocities        = { 80, 110 };
+    defaults.repetitions       = 2;
+    defaults.warmupRepetitions = 1;
+
+    const auto cells = expandArticulations ({ art }, defaults);
+
+    // 3 notes (60, 62, 64) × 2 velocities × (1 warmup + 2 measurements) = 18
+    ASSERT_EQ (cells.size(), 18u);
+
+    int warmupCount = 0;
+    for (const auto& c : cells)
+        if (c.isWarmup) ++warmupCount;
+    EXPECT_EQ (warmupCount, 6);  // 3 notes × 2 velocities × 1 warmup
+}
+
+TEST (ArticulationExpansion, LegatoExpandsIntervalsAndDirections)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    auto art = makeArticulation ("legato", schemas::ArticulationType::Legato);
+    art.range = schemas::PlayableRange { 40, 80, 2 };  // 21 notes
+    schemas::MeasurementDefaults defaults;
+    defaults.velocities        = { 80 };
+    defaults.repetitions       = 1;
+    defaults.warmupRepetitions = 0;
+
+    const auto cells = expandArticulations ({ art }, defaults);
+
+    // The grid note is the *lower* note of each slur pair; the higher note
+    // sits `interval` semitones above.  Up plays lower → higher, Down
+    // plays higher → lower.  A pair survives iff the upper note still fits
+    // inside the playable range (both directions are kept or skipped
+    // together).
+    int expected = 0;
+    for (int n = art.range.low; n <= art.range.high; n += art.range.step)
+        for (int interval : { 2, 5 })
+            if (n + interval <= art.range.high)
+                expected += 2;   // one cell per direction
+    EXPECT_EQ (cells.size(), static_cast<std::size_t> (expected));
+    for (const auto& c : cells)
+    {
+        ASSERT_TRUE (c.previousNote.has_value());
+        ASSERT_TRUE (c.direction.has_value());
+        const int delta = c.midiNote - *c.previousNote;
+        if (*c.direction == schemas::LegatoDirection::Up)
+            EXPECT_GT (delta, 0);
+        else
+            EXPECT_LT (delta, 0);
+        EXPECT_GE (*c.previousNote, art.range.low);
+        EXPECT_LE (*c.previousNote, art.range.high);
+        EXPECT_GE (c.midiNote, art.range.low);
+        EXPECT_LE (c.midiNote, art.range.high);
+    }
+}
+
+TEST (ArticulationExpansion, LegatoSkipsPairsWhereUpperFallsOutOfRange)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    auto art = makeArticulation ("leg", schemas::ArticulationType::Legato);
+    art.range  = schemas::PlayableRange { 60, 70, 5 };
+    art.legato = schemas::LegatoConfig { 200, { 2 },
+                                            { schemas::LegatoDirection::Up,
+                                              schemas::LegatoDirection::Down } };
+    schemas::MeasurementDefaults defaults;
+    defaults.velocities        = { 80 };
+    defaults.repetitions       = 1;
+    defaults.warmupRepetitions = 0;
+
+    const auto cells = expandArticulations ({ art }, defaults);
+
+    EXPECT_EQ (cells.size(), 4u);
+    int upCount = 0, downCount = 0;
+    for (const auto& c : cells)
+    {
+        ASSERT_TRUE (c.previousNote.has_value());
+        ASSERT_TRUE (c.direction.has_value());
+        EXPECT_GE (*c.previousNote, art.range.low);
+        EXPECT_LE (*c.previousNote, art.range.high);
+        EXPECT_GE (c.midiNote,      art.range.low);
+        EXPECT_LE (c.midiNote,      art.range.high);
+        const int lower = std::min (c.midiNote, *c.previousNote);
+        const int upper = std::max (c.midiNote, *c.previousNote);
+        EXPECT_EQ (upper - lower, 2);
+        EXPECT_TRUE (lower == 60 || lower == 65);   // 70 was dropped
+        if (*c.direction == schemas::LegatoDirection::Up)
+        {
+            EXPECT_EQ (*c.previousNote, lower);
+            EXPECT_EQ (c.midiNote,      upper);
+            ++upCount;
+        }
+        else
+        {
+            EXPECT_EQ (*c.previousNote, upper);
+            EXPECT_EQ (c.midiNote,      lower);
+            ++downCount;
+        }
+    }
+    EXPECT_EQ (upCount,   2);
+    EXPECT_EQ (downCount, 2);
+}
+
+TEST (ArticulationExpansion, EmptyArticulationListProducesNoCells)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    schemas::MeasurementDefaults defaults;
+    defaults.velocities        = { 80 };
+    defaults.repetitions       = 1;
+    EXPECT_TRUE (expandArticulations ({}, defaults).empty());
+}
+
+TEST (ArticulationExpansion, PerArticulationOverridesBeatProjectDefaults)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    auto art = makeArticulation ("sustain", schemas::ArticulationType::Sustain);
+    art.velocitiesOverride        = std::vector<int> { 90 };  // override defaults velocities
+    art.repetitionsOverride       = 4;
+    art.warmupRepetitionsOverride = 0;
+
+    schemas::MeasurementDefaults defaults;
+    defaults.velocities        = { 60, 80, 100 };
+    defaults.repetitions       = 2;
+    defaults.warmupRepetitions = 1;
+
+    const auto cells = expandArticulations ({ art }, defaults);
+    // 3 notes × 1 velocity × (0 warmup + 4 reps) = 12 cells, all velocity 90
+    ASSERT_EQ (cells.size(), 12u);
+    for (const auto& c : cells)
+    {
+        EXPECT_EQ (c.velocity, 90);
+        EXPECT_FALSE (c.isWarmup);
+    }
+}
+
+// ── Short strategy ───────────────────────────────────────────────────────────
+
+TEST (ShortStrategy, PrepareSchedulesNoteOnAndOff)
+{
+    using namespace vstdelayest::measure;
+    auto art  = makeArticulation ("sh", vstdelayest::schemas::ArticulationType::Short);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "sh";
+    cell.midiNote         = 60;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Short);
+    const auto out = strat->prepare (cell, cfg);
+
+    EXPECT_GT (out.measurementNoteOnSample,  0);
+    EXPECT_GT (out.totalSamples,             out.measurementNoteOnSample);
+
+    int onCount = 0, offCount = 0;
+    for (const auto m : out.midi)
+    {
+        if (m.getMessage().isNoteOn())  ++onCount;
+        if (m.getMessage().isNoteOff()) ++offCount;
+    }
+    EXPECT_EQ (onCount,  1);
+    EXPECT_EQ (offCount, 1);
+}
+
+TEST (ShortStrategy, ExtractsTimeToPeakOnExponentialAttack)
+{
+    using namespace vstdelayest::measure;
+    auto art  = makeArticulation ("sh", vstdelayest::schemas::ArticulationType::Short);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "sh";
+    cell.midiNote         = 60;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Short);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    // Peak ~25 ms after note-on.
+    const int attackStart = prepared.measurementNoteOnSample;
+    auto audio = makeExponentialAttack (prepared.totalSamples, attackStart, 0.7f);
+
+    const auto m = strat->extract (audio, prepared, cfg);
+    ASSERT_TRUE (m.timeToPeakMs.has_value());
+    EXPECT_GT (*m.timeToPeakMs, 5.0);    // not at note-on itself
+    EXPECT_LT (*m.timeToPeakMs, 80.0);   // bounded by the synthesis envelope
+
+    ASSERT_TRUE (m.timeToThresholdMs.has_value());
+    EXPECT_GE (*m.timeToThresholdMs, 0.0);
+}
+
+// ── Sustain strategy ─────────────────────────────────────────────────────────
+
+TEST (SustainStrategy, ExtractsSustainAndAttackOnStep)
+{
+    using namespace vstdelayest::measure;
+    auto art  = makeArticulation ("sus", vstdelayest::schemas::ArticulationType::Sustain);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "sus";
+    cell.midiNote         = 60;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Sustain);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    // 30 ms attack ramp, hold to noteOff, then silence.
+    const int attackSamples = (kSampleRate * 30) / 1'000;
+    auto audio = makeStepSustain (prepared.totalSamples,
+                                    prepared.measurementNoteOnSample,
+                                    attackSamples,
+                                    prepared.measurementNoteOffSample,
+                                    0.5f);
+
+    const auto m = strat->extract (audio, prepared, cfg);
+
+    ASSERT_TRUE (m.sustainLevelDbfs.has_value());
+    EXPECT_NEAR (*m.sustainLevelDbfs, -6.0206f, 0.5f);  // 0.5 linear
+
+    ASSERT_TRUE (m.timeToNinetyPctSustainMs.has_value());
+    EXPECT_GE (*m.timeToNinetyPctSustainMs, 25.0);
+    EXPECT_LE (*m.timeToNinetyPctSustainMs, 80.0);
+
+    ASSERT_TRUE (m.timeToThresholdMs.has_value());
+    EXPECT_GE (*m.timeToThresholdMs, 0.0);
+
+    // Release window after note-off should reach silence quickly.
+    ASSERT_TRUE (m.timeToSilenceMs.has_value());
+    EXPECT_LE (*m.timeToSilenceMs, 100.0);
+}
+
+// ── Legato strategy ──────────────────────────────────────────────────────────
+
+TEST (LegatoStrategy, PrepareSchedulesTwoNotes)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("leg", vstdelayest::schemas::ArticulationType::Legato);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "leg";
+    cell.midiNote         = 67;       // G4
+    cell.previousNote     = 60;       // C4
+    cell.direction        = vstdelayest::schemas::LegatoDirection::Up;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Legato);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    int onCount = 0, offCount = 0;
+    for (const auto m : prepared.midi)
+    {
+        if (m.getMessage().isNoteOn())  ++onCount;
+        if (m.getMessage().isNoteOff()) ++offCount;
+    }
+    EXPECT_EQ (onCount,  2);
+    EXPECT_EQ (offCount, 2);
+    EXPECT_EQ (prepared.targetMidiNote, 67);
+    EXPECT_GT (prepared.measurementNoteOnSample, 0);
+}
+
+TEST (LegatoStrategy, DetectsPitchArrivalAfterTransition)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("leg", vstdelayest::schemas::ArticulationType::Legato);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "leg";
+    cell.midiNote         = 69;       // A4 (440 Hz)
+    cell.previousNote     = 60;       // C4 (~261.6 Hz)
+    cell.direction        = vstdelayest::schemas::LegatoDirection::Up;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Legato);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    auto audio = makePitchSwitch (prepared.totalSamples,
+                                    prepared.measurementNoteOnSample,
+                                    261.6256, 440.0);
+
+    const auto m = strat->extract (audio, prepared, cfg);
+    ASSERT_TRUE (m.timeToPitchArrivalMs.has_value());
+    // The switch is instantaneous, so arrival should be small (< 100 ms);
+    // YIN's window centring puts the first detected frame partway in.
+    EXPECT_GT (*m.timeToPitchArrivalMs, 0.0);
+    EXPECT_LT (*m.timeToPitchArrivalMs, 200.0);
+}
+
+TEST (Strategies, FactoryReturnsCorrectTypes)
+{
+    using namespace vstdelayest::measure;
+    using vstdelayest::schemas::ArticulationType;
+    EXPECT_NE (makeStrategy (ArticulationType::Short).get(),     nullptr);
+    EXPECT_NE (makeStrategy (ArticulationType::Sustain).get(),   nullptr);
+    EXPECT_NE (makeStrategy (ArticulationType::Legato).get(),    nullptr);
+    EXPECT_NE (makeStrategy (ArticulationType::FromPrefix).get(), nullptr);
+}

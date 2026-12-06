@@ -1,0 +1,210 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+// Round-trip coverage for all schemas.
+//
+// Pattern: construct an instance in code, encode to a YAML::Node, dump to
+// a string, parse the string back, decode to a fresh instance, and assert
+// the two instances compare equal.  Exercising the YAML::Dump → YAML::Load
+// hop catches any encoder that emits something the parser then rejects.
+
+#include <gtest/gtest.h>
+
+#include <audio_plugin/schemas/Plugin.h>
+#include <audio_plugin/schemas/Patch.h>
+#include <audio_plugin/schemas/Articulation.h>
+#include <audio_plugin/schemas/Manifest.h>
+#include <audio_plugin/schemas/Project.h>
+
+namespace
+{
+
+template <typename T>
+T roundTrip (const T& original)
+{
+    YAML::Node     node    = YAML::convert<T>::encode (original);
+    const std::string text = YAML::Dump (node);
+    YAML::Node     parsed  = YAML::Load (text);
+    return parsed.as<T>();
+}
+
+}  // namespace
+
+// ── Plugin ───────────────────────────────────────────────────────────────────
+
+TEST (PluginSchema, RoundTrip)
+{
+    using namespace vstdelayest::schemas;
+    Plugin p;
+    p.name = "spitfire-bbcso";
+    p.path = "/Library/Audio/Plug-Ins/VST3/BBC Symphony Orchestra.vst3";
+    p.host = HostSettings { 48000, 64 };
+
+    EXPECT_EQ (roundTrip (p), p);
+}
+
+TEST (PluginSchema, DefaultsRoundTrip)
+{
+    using namespace vstdelayest::schemas;
+    Plugin p;  // all defaults; name / path empty
+    EXPECT_EQ (roundTrip (p), p);
+}
+
+// ── Patch ────────────────────────────────────────────────────────────────────
+
+TEST (PatchSchema, RoundTripWithNotes)
+{
+    using namespace vstdelayest::schemas;
+    Patch patch;
+    patch.plugin        = "../plugins/spitfire-bbcso.yaml";
+    patch.name          = "bbcso-violins-1";
+    patch.capturedAt    = "2026-05-10T14:23:11Z";
+    patch.pluginVersion = "1.5.2";
+    patch.stateBlob     = "state/bbcso-violins-1.bin";
+    patch.micMix        = "close + tree, no ambient";
+    patch.userComment   = "Violin 1, Spiccato + Long + Legato keyswitches enabled.";
+
+    EXPECT_EQ (roundTrip (patch), patch);
+}
+
+// ── Articulation ─────────────────────────────────────────────────────────────
+
+TEST (ArticulationSchema, FullLegatoWithRecommendations)
+{
+    using namespace vstdelayest::schemas;
+
+    Articulation art;
+    art.patch = "../patches/bbcso-violins-1.yaml";
+    art.name  = "bbcso-v1-legato";
+    art.type  = ArticulationType::Legato;
+
+    art.prefix.events = {
+        CcEvent            { 1, 1, 64,        "" },
+        NoteEvent          { 1, 24, 100, 50,  "" },
+        ProgramChangeEvent { 1, 7,            "" }
+    };
+    art.prefix.settleMs = 250;
+
+    art.resetCcs = { ResetCc { 64, 0, "" }, ResetCc { 11, 127, "" } };
+
+    art.range = PlayableRange { 55, 96, 3 };
+    art.legato = LegatoConfig { 1000, { 1, 4, 7, 12 },
+                                { LegatoDirection::Up, LegatoDirection::Down } };
+
+    art.recommendedTrackDelayMs = -38;
+    art.recommendedTrackDelayMsByVelocity = { { 40, -52 }, { 80, -38 }, { 110, -24 } };
+    art.chosenTrackDelayMs = -34;
+
+    EXPECT_EQ (roundTrip (art), art);
+}
+
+TEST (ArticulationSchema, MinimalSustain)
+{
+    using namespace vstdelayest::schemas;
+    Articulation art;
+    art.name = "sustain";
+    art.type = ArticulationType::Sustain;
+    EXPECT_EQ (roundTrip (art), art);
+}
+
+TEST (ArticulationSchema, FromPrefixTypePreserved)
+{
+    using namespace vstdelayest::schemas;
+    Articulation art;
+    art.name = "auto";
+    art.type = ArticulationType::FromPrefix;
+    EXPECT_EQ (roundTrip (art).type, ArticulationType::FromPrefix);
+}
+
+TEST (ArticulationSchema, RoundRobinReportRoundTrip)
+{
+    using namespace vstdelayest::schemas;
+    Articulation art;
+    art.name = "sustain";
+    art.type = ArticulationType::Sustain;
+    RoundRobinReport rr;
+    rr.count               = 4;
+    rr.ordering            = "cyclic";
+    rr.hitsProbed          = 7;
+    rr.strikes             = 3;
+    rr.hitMaxWithoutStrike = false;
+    rr.lastProbedAt        = "2026-05-14T22:00:00Z";
+    art.roundRobin = rr;
+    const auto reloaded = roundTrip (art);
+    ASSERT_TRUE (reloaded.roundRobin.has_value());
+    EXPECT_EQ (*reloaded.roundRobin, rr);
+}
+
+// ── Manifest ─────────────────────────────────────────────────────────────────
+
+TEST (ManifestSchema, RoundTripWithCells)
+{
+    using namespace vstdelayest::schemas;
+    Manifest m;
+    m.startedAt     = "2026-05-10T17:30:00Z";
+    m.finishedAt    = "2026-05-10T17:42:11Z";
+    m.sampleRate    = 48000;
+    m.blockSize     = 64;
+    m.pdcSamples    = 128;
+    m.pluginName    = "BBC Symphony Orchestra";
+    m.pluginVersion = "1.5.2";
+    m.pluginPath    = "/Library/Audio/Plug-Ins/VST3/BBC Symphony Orchestra.vst3";
+
+    m.cells = {
+        ManifestCell { "sus__n60__v80__r0", "audio/sus_n60_v80_r0.wav",
+                       "features/sus_n60_v80_r0.csv", CellStatus::Done, "" },
+        ManifestCell { "sus__n60__v80__r1", "audio/sus_n60_v80_r1.wav",
+                       "features/sus_n60_v80_r1.csv", CellStatus::Failed,
+                       "render_fault" }
+    };
+    EXPECT_EQ (roundTrip (m), m);
+}
+
+// ── Project ──────────────────────────────────────────────────────────────────
+
+TEST (ProjectSchema, RoundTripWithLastRun)
+{
+    using namespace vstdelayest::schemas;
+    Project p;
+    p.name          = "vital-default";
+    p.createdAt     = "2026-05-10T15:30:00Z";
+    p.pluginYaml    = "plugin.yaml";
+    p.patchYaml     = "patch.yaml";
+    p.articulations = { "articulations/sustain.yaml", "articulations/legato.yaml" };
+    p.measurementDefaults.velocities        = { 60, 90, 120 };
+    p.measurementDefaults.repetitions       = 8;
+    p.measurementDefaults.warmupRepetitions = 2;
+    p.measureSelection = { "sustain" };
+    p.lastRunDir    = "runs/2026-05-10T17-30";
+    p.lastReport    = "reports/2026-05-10.html";
+    p.notes         = "Initial sweep.";
+    EXPECT_EQ (roundTrip (p), p);
+}
+
+TEST (ProjectSchema, EmptyOptionalFieldsOmitted)
+{
+    using namespace vstdelayest::schemas;
+    Project p;
+    p.name       = "fresh";
+    p.pluginYaml = "plugin.yaml";
+
+    YAML::Node n = YAML::convert<Project>::encode (p);
+    EXPECT_FALSE (n["last_run_dir"]);
+    EXPECT_FALSE (n["last_report"]);
+    EXPECT_FALSE (n["patch_yaml"]);
+
+    EXPECT_EQ (roundTrip (p), p);
+}

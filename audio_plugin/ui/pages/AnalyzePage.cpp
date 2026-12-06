@@ -1,0 +1,2076 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "AnalyzePage.h"
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "ArticulationFormIo.h"
+
+#include "../PageCommon.h"
+#include "../../analysis/Aggregate.h"
+#include "../../app/Theme.h"
+#include "../../app/Utf8.h"
+#include "../../io/YamlIO.h"
+#include "../../analysis/YinPitchDetector.h"
+#include "../../measure/LegatoOnsetDetector.h"
+#include "../../measure/OnsetDetector.h"
+#include "../../schemas/Manifest.h"
+
+namespace vstdelayest::ui::pages
+{
+
+using common::styleField;
+using common::styleHeader;
+
+namespace
+{
+
+constexpr int kColName       = 1;
+constexpr int kColType       = 2;
+constexpr int kColVelocity   = 3;
+constexpr int kColCc1        = 4;
+constexpr int kColCc11       = 5;
+constexpr int kColNote       = 6;
+constexpr int kColDir        = 7;
+constexpr int kColN          = 8;
+constexpr int kColMedian     = 9;
+constexpr int kColIqr        = 10;
+constexpr int kColRec        = 11;
+constexpr int kColManualAvg  = 12;
+constexpr int kColManualN    = 13;
+
+// ── Schema → measure-detector config translators ───────────────────────────
+//
+// Used by the Run-analysis staleness path so the same article-form
+// settings the user typed get fed straight into the detectors when
+// re-running cached audio.  Mirror the translations the measurement
+// pipeline does in `Strategies.cpp::extract` at measure time.
+measure::OnsetDetectorConfig toOnsetCfg (const schemas::ShortOnsetConfig& s)
+{
+    measure::OnsetDetectorConfig c;
+    c.absoluteDbfs              = s.absoluteDbfs;
+    c.peakRelativeDbBelowPeak   = s.peakRelativeDbBelowPeak;
+    c.rmsWindowMs               = s.rmsWindowMs;
+    c.rmsHopMs                  = s.rmsHopMs;
+    c.rmsRiseRatio              = s.rmsRiseRatio;
+    c.rmsDtPeakFraction         = s.rmsDtPeakFraction;
+    c.rmsPeakFloorDb            = s.rmsPeakFloorDb;
+    c.spectralFftSize           = s.spectralFftSize;
+    c.spectralHopSize           = s.spectralHopSize;
+    c.spectralFluxRiseFactor    = s.spectralFluxRiseFactor;
+    c.hfcRiseFactor             = s.hfcRiseFactor;
+    c.highPassCutoffHz          = s.highPassCutoffHz;
+    return c;
+}
+
+measure::LegatoOnsetDetectorConfig toLegatoCfg (const schemas::LegatoOnsetConfig& s)
+{
+    measure::LegatoOnsetDetectorConfig c;
+    c.pitchConfidence         = s.pitchConfidence;
+    c.arrivalCentsTolerance   = s.arrivalCentsTolerance;
+    c.arrivalSustainMs        = s.arrivalSustainMs;
+    c.departureCentsTolerance = s.departureCentsTolerance;
+    c.slopeDtPeakFraction     = s.slopeDtPeakFraction;
+    c.spectralFftSize         = s.spectralFftSize;
+    c.spectralHopSize         = s.spectralHopSize;
+    c.numHarmonics            = s.numHarmonics;
+    c.bandwidthCents          = s.bandwidthCents;
+    c.fluxDtPeakFraction      = s.fluxDtPeakFraction;
+    return c;
+}
+
+measure::SustainOnsetDetectorConfig toSustainCfg (const schemas::SustainOnsetConfig& s)
+{
+    measure::SustainOnsetDetectorConfig c;
+    c.rmsWindowMs           = s.rmsWindowMs;
+    c.sustainPercent        = s.sustainPercent;
+    c.rmsDtPeakFraction     = s.rmsDtPeakFraction;
+    c.rmsPeakFloorDb        = s.rmsPeakFloorDb;
+    c.pitchConfidence       = s.pitchConfidence;
+    c.arrivalCentsTolerance = s.arrivalCentsTolerance;
+    c.arrivalSustainMs      = s.arrivalSustainMs;
+    c.spectralFftSize       = s.spectralFftSize;
+    c.spectralHopSize       = s.spectralHopSize;
+    c.fluxDtPeakFraction    = s.fluxDtPeakFraction;
+    return c;
+}
+
+std::string sanitiseForCellId (const std::string& s)
+{
+    std::string out;
+    out.reserve (s.size());
+    for (const auto c : s)
+    {
+        if (std::isalnum (static_cast<unsigned char> (c)))
+            out += static_cast<char> (std::tolower (static_cast<unsigned char> (c)));
+        else if (c == '-' || c == '_')
+            out += c;
+    }
+    return out.empty() ? std::string { "art" } : out;
+}
+
+struct ParsedCellId
+{
+    std::string                articulationKey;  ///< sanitised articulation prefix
+    int                        note     { 0 };   ///< destination MIDI note
+    std::optional<int>         startNote;        ///< held (previous) note for legato
+    int                        velocity { 0 };
+    /** CC1 / CC11 values encoded in the cell id (segments
+     *  `__c1_<v>__c11_<v>`).  Optional so old runs that pre-date these
+     *  segments still parse — the Analyze tab just won't split on the
+     *  CC axis for those. */
+    std::optional<int>         cc1;
+    std::optional<int>         cc11;
+    std::optional<std::string> direction;        ///< "up" / "down" for legato cells
+    bool                       warmup   { false };
+};
+
+/** Extract the digit run that follows @a prefix inside @a id, or nullopt
+ *  if @a prefix isn't found.  Used to pull `__v<digits>`, `__c1_<digits>`,
+ *  `__c11_<digits>` etc. without paying for a separate regex engine. */
+std::optional<int> findInt (const std::string& id, const char* prefix)
+{
+    const auto pos = id.find (prefix);
+    if (pos == std::string::npos)
+        return std::nullopt;
+    const auto digitsStart = pos + std::string (prefix).size();
+    auto digitsEnd = digitsStart;
+    while (digitsEnd < id.size()
+           && std::isdigit (static_cast<unsigned char> (id[digitsEnd])))
+        ++digitsEnd;
+    if (digitsEnd == digitsStart)
+        return std::nullopt;
+    try { return std::stoi (id.substr (digitsStart, digitsEnd - digitsStart)); }
+    catch (...) { return std::nullopt; }
+}
+
+std::optional<ParsedCellId> parseCellId (const std::string& id)
+{
+    // Format: <name>__n<note>[from<n>[_dir]]__v<vel>__r<rep>[__warmup]
+    ParsedCellId p;
+    const auto firstSep = id.find ("__");
+    if (firstSep == std::string::npos)
+        return std::nullopt;
+    p.articulationKey = id.substr (0, firstSep);
+
+    // Note: "__n<digits>"
+    const auto nPos = id.find ("__n", firstSep);
+    if (nPos == std::string::npos)
+        return std::nullopt;
+    auto nDigitsStart = nPos + 3;
+    auto nDigitsEnd   = nDigitsStart;
+    while (nDigitsEnd < id.size()
+           && std::isdigit (static_cast<unsigned char> (id[nDigitsEnd])))
+        ++nDigitsEnd;
+    if (nDigitsEnd == nDigitsStart)
+        return std::nullopt;
+    try { p.note = std::stoi (id.substr (nDigitsStart, nDigitsEnd - nDigitsStart)); }
+    catch (...) { return std::nullopt; }
+
+    // Optional legato suffix: "from<digits>_<dir>"
+    if (nDigitsEnd + 4 <= id.size()
+        && id.compare (nDigitsEnd, 4, "from") == 0)
+    {
+        auto startDigits = nDigitsEnd + 4;
+        auto pos = startDigits;
+        while (pos < id.size()
+               && std::isdigit (static_cast<unsigned char> (id[pos])))
+            ++pos;
+        if (pos > startDigits)
+        {
+            try { p.startNote = std::stoi (id.substr (startDigits, pos - startDigits)); }
+            catch (...) { /* ignore — leave unset */ }
+        }
+        if (pos < id.size() && id[pos] == '_')
+        {
+            ++pos;
+            const auto dirEnd = std::min (id.find ("__", pos), id.size());
+            if (dirEnd > pos)
+                p.direction = id.substr (pos, dirEnd - pos);
+        }
+    }
+
+    // Velocity: "__v<digits>"
+    auto vPos = id.find ("__v", firstSep);
+    if (vPos == std::string::npos)
+        return std::nullopt;
+    vPos += 3;
+    auto vEnd = id.find ("__", vPos);
+    if (vEnd == std::string::npos)
+        vEnd = id.size();
+    try { p.velocity = std::stoi (id.substr (vPos, vEnd - vPos)); }
+    catch (...) { return std::nullopt; }
+
+    // Optional CC1 / CC11 segments — newer runs include them in the id;
+    // older runs predate the segments and just stay nullopt here so the
+    // Analyze tab can still group/split everything that has them while
+    // legacy rows fall into a single bucket.  findInt's prefixes are
+    // chosen so `__c1_` only matches "__c1_<digits>" (not the start of
+    // "__c11_<digits>") and vice-versa.
+    p.cc1  = findInt (id, "__c1_");
+    p.cc11 = findInt (id, "__c11_");
+
+    p.warmup = id.find ("__warmup") != std::string::npos;
+    return p;
+}
+
+/** Convert a MIDI note to a display string like "C4" / "F#3". */
+juce::String midiNoteName (int n)
+{
+    return juce::MidiMessage::getMidiNoteName (n,
+                                                  /*useSharps*/        true,
+                                                  /*includeOctaveNum*/ true,
+                                                  /*octaveForMiddleC*/ 4);
+}
+
+struct CellMetricsRead
+{
+    std::optional<double> threshold;
+    std::optional<double> peak;
+    std::optional<double> ninetyPct;
+    std::optional<double> pitch;
+    /** Onset-detector results keyed by detector name (e.g.
+     *  "rms_derivative", "spectral_flux", …). */
+    std::map<std::string, double> onsetByDetector;
+    /** Legato-onset-detector results keyed by detector name (e.g.
+     *  "pitch_slope_peak", "pitch_arrival", …). */
+    std::map<std::string, double> legatoOnsetByDetector;
+    /** Sustain-onset-detector results keyed by detector name (e.g.
+     *  "rms_derivative_peak", "percent_of_sustain", …). */
+    std::map<std::string, double> sustainOnsetByDetector;
+    /** Sustain level (dBFS), reused by the PercentOfSustain detector
+     *  during live recompute on slider drags. */
+    std::optional<double> sustainLevelDbfs;
+    /** Peak amplitude across the whole rendered cell (dBFS).  When
+     *  absent the cell pre-dates this field — treat as "unknown" and
+     *  let the metric-based filtering decide.  When present and very
+     *  low (silent / out-of-range), the cell is dropped from medians
+     *  so empty recordings can't skew the recommendation. */
+    std::optional<double> peakDbfs;
+
+    /** Snapshot of the detector config that produced this cell's
+     *  `*_onset_ms` map.  Run analysis compares this against the
+     *  articulation's current YAML config and re-runs the detectors
+     *  only when they differ.  The Pipeline always emits these blocks
+     *  at measure time; a YAML missing the field implicitly compares
+     *  as default-config (== article's defaults → no re-run). */
+    schemas::ShortOnsetConfig   shortOnsetConfigSnapshot   {};
+    schemas::SustainOnsetConfig sustainOnsetConfigSnapshot {};
+    schemas::LegatoOnsetConfig  legatoOnsetConfigSnapshot  {};
+    /** Hand-set anchor in ms-since-cell-anchor.  None when the user
+     *  hasn't dropped a manual marker on this cell yet. */
+    std::optional<double> manualAnchorMs;
+};
+
+std::optional<CellMetricsRead> readFeatures (const juce::File& f)
+{
+    try
+    {
+        auto root = io::YamlIO::load (f);
+        auto m = root["metrics"];
+        if (! m)
+            return std::nullopt;
+        CellMetricsRead r;
+        if (m["time_to_threshold_ms"])     r.threshold = m["time_to_threshold_ms"].as<double>();
+        if (m["time_to_peak_ms"])          r.peak      = m["time_to_peak_ms"].as<double>();
+        if (m["time_to_90pct_sustain_ms"]) r.ninetyPct = m["time_to_90pct_sustain_ms"].as<double>();
+        if (m["time_to_pitch_arrival_ms"]) r.pitch     = m["time_to_pitch_arrival_ms"].as<double>();
+        if (auto onset = m["onset_ms"]; onset && onset.IsMap())
+        {
+            for (auto it = onset.begin(); it != onset.end(); ++it)
+                r.onsetByDetector.emplace (
+                    it->first.as<std::string>(), it->second.as<double>());
+        }
+        if (auto legato = m["legato_onset_ms"]; legato && legato.IsMap())
+        {
+            for (auto it = legato.begin(); it != legato.end(); ++it)
+                r.legatoOnsetByDetector.emplace (
+                    it->first.as<std::string>(), it->second.as<double>());
+        }
+        if (auto sustain = m["sustain_onset_ms"]; sustain && sustain.IsMap())
+        {
+            for (auto it = sustain.begin(); it != sustain.end(); ++it)
+                r.sustainOnsetByDetector.emplace (
+                    it->first.as<std::string>(), it->second.as<double>());
+        }
+        if (m["sustain_level_dbfs"])
+            r.sustainLevelDbfs = m["sustain_level_dbfs"].as<double>();
+        if (m["peak_dbfs"])
+            r.peakDbfs = m["peak_dbfs"].as<double>();
+        if (m["short_onset_config"])
+            r.shortOnsetConfigSnapshot
+                = m["short_onset_config"].as<schemas::ShortOnsetConfig>();
+        if (m["sustain_onset_config"])
+            r.sustainOnsetConfigSnapshot
+                = m["sustain_onset_config"].as<schemas::SustainOnsetConfig>();
+        if (m["legato_onset_config"])
+            r.legatoOnsetConfigSnapshot
+                = m["legato_onset_config"].as<schemas::LegatoOnsetConfig>();
+        // manual_anchor_ms lives at the root of features.yaml, not under
+        // `metrics`, because it's user-supplied, not measured.
+        if (root["manual_anchor_ms"])
+            r.manualAnchorMs = root["manual_anchor_ms"].as<double>();
+        return r;
+    }
+    catch (...)
+    {
+        return std::nullopt;
+    }
+}
+
+/** Pick the headline metric for an articulation type per PRD policy.
+ *
+ *  For Short cells the choice depends on which detector the user (or
+ *  the articulation's saved preference) wants: the AnalyzePage threads
+ *  the active detector name in through @a shortDetectorOverride.  Empty
+ *  string falls back to the articulation's saved `shortOnset.kind` (or
+ *  rms_derivative when absent).  Legacy runs without an `onset_ms` map
+ *  fall back to peak / threshold so existing measurements still
+ *  produce a number. */
+std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
+                                            const CellMetricsRead&        m,
+                                            const std::string&            shortDetectorOverride,
+                                            const std::string&            legatoDetectorOverride,
+                                            const std::string&            sustainDetectorOverride)
+{
+    using T = schemas::ArticulationType;
+    switch (art.type)
+    {
+        case T::Short:
+        {
+            std::string kindName = shortDetectorOverride;
+            if (kindName.empty())
+                kindName = art.shortOnset.has_value() ? art.shortOnset->kind
+                                                          : std::string ("rms_derivative");
+            if (auto it = m.onsetByDetector.find (kindName); it != m.onsetByDetector.end())
+                return it->second;
+            // Legacy fallback chain.  `time_to_peak_ms` returns the first
+            // sample of the search window when the audio is silent (the
+            // peak-finder initialises bestAbs to -1, so any 0-valued
+            // sample "wins"), so a `peak` value with no `threshold`
+            // crossing means the cell never produced an audible signal —
+            // typically a note out of the patch's range.  Refuse to feed
+            // that 0 into the median.
+            if (m.peak.has_value() && m.threshold.has_value())
+                return m.peak;
+            return m.threshold;
+        }
+        case T::Sustain:
+        case T::FromPrefix:
+        {
+            std::string kindName = sustainDetectorOverride;
+            if (kindName.empty())
+                kindName = art.sustainOnset.has_value() ? art.sustainOnset->kind
+                                                            : std::string ("perceptual_attack_time");
+            if (auto it = m.sustainOnsetByDetector.find (kindName);
+                it != m.sustainOnsetByDetector.end())
+                return it->second;
+            // Legacy fallback: 90 % RMS sustain (existing behaviour).
+            return m.ninetyPct;
+        }
+        case T::Legato:
+        {
+            std::string kindName = legatoDetectorOverride;
+            if (kindName.empty())
+                kindName = art.legatoOnset.has_value() ? art.legatoOnset->kind
+                                                            : std::string ("pitch_slope_peak");
+            if (auto it = m.legatoOnsetByDetector.find (kindName);
+                it != m.legatoOnsetByDetector.end())
+                return it->second;
+            // Legacy fallback: max(90 % RMS, pitch arrival).
+            if (m.ninetyPct.has_value() && m.pitch.has_value())
+                return std::max (*m.ninetyPct, *m.pitch);
+            if (m.ninetyPct.has_value()) return m.ninetyPct;
+            return m.pitch;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+// ── Construction / layout ───────────────────────────────────────────────────
+
+AnalyzePage::AnalyzePage (project::Project& p)
+    : project (p)
+{
+    // Scrollable wrap — every control lives inside `contentHolder`,
+    // which the viewport scrolls.  AnalyzePage itself owns the
+    // viewport and just sets its bounds to the full page area in
+    // resized().
+    addAndMakeVisible (scrollViewport);
+    scrollViewport.setScrollBarsShown (true, false);  // vertical only
+    scrollViewport.setViewedComponent (&contentHolder, /*deleteWhenNoLongerNeeded*/ false);
+
+    styleField (runDirLabel, "Run dir");
+    contentHolder.addAndMakeVisible (runDirLabel);
+    contentHolder.addAndMakeVisible (runDirEditor);
+    runDirEditor.onTextChange = [this] { refreshState(); };
+
+    browseButton.onClick      = [this] { browseRunDir(); };
+    reloadButton.onClick      = [this] { reload(); };
+    runAnalysisButton.onClick = [this] { runAnalysis(); };
+    inspectButton.onClick     = [this] { openInspectorForSelectedRow(); };
+    contentHolder.addAndMakeVisible (browseButton);
+    contentHolder.addAndMakeVisible (reloadButton);
+    contentHolder.addAndMakeVisible (runAnalysisButton);
+    contentHolder.addAndMakeVisible (inspectButton);
+
+    statusLabel.setColour (juce::Label::textColourId, theme::textDim());
+    statusLabel.setFont (juce::FontOptions (12.0f));
+    contentHolder.addAndMakeVisible (statusLabel);
+
+    // "Newer measurement available" banner.  Hidden by default; shown
+    // by refreshState() when the project's last_run_dir doesn't match
+    // what's in the editor.
+    newerRunLabel.setColour (juce::Label::textColourId, theme::accent());
+    newerRunLabel.setFont (juce::FontOptions (12.0f).withStyle ("Bold"));
+    newerRunLabel.setJustificationType (juce::Justification::centredLeft);
+    contentHolder.addChildComponent (newerRunLabel);
+    useLatestRunButton.onClick = [this]
+    {
+        const auto latest = project.lastRunDir();
+        if (! latest.isDirectory())
+            return;
+        runDirEditor.setText (latest.getFullPathName(), juce::dontSendNotification);
+        rows.clear();
+        audioCache.clear();
+        table.updateContent();
+        refreshState();
+        if (currentRunDir().isDirectory())
+            reload();
+    };
+    contentHolder.addChildComponent (useLatestRunButton);
+
+    overrideStatusLabel.setColour (juce::Label::textColourId, theme::accent());
+    overrideStatusLabel.setFont (juce::FontOptions (12.0f).withStyle ("Italic"));
+    overrideStatusLabel.setJustificationType (juce::Justification::centredLeft);
+    contentHolder.addChildComponent (overrideStatusLabel);
+
+    progressBar = std::make_unique<juce::ProgressBar> (progressFraction);
+    contentHolder.addChildComponent (*progressBar);   // hidden until reload is running
+    progressLabel.setColour (juce::Label::textColourId, theme::textDim());
+    progressLabel.setFont (juce::FontOptions (11.0f));
+    contentHolder.addChildComponent (progressLabel);
+
+    styleField (splitLabel, "Split by");
+    contentHolder.addAndMakeVisible (splitLabel);
+    for (auto* t : { &splitByVelocityToggle, &splitByPitchToggle, &splitByDirectionToggle,
+                       &splitByCc1Toggle, &splitByCc11Toggle })
+    {
+        t->setColour (juce::ToggleButton::textColourId, theme::textDim());
+        t->onClick = [this] { reload(); };
+        contentHolder.addAndMakeVisible (*t);
+    }
+
+    // Detector pickers: same widget the ArticulationsPage uses, just
+    // configured with an "Articulation default" entry so the run-level
+    // override here can leave per-row defaults alone.
+    //
+    // Picker / slider changes do NOT auto-trigger a reload (per user
+    // request).  They update the status hint instead, and the user
+    // chooses between *Reload* (re-applies page overrides in-memory,
+    // no disk write) and *Run analysis* (uses article configs from
+    // disk to re-run + persist stale cells, then writes
+    // recommendations).
+    styleField (onsetDetectorLabel,  "Short onset");
+    contentHolder.addAndMakeVisible (onsetDetectorLabel);
+    contentHolder.addAndMakeVisible (onsetPicker);
+    onsetPicker.onChanged     = [this] { refreshOverrideStatus(); };
+    onsetPicker.onSizeChanged = [this] { resized(); };
+
+    styleField (legatoDetectorLabel, "Legato onset");
+    contentHolder.addAndMakeVisible (legatoDetectorLabel);
+    contentHolder.addAndMakeVisible (legatoPicker);
+    legatoPicker.onChanged     = [this] { refreshOverrideStatus(); };
+    legatoPicker.onSizeChanged = [this] { resized(); };
+
+    styleField (sustainDetectorLabel, "Sustain onset");
+    contentHolder.addAndMakeVisible (sustainDetectorLabel);
+    contentHolder.addAndMakeVisible (sustainPicker);
+    sustainPicker.onChanged     = [this] { refreshOverrideStatus(); };
+    sustainPicker.onSizeChanged = [this] { resized(); };
+
+    audioFormats.registerBasicFormats();
+
+    auto& header = table.getHeader();
+    header.addColumn ("Articulation",     kColName,     180);
+    header.addColumn ("Type",             kColType,      80);
+    header.addColumn ("Vel",              kColVelocity,  60);
+    header.addColumn ("CC1",              kColCc1,       60);
+    header.addColumn ("CC11",             kColCc11,      60);
+    header.addColumn ("Note",             kColNote,      70);
+    header.addColumn ("Dir",              kColDir,       60);
+    header.addColumn ("N",                kColN,         50);
+    header.addColumn ("Median (ms)",      kColMedian,   100);
+    header.addColumn ("IQR (ms)",         kColIqr,       90);
+    header.addColumn ("Recommended (ms)", kColRec,      130);
+    header.addColumn ("Manual avg (ms)",  kColManualAvg, 120);
+    header.addColumn ("Manual N",         kColManualN,    70);
+
+    table.setColour (juce::ListBox::backgroundColourId, theme::surface());
+    table.setHeaderHeight (24);
+    table.setRowHeight (22);
+    contentHolder.addAndMakeVisible (table);
+
+    contentHolder.addAndMakeVisible (log);
+
+    runDirEditor.setText (currentRunDir().getFullPathName(),
+                            juce::dontSendNotification);
+    refreshState();
+    refreshOverrideStatus();
+}
+
+std::optional<measure::OnsetDetectorKind> AnalyzePage::currentDetectorKind() const
+{
+    return onsetPicker.getKind();
+}
+
+measure::OnsetDetectorConfig AnalyzePage::currentDetectorConfig() const
+{
+    return onsetPicker.getParams();
+}
+
+std::optional<double> AnalyzePage::recomputeOnsetMs (const CachedCell& cell,
+                                                       measure::OnsetDetectorKind kind,
+                                                       const measure::OnsetDetectorConfig& cfg) const
+{
+    if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
+        return std::nullopt;
+    // The measurement pipeline writes the WAV starting at `kPreRollMs` of
+    // silence before the strategy's note-on; the strategy's `reference`
+    // for ms-conversion is then `noteOnSample - pdcSamples`.  Mirror that
+    // here so post-hoc results align with the original `time_to_*_ms`
+    // values exactly.
+    constexpr int kPreRollMs = 100;
+    const int noteOnSample = (kPreRollMs * cell.sampleRate) / 1'000;
+    const int reference    = noteOnSample - cell.pdcSamples;
+    const int searchLen    = std::max (1, cell.audio.getNumSamples() - reference);
+
+    const auto det = measure::makeOnsetDetector (kind, cfg);
+    const auto idx = det->findOnset (cell.audio, reference, searchLen, cell.sampleRate);
+    if (! idx.has_value())
+        return std::nullopt;
+    return (static_cast<double> (*idx) - reference) * 1'000.0 / cell.sampleRate;
+}
+
+std::optional<measure::LegatoOnsetDetectorKind> AnalyzePage::currentLegatoDetectorKind() const
+{
+    return legatoPicker.getKind();
+}
+
+measure::LegatoOnsetDetectorConfig AnalyzePage::currentLegatoDetectorConfig() const
+{
+    return legatoPicker.getParams();
+}
+
+std::optional<double> AnalyzePage::recomputeLegatoOnsetMs (
+    const CachedCell& cell,
+    measure::LegatoOnsetDetectorKind kind,
+    const measure::LegatoOnsetDetectorConfig& cfg,
+    int note1MidiNote, int note2MidiNote) const
+{
+    if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
+        return std::nullopt;
+    if (cell.pitchFrames.empty())
+        return std::nullopt;
+    constexpr int kPreRollMs = 100;
+    // LegatoStrategy holds note 1 for `kLegatoFirstHoldMs` (=1000 ms by
+    // default) so the measurement reference (= note 2's PDC-compensated
+    // on-time) lands well past the pre-roll.  Pull `hold_first_ms` from
+    // the articulation when available; for the analyze tab we don't have
+    // it cheaply so default to the same 1000 ms.  Worst case the search
+    // window is slightly off — acceptable since the inspector uses the
+    // real value.
+    constexpr int kLegatoHoldMs = 1'000;
+    const int note2OnSample = ((kPreRollMs + kLegatoHoldMs) * cell.sampleRate) / 1'000;
+    const int reference     = note2OnSample - cell.pdcSamples;
+
+    const auto det = measure::makeLegatoOnsetDetector (kind, cfg);
+    const auto idx = det->findOnset (cell.pitchFrames, cell.audio,
+                                        note1MidiNote, note2MidiNote,
+                                        reference, cell.sampleRate);
+    if (! idx.has_value())
+        return std::nullopt;
+    return (static_cast<double> (*idx) - reference) * 1'000.0 / cell.sampleRate;
+}
+
+std::optional<measure::SustainOnsetDetectorKind> AnalyzePage::currentSustainDetectorKind() const
+{
+    return sustainPicker.getKind();
+}
+
+measure::SustainOnsetDetectorConfig AnalyzePage::currentSustainDetectorConfig() const
+{
+    return sustainPicker.getParams();
+}
+
+std::optional<double> AnalyzePage::recomputeSustainOnsetMs (
+    const CachedCell& cell,
+    measure::SustainOnsetDetectorKind kind,
+    const measure::SustainOnsetDetectorConfig& cfg,
+    int midiNote, float sustainLevelDbfs) const
+{
+    if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
+        return std::nullopt;
+    constexpr int kPreRollMs = 100;
+    const int noteOnSample = (kPreRollMs * cell.sampleRate) / 1'000;
+    const int reference    = noteOnSample - cell.pdcSamples;
+    const int searchLen    = std::max (1, cell.audio.getNumSamples() - reference);
+
+    const auto det = measure::makeSustainOnsetDetector (kind, cfg);
+    const auto idx = det->findOnset (cell.audio, cell.pitchFrames,
+                                        midiNote, reference, searchLen,
+                                        cell.sampleRate, sustainLevelDbfs);
+    if (! idx.has_value())
+        return std::nullopt;
+    return (static_cast<double> (*idx) - reference) * 1'000.0 / cell.sampleRate;
+}
+
+void AnalyzePage::refreshParamVisibility()
+{
+    // Picker widgets own their own per-kind visibility; just re-flow.
+    resized();
+}
+
+void AnalyzePage::refreshOnsetGuideLabel()
+{
+    // Picker widgets own their guide caption; nothing to do here.
+}
+
+void AnalyzePage::paint (juce::Graphics& g) { g.fillAll (theme::bg()); }
+
+void AnalyzePage::resized()
+{
+    scrollViewport.setBounds (getLocalBounds());
+    layoutContent();
+}
+
+void AnalyzePage::layoutContent()
+{
+    // Width available for content = viewport width minus the vertical
+    // scrollbar's column.  getMaximumVisibleWidth handles that
+    // bookkeeping for us; falls back to the viewport's own width when
+    // no scrollbar is showing.
+    const int width = std::max (200, scrollViewport.getMaximumVisibleWidth());
+
+    constexpr int kMargin = 16;
+    constexpr int kHugePlaceholder = 100'000;  // generous virtual canvas
+    auto bounds = juce::Rectangle<int> (0, 0, width, kHugePlaceholder)
+                      .reduced (kMargin);
+    const int startY = bounds.getY();
+
+    auto row1 = bounds.removeFromTop (32);
+    runDirLabel  .setBounds (row1.removeFromLeft (60));
+    browseButton .setBounds (row1.removeFromRight (90));
+    row1.removeFromRight (8);
+    reloadButton .setBounds (row1.removeFromRight (90));
+    row1.removeFromRight (8);
+    runDirEditor .setBounds (row1);
+    bounds.removeFromTop (8);
+
+    // "Newer run available" banner sits right under the run-dir row so the
+    // user sees it next to the path it's promoting.  Only takes vertical
+    // space when visible.
+    if (newerRunLabel.isVisible() || useLatestRunButton.isVisible())
+    {
+        auto bannerRow = bounds.removeFromTop (28);
+        useLatestRunButton.setBounds (bannerRow.removeFromRight (140));
+        bannerRow.removeFromRight (8);
+        newerRunLabel.setBounds (bannerRow);
+        bounds.removeFromTop (4);
+    }
+
+    // Detector pickers first — each is a combo + descriptive guide +
+    // any per-kind parameter sliders.  Full content width; let
+    // getPreferredHeight() decide how tall each block needs to be.
+    auto layoutPicker = [&] (juce::Label& label, juce::Component& picker, int height)
+    {
+        auto row = bounds.removeFromTop (height);
+        label.setBounds (row.removeFromLeft (90).withTrimmedTop (4));
+        picker.setBounds (row);
+        bounds.removeFromTop (8);
+    };
+    layoutPicker (onsetDetectorLabel,   onsetPicker,   onsetPicker  .getPreferredHeight());
+    layoutPicker (legatoDetectorLabel,  legatoPicker,  legatoPicker .getPreferredHeight());
+    layoutPicker (sustainDetectorLabel, sustainPicker, sustainPicker.getPreferredHeight());
+
+    if (overrideStatusLabel.isVisible())
+    {
+        overrideStatusLabel.setBounds (bounds.removeFromTop (20));
+        bounds.removeFromTop (4);
+    }
+
+    // *Run analysis* sits directly under the detector pickers — it
+    // commits whatever the user just configured above.
+    auto runRow = bounds.removeFromTop (32);
+    runAnalysisButton.setBounds (runRow.removeFromLeft (140));
+    bounds.removeFromTop (8);
+
+    auto statusRow = bounds.removeFromTop (22);
+    // Progress bar overlays the right end of the status row when a worker
+    // is alive (made visible by spawnReloadJob, hidden by applyReloadOutput).
+    if (progressBar != nullptr)
+        progressBar->setBounds (statusRow.removeFromRight (200));
+    progressLabel.setBounds (statusRow.removeFromRight (200));
+    statusLabel  .setBounds (statusRow);
+    bounds.removeFromTop (8);
+
+    // *View cells* and the *Split by* row hug the top of the table so
+    // they look like its own toolbar — the controls that immediately
+    // shape what's in the rows below.
+    auto viewRow = bounds.removeFromTop (32);
+    inspectButton.setBounds (viewRow.removeFromLeft (110));
+    bounds.removeFromTop (4);
+
+    auto rowSplit = bounds.removeFromTop (28);
+    splitLabel             .setBounds (rowSplit.removeFromLeft (70));
+    splitByVelocityToggle  .setBounds (rowSplit.removeFromLeft (100));
+    splitByPitchToggle     .setBounds (rowSplit.removeFromLeft (80));
+    splitByDirectionToggle .setBounds (rowSplit.removeFromLeft (160));
+    splitByCc1Toggle       .setBounds (rowSplit.removeFromLeft (70));
+    splitByCc11Toggle      .setBounds (rowSplit.removeFromLeft (70));
+    bounds.removeFromTop (8);
+
+    // Table: tall enough to fit every row (no inner scroll) so the
+    // outer viewport handles all scrolling.  Always at least 8 rows
+    // worth so an empty table still feels like a real surface.
+    const int headerH = table.getHeader().getHeight();
+    const int rowH    = std::max (16, table.getRowHeight());
+    const int desiredRows = std::max (8, getNumRows());
+    const int tableHeight = headerH + desiredRows * rowH + 8;
+    table.setBounds (bounds.removeFromTop (tableHeight));
+    bounds.removeFromTop (12);
+
+    // Log block lives at the very bottom of the scrollable canvas.
+    log.setBounds (bounds.removeFromTop (140));
+
+    const int usedY = bounds.getY();
+    juce::ignoreUnused (startY);
+    contentHolder.setSize (width, usedY + kMargin);
+}
+
+void AnalyzePage::visibilityChanged()
+{
+    if (! isVisible())
+        return;
+
+    // Re-seed the run-dir editor from the project's `last_run_dir` if the
+    // user hasn't typed anything in.  MeasurePage updates that field after
+    // a successful run, but the AnalyzePage was already constructed (with
+    // an empty value) when the project opened — so without this refresh
+    // the editor stays blank until the user picks Browse.
+    if (runDirEditor.getText().trim().isEmpty())
+    {
+        const auto lastRun = project.lastRunDir();
+        if (lastRun.isDirectory())
+            runDirEditor.setText (lastRun.getFullPathName(),
+                                    juce::dontSendNotification);
+    }
+
+    if (rows.empty() && currentRunDir().isDirectory())
+        reload();
+    refreshState();
+}
+
+juce::File AnalyzePage::currentRunDir() const
+{
+    const auto fromEditor = runDirEditor.getText().trim();
+    if (fromEditor.isNotEmpty())
+        return juce::File (fromEditor);
+    return project.lastRunDir();
+}
+
+void AnalyzePage::refreshOverrideStatus()
+{
+    // The picker exposes a kind only when the user selected an explicit
+    // entry — *Articulation default* leaves it empty.  Whenever any of
+    // the three pickers is explicit, page-level params override the
+    // article's saved config for that detector kind.  Surface a hint so
+    // the user knows those overrides don't get written back when they
+    // hit *Run analysis*.
+    const bool overriding = currentDetectorKind().has_value()
+                              || currentLegatoDetectorKind().has_value()
+                              || currentSustainDetectorKind().has_value();
+    if (overriding)
+        overrideStatusLabel.setText (app::utf8 (
+            u8"Detector overrides on this page are not persisted — change Articulations to persist."),
+            juce::dontSendNotification);
+    else
+        overrideStatusLabel.setText ({}, juce::dontSendNotification);
+    overrideStatusLabel.setVisible (overriding);
+    resized();
+}
+
+void AnalyzePage::refreshState()
+{
+    const bool dirValid = currentRunDir().isDirectory()
+                              && currentRunDir().getChildFile ("manifest.yaml").existsAsFile();
+    reloadButton.setEnabled (dirValid);
+    runAnalysisButton.setEnabled (dirValid && ! rows.empty());
+
+    if (! dirValid)
+        statusLabel.setText ("Pick a run directory containing manifest.yaml.",
+                              juce::dontSendNotification);
+
+    // Surface a banner when the project's last_run_dir doesn't match
+    // what's in the editor — i.e. a fresh measurement happened against
+    // a different path and the Analyze tab is still pointed at the old
+    // one.  Only show when the latest path is actually a real run
+    // (manifest.yaml present); otherwise we'd nag the user about
+    // half-finished or deleted runs.
+    const auto latest = project.lastRunDir();
+    const bool latestValid = latest.isDirectory()
+                                && latest.getChildFile ("manifest.yaml").existsAsFile();
+    const bool diverged = latestValid
+                              && latest.getFullPathName()
+                                     != juce::File (runDirEditor.getText().trim()).getFullPathName();
+    if (diverged)
+    {
+        newerRunLabel.setText (
+            juce::String ("Newer run available: ") + latest.getFileName(),
+            juce::dontSendNotification);
+        newerRunLabel.setVisible (true);
+        useLatestRunButton.setVisible (true);
+    }
+    else
+    {
+        newerRunLabel.setVisible (false);
+        useLatestRunButton.setVisible (false);
+    }
+    resized();  // banner appearance changes the row layout
+}
+
+void AnalyzePage::browseRunDir()
+{
+    runDirChooser = std::make_unique<juce::FileChooser> (
+        app::utf8 (u8"Pick a run directory…"),
+        currentRunDir().exists() ? currentRunDir() : project.root(),
+        "*");
+    runDirChooser->launchAsync (
+        juce::FileBrowserComponent::openMode
+            | juce::FileBrowserComponent::canSelectDirectories,
+        [this] (const juce::FileChooser& fc)
+        {
+            const auto dir = fc.getResult();
+            if (dir.getFullPathName().isEmpty())
+                return;
+            runDirEditor.setText (dir.getFullPathName(), juce::dontSendNotification);
+            rows.clear();
+            audioCache.clear();
+            table.updateContent();
+            refreshState();
+        });
+}
+
+// ── Async reload: ReloadJob ─────────────────────────────────────────────────
+//
+// The reload loop can run YIN on every legato cell when the user has
+// picked an explicit legato detector — easily 1–3 seconds for a typical
+// project.  We run it on a worker thread so the UI stays responsive,
+// then post the result back to the message thread for swap-in.  Only
+// one job is alive at a time: a new reload() cancels and waits for the
+// previous worker before starting.
+
+class AnalyzePage::ReloadJob : public juce::Thread
+{
+public:
+    ReloadJob (AnalyzePage& parent, ReloadSnapshot snap, int gen)
+        : juce::Thread ("AnalyzeReload"),
+          page (&parent), input (std::move (snap)), generation (gen) {}
+
+    void run() override
+    {
+        ReloadOutput out;
+        const auto manifestFile = input.runDir.getChildFile ("manifest.yaml");
+        if (! manifestFile.existsAsFile())
+        {
+            out.ok = false;
+            out.errorMessage = "manifest.yaml not found.";
+            postResult (std::move (out));
+            return;
+        }
+
+        schemas::Manifest manifest;
+        try { manifest = io::YamlIO::load (manifestFile).as<schemas::Manifest>(); }
+        catch (const std::exception& e)
+        {
+            out.ok = false;
+            out.errorMessage = juce::String ("Manifest load failed: ") + e.what();
+            postResult (std::move (out));
+            return;
+        }
+
+        struct ArtEntry { juce::File file; schemas::Articulation art; };
+        std::unordered_map<std::string, ArtEntry> bySanitised;
+        for (const auto& f : input.articulationFiles)
+        {
+            try
+            {
+                auto art = ArticulationFormIo::load (f);
+                const auto key = sanitiseForCellId (art.name);
+                bySanitised.emplace (key, ArtEntry { f, std::move (art) });
+            }
+            catch (...) { /* skip unreadable */ }
+        }
+
+        // GroupKey tuple ordering:
+        //   articulationKey, velocity, startNote, destNote, direction, cc1, cc11.
+        // Zero values stand in for "this split axis is off" — the
+        // CellResult builder zeroes those positions when the corresponding
+        // toggle is unchecked so cells collapse into one bucket on that
+        // axis.
+        using GroupKey = std::tuple<std::string, int, int, int, std::string, int, int>;
+        struct GroupValue
+        {
+            std::vector<double> metrics;
+            std::vector<double> manualAnchorMs;
+            std::optional<int>  velocity;
+            std::optional<int>  cc1;
+            std::optional<int>  cc11;
+            std::optional<int>  note;
+            std::optional<int>  noteStart;
+            std::optional<std::string> direction;
+        };
+        std::map<GroupKey, GroupValue> groups;
+        std::unordered_map<std::string, std::vector<std::pair<int, double>>> samplesPerArt;
+        // Parallel bucket: every cell's metric computed strictly from
+        // the article-config detector results (i.e. with no page-level
+        // overrides applied), keyed by articulation.  Used to build a
+        // separate per-article recommendation log line + the write-back
+        // value, so the persistent YAML reflects what's actually on
+        // disk under `metrics.*_onset_ms`.
+        std::unordered_map<std::string, std::vector<std::pair<int, double>>> samplesPerArtArticle;
+
+        // ── Phase 2: parallel per-cell processing ─────────────────────
+        //
+        // Each cell's work (read features YAML, fetch + cache audio, run
+        // YIN, run detectors) is independent.  Spread across a thread
+        // pool that uses (hardware_concurrency − 1) workers — leave one
+        // core for the message thread + the OS.  Per-cell results are
+        // collected into a vector indexed by job slot, then folded into
+        // groups sequentially.
+        struct CellResult
+        {
+            bool          warmup    { false };
+            bool          missing   { false };
+            bool          contributed { false };
+            GroupKey      key;
+            /** Value the table shows: page-override result for the
+             *  active detector kind when overrides are set, otherwise
+             *  the article-config result.  Drives the on-screen
+             *  median / IQR / recommendation. */
+            double        metric { 0.0 };
+            /** Value computed strictly from the article-config detector
+             *  set (no page-level overrides).  Aggregated into
+             *  `samplesPerArtArticle` so the writeRecommendations
+             *  step can log + persist the article-config
+             *  recommendation independently. */
+            double        articleMetric { 0.0 };
+            bool          hasArticleMetric { false };
+            std::optional<double> manualAnchorMs;
+            std::string   articulationKey;
+            int           velocity { 0 };
+            std::optional<int>        groupNote;
+            std::optional<int>        groupNoteStart;
+            std::optional<std::string> groupDirection;
+            std::optional<int>        groupVelocity;
+            std::optional<int>        groupCc1;
+            std::optional<int>        groupCc11;
+        };
+
+        struct CellTask
+        {
+            schemas::ManifestCell cell;
+            std::size_t   slot { 0 };
+        };
+
+        std::vector<CellTask> tasks;
+        tasks.reserve (manifest.cells.size());
+        for (const auto& c : manifest.cells)
+            if (c.status == schemas::CellStatus::Done)
+                tasks.push_back ({ c, tasks.size() });
+
+        if (page != nullptr)
+            page->reloadProgressTotal.store (static_cast<int> (tasks.size()));
+
+        std::vector<CellResult> results (tasks.size());
+
+        class CellJob : public juce::ThreadPoolJob
+        {
+        public:
+            CellJob (ReloadJob& owner,
+                       const CellTask& taskInfo,
+                       const std::unordered_map<std::string, ArtEntry>& artMap,
+                       CellResult& outSlot)
+                : juce::ThreadPoolJob ("AnalyzeCell"),
+                  parent (owner), task (taskInfo), articulations (artMap), result (outSlot) {}
+
+            JobStatus runJob() override
+            {
+                process();
+                if (parent.page != nullptr)
+                    parent.page->reloadProgressDone.fetch_add (1);
+                return juce::ThreadPoolJob::jobHasFinished;
+            }
+
+        private:
+            void process()
+            {
+                if (shouldExit()) return;
+                const auto parsed = parseCellId (task.cell.cellId);
+                if (! parsed.has_value()) return;
+                if (parsed->warmup) { result.warmup = true; return; }
+                const auto artIt = articulations.find (parsed->articulationKey);
+                if (artIt == articulations.end()) return;
+
+                const auto featPath = parent.input.runDir.getChildFile (task.cell.featuresPath);
+                auto m = readFeatures (featPath);
+                if (! m.has_value()) return;
+
+                // Drop cells whose audio is effectively silent — typically
+                // notes the patch couldn't play (out of the keyswitch's
+                // range, velocity below threshold, etc.).  Without this
+                // gate the median absorbs garbage values from detectors
+                // firing on the noise floor.  -60 dBFS matches the strategy
+                // threshold below which onset detection wouldn't have fired
+                // anyway.  Cells from older runs that lack `peak_dbfs`
+                // skip the gate and go through the legacy "no usable
+                // metric" path instead.
+                if (m->peakDbfs.has_value() && *m->peakDbfs < -60.0)
+                {
+                    result.missing = true;
+                    return;
+                }
+
+                auto* pagePtr = parent.page.getComponent();
+                if (pagePtr == nullptr) return;
+
+                auto fetchCached = [&] () -> CachedCell*
+                {
+                    const auto wavPath = parent.input.runDir.getChildFile (task.cell.audioPath);
+                    const auto key     = wavPath.getFullPathName().toStdString();
+                    {
+                        std::scoped_lock l (pagePtr->audioCacheMutex);
+                        auto it = pagePtr->audioCache.find (key);
+                        if (it != pagePtr->audioCache.end()) return &it->second;
+                    }
+                    // Cache miss: load audio outside the lock so concurrent
+                    // workers don't serialise on disk reads.  Two threads
+                    // racing for the same key would do duplicate work; not
+                    // a concern because each cell has its own WAV path.
+                    CachedCell cc;
+                    std::unique_ptr<juce::AudioFormatReader> reader (
+                        pagePtr->audioFormats.createReaderFor (wavPath));
+                    if (reader != nullptr)
+                    {
+                        cc.sampleRate = static_cast<int> (reader->sampleRate);
+                        cc.audio.setSize (static_cast<int> (reader->numChannels),
+                                            static_cast<int> (reader->lengthInSamples));
+                        reader->read (&cc.audio, 0,
+                                        static_cast<int> (reader->lengthInSamples),
+                                        0, true, true);
+                        try
+                        {
+                            const auto rootNode = io::YamlIO::load (featPath);
+                            if (rootNode["pdc_samples"])
+                                cc.pdcSamples = rootNode["pdc_samples"].as<int>();
+                        }
+                        catch (...) {}
+                    }
+                    std::scoped_lock l (pagePtr->audioCacheMutex);
+                    return &(pagePtr->audioCache.try_emplace (key, std::move (cc)).first->second);
+                };
+
+                auto ensurePitchFrames = [&] (CachedCell* cc)
+                {
+                    if (cc == nullptr || cc->audio.getNumSamples() <= 0
+                        || ! cc->pitchFrames.empty())
+                        return;
+                    juce::AudioBuffer<float> mono (1, cc->audio.getNumSamples());
+                    mono.clear();
+                    for (int ch = 0; ch < cc->audio.getNumChannels(); ++ch)
+                        mono.addFrom (0, 0, cc->audio, ch, 0, cc->audio.getNumSamples(),
+                                       1.0f / static_cast<float> (cc->audio.getNumChannels()));
+                    analysis::YinPitchDetector det;
+                    const int hopSamples = std::max (1, (10 * cc->sampleRate) / 1'000);
+                    cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
+                };
+
+                // ── Staleness path: re-run all detectors of the cell's
+                //    type when the snapshot stored at measure / last-analysis
+                //    time differs from the articulation's current YAML
+                //    config, and persist the freshened map + snapshot back
+                //    to the per-cell features YAML.
+                //
+                //    Only the article's config flows here — page-level
+                //    overrides (set on the Analyze tab) do NOT get
+                //    written back; they're applied in-memory by the
+                //    overlay block below.
+                if (parent.input.persistStaleConfigs)
+                {
+                    const auto& art = artIt->second.art;
+                    using AT = schemas::ArticulationType;
+                    if (art.type == AT::Short)
+                    {
+                        const auto cur = art.shortOnset.value_or (schemas::ShortOnsetConfig{});
+                        if (m->shortOnsetConfigSnapshot != cur)
+                        {
+                            if (auto* cc = fetchCached();
+                                cc != nullptr && cc->audio.getNumSamples() > 0)
+                            {
+                                ensurePitchFrames (cc);
+                                const auto mcfg = toOnsetCfg (cur);
+                                std::map<std::string, double> fresh;
+                                for (auto kind : measure::allOnsetDetectorKinds())
+                                    if (auto ms = pagePtr->recomputeOnsetMs (*cc, kind, mcfg);
+                                        ms.has_value())
+                                        fresh.emplace (measure::toString (kind), *ms);
+                                try
+                                {
+                                    io::YamlIO::mutate (featPath, [&] (YAML::Node& n)
+                                    {
+                                        if (! n["metrics"])
+                                            n["metrics"] = YAML::Node (YAML::NodeType::Map);
+                                        YAML::Node onset (YAML::NodeType::Map);
+                                        for (const auto& [k, v] : fresh) onset[k] = v;
+                                        n["metrics"]["onset_ms"]          = onset;
+                                        n["metrics"]["short_onset_config"] = cur;
+                                    });
+                                    m->onsetByDetector            = std::move (fresh);
+                                    m->shortOnsetConfigSnapshot   = cur;
+                                }
+                                catch (...) { /* keep in-memory result; persist failed */ }
+                            }
+                        }
+                    }
+                    else if (art.type == AT::Sustain || art.type == AT::FromPrefix)
+                    {
+                        const auto cur = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
+                        if (m->sustainOnsetConfigSnapshot != cur)
+                        {
+                            if (auto* cc = fetchCached();
+                                cc != nullptr && cc->audio.getNumSamples() > 0)
+                            {
+                                ensurePitchFrames (cc);
+                                const auto mcfg = toSustainCfg (cur);
+                                std::map<std::string, double> fresh;
+                                for (auto kind : measure::allSustainOnsetDetectorKinds())
+                                    if (auto ms = pagePtr->recomputeSustainOnsetMs (
+                                            *cc, kind, mcfg, parsed->note,
+                                            static_cast<float> (m->sustainLevelDbfs.value_or (0.0)));
+                                        ms.has_value())
+                                        fresh.emplace (measure::toString (kind), *ms);
+                                try
+                                {
+                                    io::YamlIO::mutate (featPath, [&] (YAML::Node& n)
+                                    {
+                                        if (! n["metrics"])
+                                            n["metrics"] = YAML::Node (YAML::NodeType::Map);
+                                        YAML::Node sus (YAML::NodeType::Map);
+                                        for (const auto& [k, v] : fresh) sus[k] = v;
+                                        n["metrics"]["sustain_onset_ms"]    = sus;
+                                        n["metrics"]["sustain_onset_config"] = cur;
+                                    });
+                                    m->sustainOnsetByDetector       = std::move (fresh);
+                                    m->sustainOnsetConfigSnapshot   = cur;
+                                }
+                                catch (...) {}
+                            }
+                        }
+                    }
+                    else if (art.type == AT::Legato && parsed->startNote.has_value())
+                    {
+                        const auto cur = art.legatoOnset.value_or (schemas::LegatoOnsetConfig{});
+                        if (m->legatoOnsetConfigSnapshot != cur)
+                        {
+                            if (auto* cc = fetchCached();
+                                cc != nullptr && cc->audio.getNumSamples() > 0)
+                            {
+                                ensurePitchFrames (cc);
+                                const auto mcfg = toLegatoCfg (cur);
+                                std::map<std::string, double> fresh;
+                                for (auto kind : measure::allLegatoOnsetDetectorKinds())
+                                    if (auto ms = pagePtr->recomputeLegatoOnsetMs (
+                                            *cc, kind, mcfg, *parsed->startNote, parsed->note);
+                                        ms.has_value())
+                                        fresh.emplace (measure::toString (kind), *ms);
+                                try
+                                {
+                                    io::YamlIO::mutate (featPath, [&] (YAML::Node& n)
+                                    {
+                                        if (! n["metrics"])
+                                            n["metrics"] = YAML::Node (YAML::NodeType::Map);
+                                        YAML::Node leg (YAML::NodeType::Map);
+                                        for (const auto& [k, v] : fresh) leg[k] = v;
+                                        n["metrics"]["legato_onset_ms"]     = leg;
+                                        n["metrics"]["legato_onset_config"] = cur;
+                                    });
+                                    m->legatoOnsetByDetector         = std::move (fresh);
+                                    m->legatoOnsetConfigSnapshot     = cur;
+                                }
+                                catch (...) {}
+                            }
+                        }
+                    }
+                }
+
+                // Snapshot the metric value as computed from the
+                // article-config detector results — i.e. before any
+                // page-level overrides overlay their own value on top.
+                // This is what the per-cell features YAML reflects
+                // after the staleness pass, and what writeRecommendations
+                // persists to the article YAML.
+                if (const auto art = pickPrimaryMetric (artIt->second.art, *m,
+                                                            std::string{}, std::string{}, std::string{});
+                    art.has_value())
+                {
+                    result.articleMetric    = *art;
+                    result.hasArticleMetric = true;
+                }
+
+                if (! parent.input.shortDetectorName.empty()
+                    && artIt->second.art.type == schemas::ArticulationType::Short)
+                {
+                    if (auto* cc = fetchCached(); cc != nullptr && parent.input.shortKind.has_value())
+                        if (const auto ms = pagePtr->recomputeOnsetMs (*cc, *parent.input.shortKind,
+                                                                          parent.input.shortCfg);
+                            ms.has_value())
+                            m->onsetByDetector[parent.input.shortDetectorName] = *ms;
+                }
+
+                if (! parent.input.sustainDetectorName.empty()
+                    && (artIt->second.art.type == schemas::ArticulationType::Sustain
+                        || artIt->second.art.type == schemas::ArticulationType::FromPrefix)
+                    && parent.input.sustainKind.has_value())
+                {
+                    auto* cc = fetchCached();
+                    if (cc != nullptr && cc->audio.getNumSamples() > 0)
+                    {
+                        // PitchArrival needs YIN frames; compute lazily
+                        // (other detectors don't need them but the
+                        // caching helper produces them once per cell so
+                        // subsequent slider drags are cheap).
+                        if (cc->pitchFrames.empty()
+                            && *parent.input.sustainKind == measure::SustainOnsetDetectorKind::PitchArrival)
+                        {
+                            juce::AudioBuffer<float> mono (1, cc->audio.getNumSamples());
+                            mono.clear();
+                            for (int ch = 0; ch < cc->audio.getNumChannels(); ++ch)
+                                mono.addFrom (0, 0, cc->audio, ch, 0, cc->audio.getNumSamples(),
+                                               1.0f / static_cast<float> (cc->audio.getNumChannels()));
+                            analysis::YinPitchDetector det;
+                            const int hopSamples = std::max (1, (10 * cc->sampleRate) / 1'000);
+                            cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
+                        }
+                        if (shouldExit()) return;
+                        if (const auto ms = pagePtr->recomputeSustainOnsetMs (
+                                *cc, *parent.input.sustainKind, parent.input.sustainCfg,
+                                parsed->note,
+                                static_cast<float> (m->sustainLevelDbfs.value_or (0.0)));
+                            ms.has_value())
+                            m->sustainOnsetByDetector[parent.input.sustainDetectorName] = *ms;
+                    }
+                }
+
+                if (! parent.input.legatoDetectorName.empty()
+                    && artIt->second.art.type == schemas::ArticulationType::Legato
+                    && parsed->startNote.has_value()
+                    && parent.input.legatoKind.has_value())
+                {
+                    auto* cc = fetchCached();
+                    if (cc != nullptr && cc->audio.getNumSamples() > 0)
+                    {
+                        if (cc->pitchFrames.empty())
+                        {
+                            // YIN on the mono fold — the slow path.  Each
+                            // cell key is unique so we're the only writer
+                            // to this `cc->pitchFrames`; no lock needed.
+                            juce::AudioBuffer<float> mono (1, cc->audio.getNumSamples());
+                            mono.clear();
+                            for (int ch = 0; ch < cc->audio.getNumChannels(); ++ch)
+                                mono.addFrom (0, 0, cc->audio, ch, 0, cc->audio.getNumSamples(),
+                                               1.0f / static_cast<float> (cc->audio.getNumChannels()));
+                            analysis::YinPitchDetector det;
+                            const int hopSamples = std::max (1, (10 * cc->sampleRate) / 1'000);
+                            cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
+                        }
+                        if (shouldExit()) return;
+                        if (const auto ms = pagePtr->recomputeLegatoOnsetMs (
+                                *cc, *parent.input.legatoKind, parent.input.legatoCfg,
+                                *parsed->startNote, parsed->note);
+                            ms.has_value())
+                            m->legatoOnsetByDetector[parent.input.legatoDetectorName] = *ms;
+                    }
+                }
+
+                const auto val = pickPrimaryMetric (artIt->second.art, *m,
+                                                        parent.input.shortDetectorName,
+                                                        parent.input.legatoDetectorName,
+                                                        parent.input.sustainDetectorName);
+                if (! val.has_value()) { result.missing = true; return; }
+
+                const int keyStart = parent.input.byPit ? parsed->startNote.value_or (0) : 0;
+                const int keyDest  = parent.input.byPit ? parsed->note                    : 0;
+                const int keyCc1   = parent.input.byCc1  ? parsed->cc1 .value_or (0)      : 0;
+                const int keyCc11  = parent.input.byCc11 ? parsed->cc11.value_or (0)      : 0;
+                result.contributed     = true;
+                result.key             = { parsed->articulationKey,
+                                           parent.input.byVel ? parsed->velocity : 0,
+                                           keyStart, keyDest,
+                                           parent.input.byDir ? parsed->direction.value_or (std::string{})
+                                                              : std::string{},
+                                           keyCc1, keyCc11 };
+                result.metric          = *val;
+                result.manualAnchorMs  = m->manualAnchorMs;
+                result.articulationKey = parsed->articulationKey;
+                result.velocity        = parsed->velocity;
+                if (parent.input.byVel)  result.groupVelocity = parsed->velocity;
+                if (parent.input.byCc1
+                    && parsed->cc1.has_value())  result.groupCc1  = parsed->cc1;
+                if (parent.input.byCc11
+                    && parsed->cc11.has_value()) result.groupCc11 = parsed->cc11;
+                if (parent.input.byPit)
+                {
+                    result.groupNote = parsed->note;
+                    if (parsed->startNote.has_value())
+                        result.groupNoteStart = parsed->startNote;
+                }
+                if (parent.input.byDir && parsed->direction.has_value())
+                    result.groupDirection = parsed->direction;
+            }
+
+            ReloadJob& parent;
+            CellTask   task;
+            const std::unordered_map<std::string, ArtEntry>& articulations;
+            CellResult& result;
+        };
+
+        const int numThreads = std::max (1,
+            static_cast<int> (std::thread::hardware_concurrency()) - 1);
+        juce::ThreadPool pool (numThreads);
+        std::vector<std::unique_ptr<CellJob>> jobs;
+        jobs.reserve (tasks.size());
+        for (std::size_t i = 0; i < tasks.size(); ++i)
+        {
+            jobs.push_back (std::make_unique<CellJob> (
+                *this, tasks[i], bySanitised, results[i]));
+            pool.addJob (jobs.back().get(), /*deleteWhenDone*/ false);
+        }
+
+        // Drain.  Block in 20 ms slices so we can react to cancel quickly.
+        while (pool.getNumJobs() > 0)
+        {
+            if (threadShouldExit())
+            {
+                pool.removeAllJobs (true, 2'000);
+                return;
+            }
+            juce::Thread::sleep (20);
+        }
+
+        // ── Phase 3: aggregate ────────────────────────────────────────
+        out.considered = static_cast<int> (tasks.size());
+        for (const auto& r : results)
+        {
+            if (r.warmup)  ++out.droppedWarmup;
+            if (r.missing) ++out.missing;
+            if (! r.contributed) continue;
+            auto& g = groups[r.key];
+            g.metrics.push_back (r.metric);
+            if (r.manualAnchorMs.has_value())
+                g.manualAnchorMs.push_back (*r.manualAnchorMs);
+            if (r.groupVelocity .has_value()) g.velocity  = r.groupVelocity;
+            if (r.groupCc1      .has_value()) g.cc1       = r.groupCc1;
+            if (r.groupCc11     .has_value()) g.cc11      = r.groupCc11;
+            if (r.groupNote     .has_value()) g.note      = r.groupNote;
+            if (r.groupNoteStart.has_value()) g.noteStart = r.groupNoteStart;
+            if (r.groupDirection.has_value()) g.direction = r.groupDirection;
+            samplesPerArt[r.articulationKey].emplace_back (r.velocity, r.metric);
+            if (r.hasArticleMetric)
+                samplesPerArtArticle[r.articulationKey].emplace_back (r.velocity, r.articleMetric);
+        }
+
+        // Build perArticulation (page-override view → drives the
+        // table) AND perArticulationArticle (article-config view →
+        // gets logged + written back to disk).  Same set of articles
+        // in the same order so writeRecommendations can pair them.
+        for (const auto& [key, entry] : bySanitised)
+        {
+            ArticulationResult ar;
+            ar.file        = entry.file;
+            ar.displayName = juce::String (entry.art.name);
+            const auto it = samplesPerArt.find (key);
+            if (it != samplesPerArt.end() && ! it->second.empty())
+            {
+                const auto agg = analysis::aggregateArticulation (it->second);
+                ar.totalN = agg.totalN;
+                ar.rec    = analysis::computeRecommendation (agg);
+            }
+            out.perArticulation.push_back (std::move (ar));
+
+            ArticulationResult arArt;
+            arArt.file        = entry.file;
+            arArt.displayName = juce::String (entry.art.name);
+            const auto itA = samplesPerArtArticle.find (key);
+            if (itA != samplesPerArtArticle.end() && ! itA->second.empty())
+            {
+                const auto agg = analysis::aggregateArticulation (itA->second);
+                arArt.totalN = agg.totalN;
+                arArt.rec    = analysis::computeRecommendation (agg);
+            }
+            out.perArticulationArticle.push_back (std::move (arArt));
+        }
+
+        // Build the visible rows: one per group, plus placeholders for any
+        // articulation that contributed no samples.
+        std::set<std::string> articulationsWithData;
+        for (const auto& [key, g] : groups) articulationsWithData.insert (std::get<0> (key));
+
+        for (const auto& [key, g] : groups)
+        {
+            const auto& artKey = std::get<0> (key);
+            const auto artIt = bySanitised.find (artKey);
+            if (artIt == bySanitised.end()) continue;
+            const auto& entry = artIt->second;
+
+            Row r;
+            r.articulationFile = entry.file;
+            r.displayName      = juce::String (entry.art.name);
+            r.type             = entry.art.type;
+            r.velocity         = g.velocity;
+            r.cc1              = g.cc1;
+            r.cc11             = g.cc11;
+            r.note             = g.note;
+            r.noteStart        = g.noteStart;
+            r.direction        = g.direction;
+
+            std::vector<std::pair<int, double>> pairs;
+            pairs.reserve (g.metrics.size());
+            for (const auto v : g.metrics) pairs.emplace_back (0, v);
+            const auto agg = analysis::aggregateArticulation (pairs);
+            const auto rec = analysis::computeRecommendation (agg);
+            r.totalN             = agg.totalN;
+            r.medianMs           = agg.overallMedianMs;
+            r.iqrMs              = agg.overallIqrMs();
+            r.recommendedDelayMs = rec.recommendedTrackDelayMs;
+            if (! g.manualAnchorMs.empty())
+            {
+                double sum = 0.0;
+                for (const auto v : g.manualAnchorMs) sum += v;
+                r.manualAvgMs = sum / static_cast<double> (g.manualAnchorMs.size());
+                r.manualN     = static_cast<int> (g.manualAnchorMs.size());
+            }
+            out.rows.push_back (std::move (r));
+        }
+        for (const auto& [key, entry] : bySanitised)
+        {
+            if (articulationsWithData.count (key) > 0) continue;
+            Row r;
+            r.articulationFile = entry.file;
+            r.displayName      = juce::String (entry.art.name);
+            r.type             = entry.art.type;
+            out.rows.push_back (std::move (r));
+        }
+        std::sort (out.rows.begin(), out.rows.end(), [] (const Row& a, const Row& b)
+        {
+            if (auto c = a.displayName.compareIgnoreCase (b.displayName); c != 0)
+                return c < 0;
+            if (a.velocity  != b.velocity)
+                return a.velocity .value_or (-1) < b.velocity .value_or (-1);
+            if (a.noteStart != b.noteStart)
+                return a.noteStart.value_or (-1) < b.noteStart.value_or (-1);
+            if (a.note      != b.note)
+                return a.note     .value_or (-1) < b.note     .value_or (-1);
+            return a.direction.value_or (std::string{}) < b.direction.value_or (std::string{});
+        });
+
+        postResult (std::move (out));
+    }
+
+private:
+    void postResult (ReloadOutput outResult)
+    {
+        juce::Component::SafePointer<AnalyzePage> safePage (page);
+        const int gen = generation;
+        juce::MessageManager::callAsync (
+            [safePage, payload = std::move (outResult), gen]() mutable
+        {
+            if (auto* p = safePage.getComponent())
+                p->applyReloadOutput (std::move (payload), gen);
+        });
+    }
+
+    juce::Component::SafePointer<AnalyzePage> page;
+    ReloadSnapshot input;
+    int            generation;
+};
+
+AnalyzePage::~AnalyzePage()
+{
+    // Stop the message-thread timer before tearing the bar down.
+    stopTimer();
+    // Cancel + wait for the worker to exit BEFORE any other AnalyzePage
+    // members are destroyed.  Anything else (audioCache, audioFormats,
+    // …) the worker touches has to outlive it.
+    if (reloadJob != nullptr)
+    {
+        reloadJob->signalThreadShouldExit();
+        reloadJob->waitForThreadToExit (5'000);
+        reloadJob.reset();
+    }
+}
+
+void AnalyzePage::reload()
+{
+    const auto runDir = currentRunDir();
+    const auto manifestFile = runDir.getChildFile ("manifest.yaml");
+    if (! manifestFile.existsAsFile())
+    {
+        statusLabel.setText ("manifest.yaml not found.", juce::dontSendNotification);
+        return;
+    }
+
+    // Build a self-contained snapshot of every UI input the worker needs
+    // so it can run without touching the message thread.
+    ReloadSnapshot snap;
+    snap.runDir             = runDir;
+    snap.articulationFiles  = project.articulationFiles();
+    snap.byVel              = splitByVelocityToggle .getToggleState();
+    snap.byPit              = splitByPitchToggle    .getToggleState();
+    snap.byDir              = splitByDirectionToggle.getToggleState();
+    snap.byCc1              = splitByCc1Toggle      .getToggleState();
+    snap.byCc11             = splitByCc11Toggle     .getToggleState();
+    snap.shortCfg           = currentDetectorConfig();
+    snap.legatoCfg          = currentLegatoDetectorConfig();
+    snap.sustainCfg         = currentSustainDetectorConfig();
+    snap.shortKind          = currentDetectorKind();
+    snap.legatoKind         = currentLegatoDetectorKind();
+    snap.sustainKind        = currentSustainDetectorKind();
+    if (auto k = currentDetectorKind(); k.has_value())
+        snap.shortDetectorName = measure::toString (*k);
+    if (auto k = currentLegatoDetectorKind(); k.has_value())
+        snap.legatoDetectorName = measure::toString (*k);
+    if (auto k = currentSustainDetectorKind(); k.has_value())
+        snap.sustainDetectorName = measure::toString (*k);
+
+    spawnReloadJob (std::move (snap), ++reloadGeneration);
+}
+
+void AnalyzePage::spawnReloadJob (ReloadSnapshot snap, int generation)
+{
+    if (reloadJob != nullptr)
+    {
+        reloadJob->signalThreadShouldExit();
+        reloadJob->waitForThreadToExit (5'000);
+        reloadJob.reset();
+    }
+    reloadProgressDone.store (0);
+    reloadProgressTotal.store (0);
+    progressFraction = 0.0;
+    if (progressBar != nullptr)
+    {
+        progressBar->setVisible (true);
+        progressBar->repaint();
+    }
+    progressLabel.setVisible (true);
+    progressLabel.setText (app::utf8 (u8"Reloading…"), juce::dontSendNotification);
+    statusLabel.setText ("", juce::dontSendNotification);
+    startTimerHz (15);
+
+    reloadJob = std::make_unique<ReloadJob> (*this, std::move (snap), generation);
+    reloadJob->startThread();
+}
+
+void AnalyzePage::applyReloadOutput (ReloadOutput out, int generation)
+{
+    // Stale result from a cancelled run that won the race for the message
+    // thread — ignore it; a newer ReloadJob is already queued.
+    if (generation != reloadGeneration)
+        return;
+
+    stopTimer();
+    if (progressBar != nullptr) progressBar->setVisible (false);
+    progressLabel.setVisible (false);
+
+    if (! out.ok)
+    {
+        statusLabel.setText (out.errorMessage, juce::dontSendNotification);
+        return;
+    }
+
+    rows                  = std::move (out.rows);
+    perArticulation       = std::move (out.perArticulation);
+    perArticulationArticle = std::move (out.perArticulationArticle);
+    table.updateContent();
+    table.repaint();
+    // Row count drives table height inside the scrollable canvas; re-run
+    // the content layout so contentHolder grows/shrinks to fit.
+    layoutContent();
+
+    // Chain the recommendation write-back when this reload was triggered
+    // by `runAnalysis()` — the staleness re-run + persist has just
+    // finished on the worker pool, so `perArticulation` reflects the
+    // freshened-per-cell data.
+    if (runAnalysisPending)
+    {
+        runAnalysisPending = false;
+        writeRecommendations();
+        return;
+    }
+
+    statusLabel.setText (
+        juce::String ("Loaded ") + juce::String (out.considered) + " done cells, "
+            + juce::String (rows.size()) + " articulations"
+            + (out.droppedWarmup > 0
+                ? juce::String (" (skipped ") + juce::String (out.droppedWarmup) + " warmup)"
+                : juce::String())
+            + (out.missing > 0
+                ? app::utf8 (u8" — ") + juce::String (out.missing) + " cells had no usable metric"
+                : juce::String()),
+        juce::dontSendNotification);
+    runAnalysisButton.setEnabled (! rows.empty());
+
+    // Push fresh detector params to an open inspector so the lines + the
+    // recommendation track the sliders / combo without the user having
+    // to close and reopen the window.  Empty string for Auto so the
+    // inspector keeps its per-articulation active-detector pick.
+    if (inspectorWindow != nullptr)
+    {
+        std::string explicitDetector;
+        if (auto k = currentDetectorKind(); k.has_value())
+            explicitDetector = measure::toString (*k);
+        inspectorWindow->setDetectorParams (currentDetectorConfig(), explicitDetector);
+
+        std::string explicitLegato;
+        if (auto k = currentLegatoDetectorKind(); k.has_value())
+            explicitLegato = measure::toString (*k);
+        inspectorWindow->setLegatoDetectorParams (currentLegatoDetectorConfig(),
+                                                       explicitLegato);
+
+        std::string explicitSustain;
+        if (auto k = currentSustainDetectorKind(); k.has_value())
+            explicitSustain = measure::toString (*k);
+        inspectorWindow->setSustainDetectorParams (currentSustainDetectorConfig(),
+                                                        explicitSustain);
+    }
+}
+
+void AnalyzePage::pollReloadProgress()
+{
+    const int done  = reloadProgressDone.load();
+    const int total = std::max (1, reloadProgressTotal.load());
+    progressFraction = std::min (1.0, static_cast<double> (done) / static_cast<double> (total));
+    progressLabel.setText (
+        juce::String::formatted ("Reloading %d / %d cells", done, reloadProgressTotal.load())
+            + app::utf8 (u8"…"),
+        juce::dontSendNotification);
+    if (progressBar != nullptr)
+        progressBar->repaint();
+}
+
+void AnalyzePage::timerCallback()
+{
+    pollReloadProgress();
+}
+
+void AnalyzePage::openInspectorForSelectedRow()
+{
+    const int selected = table.getSelectedRow();
+    if (selected < 0 || selected >= static_cast<int> (rows.size()))
+    {
+        statusLabel.setText ("Pick a row first to inspect its cells.",
+                              juce::dontSendNotification);
+        return;
+    }
+    const auto& r = rows[static_cast<std::size_t> (selected)];
+
+    // Re-walk the manifest applying the same filter as the row so the
+    // inspector steps through exactly the cells that contributed to it.
+    const auto runDir = currentRunDir();
+    schemas::Manifest manifest;
+    try { manifest = io::YamlIO::load (runDir.getChildFile ("manifest.yaml"))
+                              .as<schemas::Manifest>(); }
+    catch (...) { return; }
+
+    // Need the articulation's hold_first_ms so the inspector knows where
+    // to draw the note-1 marker for legato cells.
+    schemas::Articulation art;
+    try { art = ArticulationFormIo::load (r.articulationFile); }
+    catch (...) { return; }
+    const int holdFirstMs = art.legato.has_value() ? art.legato->holdFirstMs : 1000;
+    // Tell the inspector which onset detector represents this row's
+    // recommendation: an explicit pick on the Analyze tab wins, else the
+    // articulation's saved preference, else the default.
+    const std::string activeOnset = currentDetectorKind().has_value()
+        ? std::string (measure::toString (*currentDetectorKind()))
+        : (art.shortOnset.has_value() ? art.shortOnset->kind
+                                       : std::string ("rms_derivative"));
+    const std::string activeLegato = currentLegatoDetectorKind().has_value()
+        ? std::string (measure::toString (*currentLegatoDetectorKind()))
+        : (art.legatoOnset.has_value() ? art.legatoOnset->kind
+                                        : std::string ("pitch_slope_peak"));
+    const std::string activeSustain = currentSustainDetectorKind().has_value()
+        ? std::string (measure::toString (*currentSustainDetectorKind()))
+        : (art.sustainOnset.has_value() ? art.sustainOnset->kind
+                                         : std::string ("perceptual_attack_time"));
+
+    const auto wantKey = sanitiseForCellId (r.displayName.toStdString());
+
+    std::vector<widgets::CellInspectorEntry> entries;
+    for (const auto& cell : manifest.cells)
+    {
+        if (cell.status != schemas::CellStatus::Done)
+            continue;
+        const auto parsed = parseCellId (cell.cellId);
+        if (! parsed.has_value() || parsed->warmup)
+            continue;
+        if (parsed->articulationKey != wantKey)
+            continue;
+        if (r.velocity.has_value() && parsed->velocity != *r.velocity)
+            continue;
+        if (r.note.has_value() && parsed->note != *r.note)
+            continue;
+        if (r.noteStart.has_value()
+            && parsed->startNote.value_or (-1) != *r.noteStart)
+            continue;
+        if (r.direction.has_value()
+            && parsed->direction.value_or (std::string{}) != *r.direction)
+            continue;
+
+        widgets::CellInspectorEntry e;
+        e.wavFile         = runDir.getChildFile (cell.audioPath);
+        e.featuresFile    = runDir.getChildFile (cell.featuresPath);
+        e.label           = juce::String (cell.cellId);
+        e.type            = r.type;
+        e.destinationNote = parsed->note;
+        e.startNote       = parsed->startNote;
+        e.holdFirstMs     = holdFirstMs;
+        e.direction       = parsed->direction;
+        e.activeOnsetDetector        = activeOnset;
+        e.detectorConfig             = currentDetectorConfig();
+        e.activeLegatoOnsetDetector  = activeLegato;
+        e.legatoDetectorConfig       = currentLegatoDetectorConfig();
+        e.activeSustainOnsetDetector = activeSustain;
+        e.sustainDetectorConfig      = currentSustainDetectorConfig();
+        entries.push_back (std::move (e));
+    }
+
+    if (entries.empty())
+    {
+        statusLabel.setText ("No cell WAVs match the selected row.",
+                              juce::dontSendNotification);
+        return;
+    }
+
+    auto noteTitle = juce::String();
+    if (r.note.has_value())
+    {
+        if (r.noteStart.has_value())
+            noteTitle = " note=" + midiNoteName (*r.noteStart)
+                            + app::utf8 (u8"→") + midiNoteName (*r.note);
+        else
+            noteTitle = " note=" + midiNoteName (*r.note);
+    }
+    const juce::String title = r.displayName
+                                  + (r.velocity.has_value()
+                                        ? " vel=" + juce::String (*r.velocity) : juce::String())
+                                  + noteTitle
+                                  + (r.direction.has_value()
+                                        ? juce::String (" ")
+                                              + juce::String (juce::CharPointer_UTF8 (r.direction->c_str()))
+                                        : juce::String());
+
+    inspectorWindow.reset();
+    inspectorWindow = std::make_unique<widgets::CellInspectorWindow> (
+        title, std::move (entries),
+        [this] { inspectorWindow.reset(); });
+}
+
+void AnalyzePage::runAnalysis()
+{
+    // Run analysis is now a two-phase operation:
+    //   1. Trigger a staleness-aware reload: per-cell, compare each
+    //      cell's stored detector-config snapshot against the
+    //      articulation's current YAML config and re-run + persist
+    //      when stale.  The Analyze tab's page-level overrides do NOT
+    //      participate in this persist step — they're applied
+    //      in-memory by the existing overlay path.
+    //   2. After the reload completes (asynchronously, via
+    //      applyReloadOutput), write the per-articulation
+    //      recommendation back to the article YAMLs (the original
+    //      `runAnalysis` body, factored into `writeRecommendations`).
+    runAnalysisPending = true;
+    statusLabel.setText (app::utf8 (
+        u8"Running analysis — re-running detectors on cells with stale parameters…"),
+        juce::dontSendNotification);
+
+    const auto runDir = currentRunDir();
+    const auto manifestFile = runDir.getChildFile ("manifest.yaml");
+    if (! manifestFile.existsAsFile())
+    {
+        statusLabel.setText ("manifest.yaml not found.", juce::dontSendNotification);
+        runAnalysisPending = false;
+        return;
+    }
+
+    ReloadSnapshot snap;
+    snap.runDir             = runDir;
+    snap.articulationFiles  = project.articulationFiles();
+    snap.byVel              = splitByVelocityToggle .getToggleState();
+    snap.byPit              = splitByPitchToggle    .getToggleState();
+    snap.byDir              = splitByDirectionToggle.getToggleState();
+    snap.byCc1              = splitByCc1Toggle      .getToggleState();
+    snap.byCc11             = splitByCc11Toggle     .getToggleState();
+    snap.shortCfg           = currentDetectorConfig();
+    snap.legatoCfg          = currentLegatoDetectorConfig();
+    snap.sustainCfg         = currentSustainDetectorConfig();
+    snap.shortKind          = currentDetectorKind();
+    snap.legatoKind         = currentLegatoDetectorKind();
+    snap.sustainKind        = currentSustainDetectorKind();
+    if (auto k = currentDetectorKind(); k.has_value())
+        snap.shortDetectorName = measure::toString (*k);
+    if (auto k = currentLegatoDetectorKind(); k.has_value())
+        snap.legatoDetectorName = measure::toString (*k);
+    if (auto k = currentSustainDetectorKind(); k.has_value())
+        snap.sustainDetectorName = measure::toString (*k);
+    snap.persistStaleConfigs = true;
+
+    spawnReloadJob (std::move (snap), ++reloadGeneration);
+}
+
+void AnalyzePage::writeRecommendations()
+{
+    if (perArticulation.empty())
+        return;
+
+    // When the user picked an explicit detector in the combo, persist
+    // that choice back to each articulation so the next session opens
+    // with the same view default.  An "Auto" pick leaves the YAML alone.
+    std::string explicitShortDetector;
+    if (auto k = currentDetectorKind(); k.has_value())
+        explicitShortDetector = measure::toString (*k);
+    std::string explicitLegatoDetector;
+    if (auto k = currentLegatoDetectorKind(); k.has_value())
+        explicitLegatoDetector = measure::toString (*k);
+    std::string explicitSustainDetector;
+    if (auto k = currentSustainDetectorKind(); k.has_value())
+        explicitSustainDetector = measure::toString (*k);
+
+    int written = 0;
+    int errors  = 0;
+    // perArticulation (page-override view) and perArticulationArticle
+    // (article-config view) come out of the same reload in matching
+    // order — index into both with the same `i`.
+    const auto numArts = std::min (perArticulation.size(),
+                                     perArticulationArticle.size());
+    for (std::size_t i = 0; i < numArts; ++i)
+    {
+        const auto& ar     = perArticulation[i];
+        const auto& arArt  = perArticulationArticle[i];
+
+        // Skip articulations that didn't produce any cells in the run —
+        // we don't want to wipe a previously-good recommendation just
+        // because the user re-analyzed a different run dir.
+        if (arArt.totalN == 0)
+            continue;
+        try
+        {
+            // Persist the *article-config* recommendation — that's the
+            // value computed from each cell's stored detector results
+            // (`metrics.*_onset_ms`) which the per-cell features YAML
+            // already reflects after the staleness pass.  Page-level
+            // overrides influence the on-screen table but never touch
+            // disk, per the page-level "no persist" contract.
+            analysis::writeBackRecommendation (arArt.file, arArt.rec);
+            log.appendLine (arArt.displayName
+                                + app::utf8 (u8" — articulation config: recommended_track_delay_ms = ")
+                                + juce::String (arArt.rec.recommendedTrackDelayMs)
+                                + " (written to YAML)");
+            // Only emit the second line when the page overrides
+            // actually produced a different recommendation; otherwise
+            // the log would be noisy with duplicates.
+            if (ar.totalN > 0
+                && ar.rec.recommendedTrackDelayMs != arArt.rec.recommendedTrackDelayMs)
+            {
+                log.appendLine (ar.displayName
+                                    + app::utf8 (u8" — current Analyze-page overrides: recommended_track_delay_ms = ")
+                                    + juce::String (ar.rec.recommendedTrackDelayMs)
+                                    + " (preview only, not persisted)");
+            }
+            if (! explicitShortDetector.empty())
+            {
+                io::YamlIO::mutate (arArt.file, [&] (YAML::Node& n)
+                {
+                    YAML::Node so = n["short_onset"] ? n["short_onset"]
+                                                         : YAML::Node (YAML::NodeType::Map);
+                    so["kind"]      = explicitShortDetector;
+                    n["short_onset"] = so;
+                });
+            }
+            if (! explicitLegatoDetector.empty())
+            {
+                io::YamlIO::mutate (arArt.file, [&] (YAML::Node& n)
+                {
+                    YAML::Node lo = n["legato_onset"] ? n["legato_onset"]
+                                                         : YAML::Node (YAML::NodeType::Map);
+                    lo["kind"]        = explicitLegatoDetector;
+                    n["legato_onset"] = lo;
+                });
+            }
+            if (! explicitSustainDetector.empty())
+            {
+                io::YamlIO::mutate (arArt.file, [&] (YAML::Node& n)
+                {
+                    YAML::Node so = n["sustain_onset"] ? n["sustain_onset"]
+                                                          : YAML::Node (YAML::NodeType::Map);
+                    so["kind"]         = explicitSustainDetector;
+                    n["sustain_onset"] = so;
+                });
+            }
+            ++written;
+        }
+        catch (const std::exception& e)
+        {
+            log.appendLine (arArt.displayName + app::utf8 (u8": write-back failed — ") + e.what());
+            ++errors;
+        }
+    }
+
+    statusLabel.setText (
+        juce::String ("Wrote ") + juce::String (written) + " recommendations"
+            + (errors > 0 ? juce::String (", ") + juce::String (errors) + " errors"
+                          : juce::String()),
+        juce::dontSendNotification);
+
+    if (onProjectMutated)
+        onProjectMutated();
+}
+
+// ── TableListBoxModel ───────────────────────────────────────────────────────
+
+int AnalyzePage::getNumRows() { return static_cast<int> (rows.size()); }
+
+void AnalyzePage::cellDoubleClicked (int rowNumber, int /*columnId*/,
+                                       const juce::MouseEvent& /*e*/)
+{
+    if (rowNumber < 0 || rowNumber >= static_cast<int> (rows.size()))
+        return;
+    // TableListBox already moved the selection to `rowNumber` before
+    // dispatching the double-click, so the shared inspector helper
+    // picks up the correct row on its own.
+    openInspectorForSelectedRow();
+}
+
+void AnalyzePage::paintRowBackground (juce::Graphics& g, int row, int w, int h, bool selected)
+{
+    juce::ignoreUnused (row, w);
+    g.fillAll (selected ? theme::accent().withAlpha (0.15f)
+                          : theme::surface());
+    g.setColour (theme::border());
+    g.fillRect (0, h - 1, w, 1);
+}
+
+void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
+                              int width, int height, bool /*selected*/)
+{
+    if (row < 0 || row >= static_cast<int> (rows.size()))
+        return;
+    const auto& r = rows[static_cast<std::size_t> (row)];
+
+    g.setColour (theme::text());
+    g.setFont (juce::FontOptions (12.0f));
+
+    const auto pad = 6;
+    juce::String text;
+    auto justify = juce::Justification::centredLeft;
+
+    auto fmtMs = [] (double v) { return juce::String (v, 2); };
+
+    switch (columnId)
+    {
+        case kColName:    text = r.displayName; break;
+        case kColType:    text = juce::String (schemas::toString (r.type)); break;
+        case kColVelocity:
+            if (r.velocity.has_value())
+                text = juce::String (*r.velocity);
+            justify = juce::Justification::centredRight;
+            break;
+        case kColCc1:
+            if (r.cc1.has_value())
+                text = juce::String (*r.cc1);
+            justify = juce::Justification::centredRight;
+            break;
+        case kColCc11:
+            if (r.cc11.has_value())
+                text = juce::String (*r.cc11);
+            justify = juce::Justification::centredRight;
+            break;
+        case kColNote:
+            if (r.note.has_value())
+            {
+                if (r.noteStart.has_value())
+                    text = midiNoteName (*r.noteStart) + app::utf8 (u8"→")
+                              + midiNoteName (*r.note);
+                else
+                    text = midiNoteName (*r.note);
+            }
+            justify = juce::Justification::centred;
+            break;
+        case kColDir:
+            if (r.direction.has_value() && ! r.direction->empty())
+                text = juce::String (juce::CharPointer_UTF8 (r.direction->c_str()));
+            justify = juce::Justification::centred;
+            break;
+        case kColN:       text = juce::String (r.totalN);
+                          justify = juce::Justification::centredRight; break;
+        case kColMedian:  text = r.totalN > 0 ? fmtMs (r.medianMs) : juce::String();
+                          justify = juce::Justification::centredRight; break;
+        case kColIqr:     text = r.totalN > 0 ? fmtMs (r.iqrMs) : juce::String();
+                          justify = juce::Justification::centredRight; break;
+        case kColRec:     text = r.totalN > 0 ? juce::String (r.recommendedDelayMs)
+                                                  : juce::String();
+                          justify = juce::Justification::centredRight; break;
+        case kColManualAvg:
+            if (r.manualAvgMs.has_value())
+                text = juce::String (*r.manualAvgMs, 2);
+            justify = juce::Justification::centredRight;
+            break;
+        case kColManualN:
+            if (r.manualN > 0)
+                text = juce::String (r.manualN);
+            justify = juce::Justification::centredRight;
+            break;
+        default: break;
+    }
+
+    g.drawText (text, pad, 0, width - 2 * pad, height,
+                  justify, true);
+}
+
+}  // namespace vstdelayest::ui::pages

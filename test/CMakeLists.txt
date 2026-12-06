@@ -1,0 +1,66 @@
+enable_testing()
+
+add_executable(VSTDelayEstimatorTest
+  main.cpp
+  smoke/SmokeTest.cpp
+  schemas/SchemaRoundTripTest.cpp
+  io/YamlIOTest.cpp
+  project/ProjectTest.cpp
+  project/ProjectDuplicatorTest.cpp
+  project/PatchIOTest.cpp
+  app/RecentsTest.cpp
+  app/WorkflowTest.cpp
+  app/AppShellTest.cpp
+  hosting/PluginScannerTest.cpp
+  hosting/HostedPluginManagerTest.cpp
+  measure/OfflineRendererTest.cpp
+  measure/FeaturesTest.cpp
+  measure/StrategiesTest.cpp
+  measure/PipelineTest.cpp
+  measure/OnsetDetectorTest.cpp
+  measure/SustainOnsetDetectorTest.cpp
+  measure/LegatoOnsetDetectorTest.cpp
+  analysis/PitchTest.cpp
+  analysis/RecommendTest.cpp
+  check/SanityChecksTest.cpp
+  ui/FormIoTest.cpp
+  audition/PhraseBuilderTest.cpp
+)
+
+target_link_libraries(VSTDelayEstimatorTest PRIVATE
+  vstdelayest::audio_plugin
+  juce::juce_audio_devices
+  GTest::gtest
+)
+
+# On macOS, AU plugin hosting (enabled in audio_plugin via JUCE_PLUGINHOST_AU=1)
+# pulls in CoreAudioKit / AudioUnit / AudioToolbox / CoreAudio at link time.
+if(APPLE)
+  target_link_libraries(VSTDelayEstimatorTest PRIVATE
+    "-framework CoreAudioKit"
+    "-framework AudioUnit"
+    "-framework AudioToolbox"
+    "-framework CoreAudio"
+  )
+endif()
+
+target_compile_definitions(VSTDelayEstimatorTest PRIVATE
+  JUCE_WEB_BROWSER=0
+  JUCE_USE_CURL=0
+)
+
+target_include_directories(VSTDelayEstimatorTest PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../audio_plugin
+  ${CMAKE_SOURCE_DIR}     # makes <audio_plugin/audio_plugin.h> resolvable
+)
+
+include(GoogleTest)
+
+if(CMAKE_GENERATOR STREQUAL "Xcode")
+  gtest_discover_tests(VSTDelayEstimatorTest
+    DISCOVERY_TIMEOUT 60
+    DISCOVERY_MODE PRE_TEST
+  )
+else()
+  gtest_discover_tests(VSTDelayEstimatorTest)
+endif()

@@ -1,0 +1,323 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "../../analysis/PitchDetector.h"
+#include "../../analysis/Recommend.h"
+#include "../../measure/LegatoOnsetDetector.h"
+#include "../../measure/OnsetDetector.h"
+#include "../../project/Project.h"
+#include "../../schemas/Articulation.h"
+#include "../widgets/CellInspectorWindow.h"
+#include "../widgets/LegatoOnsetDetectorPicker.h"
+#include "../widgets/LogView.h"
+#include "../widgets/OnsetDetectorPicker.h"
+#include "../widgets/SustainOnsetDetectorPicker.h"
+
+namespace vstdelayest::ui::pages
+{
+
+/** Workflow step 6 — read a finished run, aggregate per articulation,
+ *  and write recommended track-delay values back into the articulation
+ *  YAMLs.
+ *
+ *  Layout: run-dir picker on top, status line, an aggregate table, the
+ *  Run-analysis button, and a log of write-back actions. */
+class AnalyzePage final : public juce::Component,
+                            private juce::TableListBoxModel,
+                            private juce::Timer
+{
+public:
+    explicit AnalyzePage (project::Project& project);
+    ~AnalyzePage() override;
+
+    /** Fired after writeBack so the sidebar can re-evaluate `hasReport()`. */
+    std::function<void()> onProjectMutated;
+
+    void paint            (juce::Graphics& g) override;
+    void resized          () override;
+    void visibilityChanged() override;
+
+private:
+    void timerCallback() override;  // polls reload progress + repaints the bar
+
+public:
+
+private:
+    /** A row groups N samples into one (articulation × optional split keys)
+     *  bucket.  The split-key optionals are populated only when their
+     *  corresponding toggle is on, so the table can stay compact when the
+     *  user asks for an articulation-only summary. */
+    struct Row
+    {
+        juce::File              articulationFile;
+        juce::String            displayName;
+        schemas::ArticulationType type { schemas::ArticulationType::Sustain };
+        std::optional<int>      velocity;     ///< present iff splitByVelocity
+        std::optional<int>      cc1;          ///< present iff splitByCc1
+        std::optional<int>      cc11;         ///< present iff splitByCc11
+        std::optional<int>      note;         ///< destination MIDI note when splitByPitch
+        std::optional<int>      noteStart;    ///< held (previous) note for legato pairs
+        std::optional<std::string> direction; ///< present iff splitByDirection
+        int                     totalN          { 0 };
+        double                  medianMs        { 0.0 };
+        double                  iqrMs           { 0.0 };
+        int                     recommendedDelayMs { 0 };
+        /** Mean of the per-cell manual anchors in this group, in ms
+         *  relative to the cell anchor (note 2 for legato, note 1
+         *  otherwise).  Empty when no cell in the group has a manual
+         *  anchor set. */
+        std::optional<double>   manualAvgMs;
+        int                     manualN          { 0 };
+    };
+
+    // ── TableListBoxModel ────────────────────────────────────────────────────
+    int  getNumRows() override;
+    void paintRowBackground (juce::Graphics&, int row, int w, int h, bool selected) override;
+    void paintCell (juce::Graphics&, int row, int columnId,
+                    int width, int height, bool selected) override;
+    void cellDoubleClicked (int rowNumber, int columnId,
+                              const juce::MouseEvent& e) override;
+
+    void browseRunDir();
+    void reload();
+    void runAnalysis();
+    /** Persist per-articulation recommendations (and the active detector
+     *  kinds, when explicit) back to each article's YAML.  Called by
+     *  `applyReloadOutput` once the staleness-aware reload triggered by
+     *  `runAnalysis()` has populated `perArticulation`. */
+    void writeRecommendations();
+    void openInspectorForSelectedRow();
+
+    void refreshState();
+    [[nodiscard]] juce::File currentRunDir() const;
+
+    project::Project& project;
+
+    // Everything on the Analyze tab lives inside `contentHolder` which
+    // sits inside `scrollViewport`.  AnalyzePage::resized just gives
+    // the viewport the page's bounds; the layout body (in
+    // layoutContent()) sizes contentHolder to fit all its children
+    // vertically so one large outer scrollbar handles the whole tab —
+    // detectors at top + table at bottom — instead of leaving the
+    // detector block to squeeze the table to nothing.
+    juce::Viewport   scrollViewport;
+    juce::Component  contentHolder;
+    void layoutContent();
+
+    juce::Label      runDirLabel;
+    juce::TextEditor runDirEditor;
+    juce::TextButton browseButton  { "Browse" };
+    juce::TextButton reloadButton  { "Reload" };
+    juce::TextButton runAnalysisButton { "Run analysis" };
+    juce::TextButton inspectButton { "View cells" };
+    juce::Label      statusLabel;
+
+    /** "A newer measurement exists" banner — visible only when the
+     *  project's recorded last_run_dir differs from the current editor
+     *  text and that path looks like a real run.  Click the button to
+     *  swap the editor over and reload. */
+    juce::Label      newerRunLabel;
+    juce::TextButton useLatestRunButton { "Use latest run" };
+
+    /** Status hint that tracks whether the Analyze tab's detector
+     *  pickers are currently overriding the article defaults.  When
+     *  they are, the hint reminds the user that page overrides are
+     *  not written back — only the Articulations tab's settings flow
+     *  into per-cell YAML on Run analysis. */
+    juce::Label      overrideStatusLabel;
+    void refreshOverrideStatus();
+
+    juce::Label      splitLabel;
+    juce::ToggleButton splitByVelocityToggle  { "Velocity" };
+    juce::ToggleButton splitByPitchToggle     { "Pitch" };
+    juce::ToggleButton splitByDirectionToggle { "Legato direction" };
+    juce::ToggleButton splitByCc1Toggle       { "CC1" };
+    juce::ToggleButton splitByCc11Toggle      { "CC11" };
+
+    juce::Label                        onsetDetectorLabel;
+    widgets::OnsetDetectorPicker       onsetPicker { /*includeAuto*/ true };
+    juce::Label                        legatoDetectorLabel;
+    widgets::LegatoOnsetDetectorPicker legatoPicker { /*includeAuto*/ true };
+    juce::Label                         sustainDetectorLabel;
+    widgets::SustainOnsetDetectorPicker sustainPicker { /*includeAuto*/ true };
+
+    /** Loaded once per cell, kept in memory while the page is open so
+     *  slider tweaks recompute without touching disk. */
+    struct CachedCell
+    {
+        juce::AudioBuffer<float> audio;
+        int sampleRate { 48'000 };
+        int pdcSamples { 0 };
+        /** YIN pitch frames computed once on first load; reused by every
+         *  legato detector re-run during slider drags. */
+        std::vector<analysis::PitchFrame> pitchFrames;
+    };
+    juce::AudioFormatManager                  audioFormats;
+    std::unordered_map<std::string, CachedCell> audioCache;  ///< keyed by absolute WAV path
+    /** Guards inserts / lookups into @ref audioCache when the parallel
+     *  per-cell pool is running.  Each CachedCell is only mutated during
+     *  its own creation; once it's been published into the map (under
+     *  the lock), no other thread touches it because cell keys are
+     *  unique per WAV. */
+    std::mutex                                  audioCacheMutex;
+
+    void refreshOnsetGuideLabel();
+    void refreshParamVisibility();
+    measure::OnsetDetectorConfig currentDetectorConfig() const;
+    measure::LegatoOnsetDetectorConfig currentLegatoDetectorConfig() const;
+    measure::SustainOnsetDetectorConfig currentSustainDetectorConfig() const;
+    std::optional<measure::OnsetDetectorKind> currentDetectorKind() const;
+    std::optional<measure::LegatoOnsetDetectorKind> currentLegatoDetectorKind() const;
+    std::optional<measure::SustainOnsetDetectorKind> currentSustainDetectorKind() const;
+    std::optional<double> recomputeOnsetMs (const CachedCell& cell,
+                                              measure::OnsetDetectorKind kind,
+                                              const measure::OnsetDetectorConfig& cfg) const;
+    std::optional<double> recomputeLegatoOnsetMs (
+        const CachedCell& cell,
+        measure::LegatoOnsetDetectorKind kind,
+        const measure::LegatoOnsetDetectorConfig& cfg,
+        int note1MidiNote, int note2MidiNote) const;
+    std::optional<double> recomputeSustainOnsetMs (
+        const CachedCell& cell,
+        measure::SustainOnsetDetectorKind kind,
+        const measure::SustainOnsetDetectorConfig& cfg,
+        int midiNote, float sustainLevelDbfs) const;
+
+    juce::TableListBox table { "analyze", this };
+    widgets::LogView   log;
+
+    /** Surfaces `setTooltip()` strings on the picker sliders / labels.
+     *  Owned by the page so its lifetime matches the page's components. */
+    juce::TooltipWindow tooltipWindow { this, /*delayMs*/ 400 };
+
+    std::vector<Row> rows;
+
+    /** Per-articulation aggregation that ignores the UI split toggles —
+     *  used for write-back so the persisted recommendation is always the
+     *  full-population overall median + per-velocity table. */
+    struct ArticulationResult
+    {
+        juce::File              file;
+        juce::String            displayName;
+        analysis::Recommendation rec;
+        int                     totalN { 0 };
+    };
+    std::vector<ArticulationResult> perArticulation;
+    /** Recommendation computed strictly from each cell's stored
+     *  article-config detector results.  This is what gets written
+     *  back to the article YAML (matches `metrics.*_onset_ms` on
+     *  disk); `perArticulation` reflects whatever the page-level
+     *  picker overrides produced and may differ. */
+    std::vector<ArticulationResult> perArticulationArticle;
+
+    // ── Async reload ─────────────────────────────────────────────────────
+    // The reload sweep runs YIN + every selected detector on every cell.
+    // That can be several seconds with an explicit legato detector picked,
+    // which would freeze the UI if done on the message thread.  Run it on
+    // a worker instead and post results back; a progress bar in the status
+    // row shows progress and a generation counter discards stale results
+    // from cancelled workers.
+    struct ReloadSnapshot
+    {
+        juce::File runDir;
+        std::vector<juce::File> articulationFiles;
+        std::string shortDetectorName;
+        std::string legatoDetectorName;
+        std::string sustainDetectorName;
+        std::optional<measure::OnsetDetectorKind>        shortKind;
+        std::optional<measure::LegatoOnsetDetectorKind>  legatoKind;
+        std::optional<measure::SustainOnsetDetectorKind> sustainKind;
+        measure::OnsetDetectorConfig                     shortCfg;
+        measure::LegatoOnsetDetectorConfig               legatoCfg;
+        measure::SustainOnsetDetectorConfig              sustainCfg;
+        bool byVel { false };
+        bool byPit { false };
+        bool byDir { false };
+        bool byCc1  { false };
+        bool byCc11 { false };
+        /** When true, the per-cell worker compares each cell's stored
+         *  detector-config snapshot against its articulation's current
+         *  YAML config; if they differ, re-runs the matching detector
+         *  set with the article's config and writes the fresh
+         *  `*_onset_ms` map + snapshot back to the per-cell features
+         *  YAML.  Set by `runAnalysis()` only — plain `reload()` leaves
+         *  the disk YAML alone. */
+        bool persistStaleConfigs { false };
+    };
+    struct ReloadOutput
+    {
+        std::vector<Row> rows;
+        /** Per-article recommendation computed from the page-override
+         *  values (or = perArticulationArticle when no overrides are
+         *  active).  These are what the table on screen reflects, and
+         *  what gets logged as "page-override". */
+        std::vector<ArticulationResult> perArticulation;
+        /** Per-article recommendation computed strictly from the
+         *  article-config detector results stored in each cell's
+         *  `metrics.*_onset_ms` map after the staleness re-run.  This
+         *  is what gets written back to each article's YAML and what's
+         *  logged as "articulation config". */
+        std::vector<ArticulationResult> perArticulationArticle;
+        int considered { 0 };
+        int missing { 0 };
+        int droppedWarmup { 0 };
+        bool ok { true };
+        juce::String errorMessage;
+    };
+    class ReloadJob;
+    /** Stored via the juce::Thread base so the unique_ptr's deleter only
+     *  needs the complete base class — the AnalyzePage constructor /
+     *  destructor would otherwise force ReloadJob to be complete here,
+     *  which would defeat the whole point of hiding it in the .cpp. */
+    std::unique_ptr<juce::Thread>     reloadJob;
+    int                                reloadGeneration { 0 };
+    /** Set by `runAnalysis()` so `applyReloadOutput` knows to chain the
+     *  recommendation write-back after the staleness-aware reload
+     *  finishes.  Cleared as soon as the chained step runs. */
+    bool                              runAnalysisPending { false };
+    std::atomic<int>                  reloadProgressDone  { 0 };
+    std::atomic<int>                  reloadProgressTotal { 0 };
+    double                             progressFraction { 0.0 };
+    std::unique_ptr<juce::ProgressBar> progressBar;
+    juce::Label                       progressLabel;
+    /** Drives the progress bar's caption (cell counter).  Polled by a
+     *  Timer on the message thread; reset to 0/0 when no worker is alive. */
+    void                              pollReloadProgress();
+    /** Cancel any in-flight worker and start a new one.  Called by reload(). */
+    void                              spawnReloadJob (ReloadSnapshot snap, int generation);
+    void                              applyReloadOutput (ReloadOutput out, int generation);
+
+    std::unique_ptr<juce::FileChooser>             runDirChooser;
+    std::unique_ptr<widgets::CellInspectorWindow>  inspectorWindow;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AnalyzePage)
+};
+
+}  // namespace vstdelayest::ui::pages

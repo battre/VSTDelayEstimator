@@ -1,0 +1,110 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <optional>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "Recents.h"
+#include "Workflow.h"
+#include "../audition/AuditionEngine.h"
+#include "../hosting/HostedPluginManager.h"
+#include "../project/Project.h"
+#include "../ui/shell/SidebarComponent.h"
+
+namespace vstdelayest::app
+{
+
+/** Top-level UI shell.  Owns the open project + the sidebar; switches
+ *  between the welcome screen (no project) and the seven-step workflow
+ *  view (project open).
+ *
+ *  AppShell is the integration point between the engine layer
+ *  (HostedPluginManager, Project, Recents) and the UI components (pages,
+ *  sidebar).  The host PluginEditor — and tests — construct AppShell with
+ *  a HostedPluginManager reference; the manager is the only piece AppShell
+ *  cannot construct itself, since its lifetime is tied to the audio plugin
+ *  instance, not the UI.
+ *
+ *  Threading: message thread only. */
+class AppShell final : public juce::Component
+{
+public:
+    AppShell (hosting::HostedPluginManager& manager,
+                audition::AuditionEngine*    auditionEngine = nullptr);
+    ~AppShell() override;
+
+    // ── Project lifecycle ────────────────────────────────────────────────────
+
+    /** Try to open the project at @a dir.  On success: pulls it through
+     *  ProjectIO, refreshes (re-scans articulations / plans on disk), adds
+     *  it to recents, swaps the UI to the workflow view at the Configure
+     *  step.  Returns true on success.  On failure: shows an alert and
+     *  returns false. */
+    bool openProject (const juce::File& dir);
+
+    /** Scaffold + open in one step.  Wraps ProjectScaffold::create + openProject.
+     *  Returns true on success. */
+    bool createProject (const juce::File& dir, const juce::String& name = {});
+
+    /** Close the current project (if any) and return to the welcome view. */
+    void closeProject();
+
+    [[nodiscard]] const project::Project*       getProject()    const noexcept { return project.has_value() ? &*project : nullptr; }
+    [[nodiscard]] project::Project*             getProject()    noexcept       { return project.has_value() ? &*project : nullptr; }
+    [[nodiscard]] hosting::HostedPluginManager& getManager()    noexcept       { return manager; }
+    [[nodiscard]] Recents&                       getRecents()    noexcept       { return recents; }
+    [[nodiscard]] Step                           getCurrentStep() const noexcept { return currentStep; }
+    [[nodiscard]] bool                           hasProject()    const noexcept { return project.has_value(); }
+
+    // ── Navigation ───────────────────────────────────────────────────────────
+
+    /** Switch to @a step.  No-op if no project is open. */
+    void navigateTo (Step step);
+
+    /** Replace the cached page for @a step. */
+    void setStepPage (Step step, std::unique_ptr<juce::Component> page);
+
+    void resized() override;
+    void paint   (juce::Graphics& g) override;
+
+private:
+    void rebuildPagesForOpenProject();
+    void clearPages();
+    void showPage (juce::Component* page);
+
+    hosting::HostedPluginManager& manager;
+    audition::AuditionEngine*     auditionEngine { nullptr };
+    Recents                       recents;
+
+    std::optional<project::Project> project;
+    Step                            currentStep { Step::Configure };
+
+    std::unique_ptr<juce::Component>      welcomePage;
+    std::array<std::unique_ptr<juce::Component>, 7> stepPages;
+
+    ui::shell::SidebarComponent     sidebar;
+    juce::Component*                visiblePage { nullptr };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AppShell)
+};
+
+}  // namespace vstdelayest::app
