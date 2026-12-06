@@ -35,6 +35,17 @@
 namespace vstdelayest::measure
 {
 
+/** Extract `[startSample, startSample + numSamples)` from @a source and trim
+ *  to the main stereo bus (at most 2 channels, minimum 1 channel).  Multi-out
+ *  plugins (e.g. Kontakt with 16 outputs) leave channels 2..N-1 silent;
+ *  trimming BEFORE metric extraction avoids attenuating RMS and mono-fold
+ *  averages by the silent channels, and ensures measurement-time YAML
+ *  matches post-hoc recomputations on the persisted stereo WAV. */
+[[nodiscard]] juce::AudioBuffer<float> sliceMainStereoBus (
+    const juce::AudioBuffer<float>& source,
+    int                             startSample,
+    int                             numSamples);
+
 /** Drives the full per-run measurement loop.
  *
  *  Responsibilities:

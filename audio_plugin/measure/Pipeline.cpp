@@ -16,6 +16,7 @@
  */
 #include "Pipeline.h"
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 #include <unordered_map>
@@ -124,6 +125,23 @@ YAML::Node metricsToYaml (const CellMetrics&            m,
 
 }  // namespace
 
+juce::AudioBuffer<float> sliceMainStereoBus (const juce::AudioBuffer<float>& source,
+                                              int                             startSample,
+                                              int                             numSamples)
+{
+    const int clampedStart = std::clamp (startSample, 0, source.getNumSamples());
+    const int available    = source.getNumSamples() - clampedStart;
+    const int sliceLen     = std::clamp (numSamples, 0, available);
+    const int inChannels   = source.getNumChannels();
+    const int outChannels  = std::min (2, inChannels);
+
+    juce::AudioBuffer<float> stereo (std::max (1, outChannels), sliceLen);
+    stereo.clear();
+    for (int ch = 0; ch < outChannels; ++ch)
+        stereo.copyFrom (ch, 0, source, ch, clampedStart, sliceLen);
+    return stereo;
+}
+
 // ── Lifecycle ────────────────────────────────────────────────────────────────
 
 Pipeline::Pipeline (Settings s, hosting::HostedPluginManager& m)
@@ -198,8 +216,9 @@ void Pipeline::initOnce()
     for (const auto& a : settings.articulations)
         artIndex.emplace (a.name, &a);
 
-    pdcSamples = manager.getPluginInstance (settings.pluginId)->getLatencySamples();
-    initialised = true;
+    pdcSamples          = std::max (0, manager.getPluginInstance (settings.pluginId)->getLatencySamples());
+    manifest.pdcSamples = pdcSamples;
+    initialised         = true;
 }
 
 void Pipeline::finalizeOnce()
@@ -326,36 +345,35 @@ void Pipeline::runOneCell (const Cell& cell,
     OfflineRenderer::Options renderOpts;
     renderOpts.sampleRate  = cfg.sampleRate;
     renderOpts.blockSize   = settings.blockSize;
-    renderOpts.numChannels = std::max (2, instance->getTotalNumOutputChannels());
+    renderOpts.numChannels = 2;
 
     auto fullAudio = OfflineRenderer::render (manager, settings.pluginId,
                                                  fullMidi, totalSamples, renderOpts);
 
-    // Slice off the prefix portion: we only persist + analyse the measurement
-    // window, keeping per-cell WAVs small and analyses focused.
-    const int sliceStart = measureStart;
-    const int sliceLen   = fullAudio.getNumSamples() - sliceStart;
-    juce::AudioBuffer<float> measurementAudio (renderOpts.numChannels, sliceLen);
-    for (int ch = 0; ch < renderOpts.numChannels; ++ch)
-        measurementAudio.copyFrom (ch, 0, fullAudio, ch, sliceStart, sliceLen);
+    // Re-query plugin latency after render: some plugins only report their
+    // real PDC after prepareToPlay() or change it when an articulation
+    // keyswitch / prefix runs.  Persist both per-cell and in the manifest.
+    const int cellPdc = std::max (0, instance->getLatencySamples());
+    pdcSamples          = cellPdc;
+    manifest.pdcSamples = cellPdc;
 
-    const auto metrics = strategy.extract (measurementAudio, strategyOut, cfg);
+    StrategyConfig extractCfg = cfg;
+    extractCfg.pdcSamples = cellPdc;
 
-    // Persist only the main stereo bus.  Multi-out plugins (Kontakt with
-    // 16 outputs being the common offender) inflate the WAV to dozens of
-    // mostly-silent channels, blowing up disk usage and confusing audio
-    // editors.  The measurement metrics already consume the first two
-    // channels only, so trimming here is lossless for analysis.
-    const int outChannels = std::min (2, measurementAudio.getNumChannels());
-    juce::AudioBuffer<float> stereoAudio (std::max (1, outChannels),
-                                              measurementAudio.getNumSamples());
-    stereoAudio.clear();
-    for (int ch = 0; ch < outChannels; ++ch)
-        stereoAudio.copyFrom (ch, 0, measurementAudio, ch, 0,
-                               measurementAudio.getNumSamples());
+    // Slice off the prefix portion and trim to the main stereo bus BEFORE
+    // metric extraction.  Multi-out plugins (Kontakt with 16 outputs being
+    // the common offender) leave channels 2..N-1 silent; extracting on the
+    // raw multi-channel buffer would dilute RMS / mono-fold averages across
+    // all N channels and make measurement-time YAML disagree with post-hoc
+    // AnalyzePage recomputations on the saved 2-channel WAV.
+    const int sliceStart   = measureStart;
+    const int sliceLen     = fullAudio.getNumSamples() - sliceStart;
+    const auto stereoAudio = sliceMainStereoBus (fullAudio, sliceStart, sliceLen);
+
+    const auto metrics = strategy.extract (stereoAudio, strategyOut, extractCfg);
 
     persistAudio    (cell, stereoAudio);
-    persistFeatures (cell, cfg.articulation, metrics, cfg.pdcSamples);
+    persistFeatures (cell, extractCfg.articulation, metrics, cellPdc);
 
     const auto id = cellId (cell);
     recordCellInManifest (id,

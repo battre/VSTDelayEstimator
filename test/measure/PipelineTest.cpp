@@ -25,13 +25,18 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
+#include <memory>
 
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_core/juce_core.h>
 
 #include <audio_plugin/hosting/HostedPluginManager.h>
-#include <audio_plugin/measure/Pipeline.h>
 #include <audio_plugin/io/YamlIO.h>
+#include <audio_plugin/measure/Pipeline.h>
+#include <audio_plugin/measure/Strategies.h>
 #include <audio_plugin/schemas/Articulation.h>
 #include <audio_plugin/schemas/Manifest.h>
 
@@ -70,6 +75,135 @@ vstdelayest::schemas::Articulation makeSustain (const std::string& name,
     a.range = PlayableRange { low, high, step };
     return a;
 }
+
+/** Minimal 16-output mock AudioPluginInstance for Pipeline unit tests.
+ *  - Outputs a 440 Hz sine at amplitude 0.5 on channels 0–1 while a
+ *    measurement note (>= 48) is held; leaves channels 2–15 silent.
+ *  - Starts with 0 latency and updates its reported latency when it receives
+ *    keyswitch note-on events (note 24 → 128 samples, note 25 → 512 samples). */
+class MockMultiOutPlugin final : public juce::AudioPluginInstance
+{
+public:
+    MockMultiOutPlugin()
+        : juce::AudioPluginInstance (
+              BusesProperties().withOutput ("Out", juce::AudioChannelSet::discreteChannels (16), true))
+    {
+        setLatencySamples (0);
+    }
+
+    const juce::String getName() const override { return "MockMultiOut"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name             = "MockMultiOut";
+        d.pluginFormatName = "MockFormat";
+        d.isInstrument     = true;
+        d.numOutputChannels = 16;
+    }
+
+    void prepareToPlay (double sampleRate, int) override
+    {
+        sr    = sampleRate > 0.0 ? sampleRate : 48'000.0;
+        phase = 0.0;
+    }
+    void releaseResources() override {}
+
+    void processBlock (juce::AudioBuffer<float>& buffer,
+                       juce::MidiBuffer&         midi) override
+    {
+        buffer.clear();
+        const int numSamples = buffer.getNumSamples();
+        auto it = midi.cbegin();
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            while (it != midi.cend() && (*it).samplePosition <= i)
+            {
+                const auto msg = (*it).getMessage();
+                if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                {
+                    heldNotes = 0;
+                }
+                else if (msg.isNoteOn())
+                {
+                    const int note = msg.getNoteNumber();
+                    if (note == 24)
+                        setLatencySamples (128);
+                    else if (note == 25)
+                        setLatencySamples (512);
+                    else if (note >= 48)
+                        ++heldNotes;
+                }
+                else if (msg.isNoteOff())
+                {
+                    if (msg.getNoteNumber() >= 48 && heldNotes > 0)
+                        --heldNotes;
+                }
+                ++it;
+            }
+
+            if (heldNotes > 0)
+            {
+                const float sample = 0.5f * std::sin (static_cast<float> (phase));
+                phase += 2.0 * juce::MathConstants<double>::pi * 440.0 / sr;
+                if (buffer.getNumChannels() > 0) buffer.setSample (0, i, sample);
+                if (buffer.getNumChannels() > 1) buffer.setSample (1, i, sample);
+            }
+        }
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+private:
+    double sr        { 48'000.0 };
+    double phase     { 0.0 };
+    int    heldNotes { 0 };
+};
+
+class MockPluginFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "MockFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& fileOrIdentifier) override
+    {
+        return fileOrIdentifier.startsWith ("mock://");
+    }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&,
+                              const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription& desc,
+                               double,
+                               int,
+                               PluginCreationCallback callback) override
+    {
+        if (desc.pluginFormatName == "MockFormat")
+            callback (std::make_unique<MockMultiOutPlugin>(), {});
+        else
+            callback (nullptr, "unsupported format");
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override
+    {
+        return false;
+    }
+};
 
 }  // namespace
 
@@ -114,6 +248,157 @@ TEST (Pipeline, RunWithMissingPluginIdFinishesWithoutHang)
     // plugin instance was missing.
     EXPECT_EQ (p.doneCells,   0);
     EXPECT_EQ (p.failedCells, 0);
+}
+
+// ── Always-on: Bug 1.2 (multi-out stereo trim + dynamic PDC) ─────────────────
+
+TEST (Pipeline, SliceMainStereoBusMatchesStereoMetricsOnMultiOutBuffer)
+{
+    using namespace vstdelayest;
+
+    constexpr int sr = 48'000;
+    const auto art   = makeSustain ("sustain", 60, 60, 1);
+
+    measure::Cell cell;
+    cell.articulationName = art.name;
+    cell.midiNote         = 60;
+    cell.velocity         = 80;
+    cell.repetitionIndex  = 0;
+
+    measure::StrategyConfig cfg;
+    cfg.articulation = art;
+    cfg.sampleRate   = sr;
+    cfg.pdcSamples   = 0;
+
+    const auto strategy = measure::makeStrategy (art.type);
+    const auto prepared = strategy->prepare (cell, cfg);
+
+    // Prepend a 1000-sample prefix, then fill [noteOn, noteOff) with a 440 Hz
+    // sine at amplitude 0.5 on channels 0–1.  Channels 2–15 remain silent.
+    constexpr int prefixSamples = 1'000;
+    const int fullLen           = prefixSamples + prepared.totalSamples;
+
+    juce::AudioBuffer<float> stereoFull (2, fullLen);
+    juce::AudioBuffer<float> multiOutFull (16, fullLen);
+    stereoFull.clear();
+    multiOutFull.clear();
+
+    const int onIdx  = prefixSamples + prepared.measurementNoteOnSample;
+    const int offIdx = prefixSamples + prepared.measurementNoteOffSample;
+    for (int i = onIdx; i < offIdx && i < fullLen; ++i)
+    {
+        const float s = 0.5f * std::sin (
+            2.0f * juce::MathConstants<float>::pi * 440.0f
+            * static_cast<float> (i - onIdx) / static_cast<float> (sr));
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            stereoFull.setSample (ch, i, s);
+            multiOutFull.setSample (ch, i, s);
+        }
+    }
+
+    const auto trimmedStereo   = measure::sliceMainStereoBus (stereoFull,   prefixSamples, prepared.totalSamples);
+    const auto trimmedMultiOut = measure::sliceMainStereoBus (multiOutFull, prefixSamples, prepared.totalSamples);
+
+    ASSERT_EQ (trimmedStereo.getNumChannels(),   2);
+    ASSERT_EQ (trimmedMultiOut.getNumChannels(), 2);
+    ASSERT_EQ (trimmedMultiOut.getNumSamples(),  prepared.totalSamples);
+
+    const auto mStereo   = strategy->extract (trimmedStereo,   prepared, cfg);
+    const auto mMultiOut = strategy->extract (trimmedMultiOut, prepared, cfg);
+
+    ASSERT_TRUE (mStereo.sustainLevelDbfs.has_value());
+    ASSERT_TRUE (mMultiOut.sustainLevelDbfs.has_value());
+    EXPECT_NEAR (*mMultiOut.sustainLevelDbfs, *mStereo.sustainLevelDbfs, 1e-4f);
+    EXPECT_NEAR (*mMultiOut.sustainLevelDbfs, -9.03f, 0.1f);
+
+    ASSERT_TRUE (mStereo.peakDbfs.has_value());
+    ASSERT_TRUE (mMultiOut.peakDbfs.has_value());
+    EXPECT_NEAR (*mMultiOut.peakDbfs, *mStereo.peakDbfs, 1e-4f);
+
+    EXPECT_EQ (mMultiOut.timeToThresholdMs,        mStereo.timeToThresholdMs);
+    EXPECT_EQ (mMultiOut.timeToNinetyPctSustainMs, mStereo.timeToNinetyPctSustainMs);
+    EXPECT_EQ (mMultiOut.timeToSilenceMs,          mStereo.timeToSilenceMs);
+    EXPECT_EQ (mMultiOut.sustainOnsetMsByDetector, mStereo.sustainOnsetMsByDetector);
+}
+
+TEST (Pipeline, MultiOutPluginNotAttenuatedAndDynamicPdcCaptured)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<MockPluginFormat>());
+    mgr.prepareToPlay (48'000.0, 64);
+
+    juce::PluginDescription desc;
+    desc.name              = "MockMultiOut";
+    desc.pluginFormatName  = "MockFormat";
+    desc.fileOrIdentifier  = "mock://multiout";
+    desc.isInstrument      = true;
+    desc.numOutputChannels = 16;
+
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    // Two articulations whose keyswitch prefixes trigger different PDC values
+    // (128 samples for art1 via note 24, 512 samples for art2 via note 25).
+    auto art1 = makeSustain ("art_ks24", 60, 60, 1);
+    art1.prefix.events.push_back (schemas::NoteEvent { 1, 24, 100, 10, {} });
+    art1.prefix.settleMs = 20;
+
+    auto art2 = makeSustain ("art_ks25", 60, 60, 1);
+    art2.prefix.events.push_back (schemas::NoteEvent { 1, 25, 100, 10, {} });
+    art2.prefix.settleMs = 20;
+
+    measure::Pipeline::Settings s;
+    s.outDir                                = tmp.root().getChildFile ("run");
+    s.measurementDefaults.velocities        = { 80 };
+    s.measurementDefaults.repetitions       = 1;
+    s.measurementDefaults.warmupRepetitions = 0;
+    s.articulations                         = { art1, art2 };
+    s.pluginId                              = pluginId;
+    s.pluginName                            = "MockMultiOut";
+
+    measure::Pipeline pipe (s, mgr);
+    ASSERT_EQ (pipe.cells().size(), 2u);
+    pipe.runSynchronously();
+
+    const auto p = pipe.snapshotProgress();
+    EXPECT_TRUE (p.finished);
+    EXPECT_EQ   (p.doneCells,   2);
+    EXPECT_EQ   (p.failedCells, 0);
+
+    // Manifest should persist the updated PDC (not stale 0 from before render).
+    const auto manifestFile = s.outDir.getChildFile ("manifest.yaml");
+    ASSERT_TRUE (manifestFile.existsAsFile());
+    const auto m = io::YamlIO::load (manifestFile).as<schemas::Manifest>();
+    ASSERT_EQ (m.cells.size(), 2u);
+    EXPECT_EQ (m.pdcSamples, 512);
+
+    // Verify per-cell PDC and unattenuated sustain level (~ -9.03 dBFS for
+    // 0.5-amplitude stereo sine; would be ~ -18.06 dBFS if averaged over 16 ch).
+    juce::WavAudioFormat wavFormat;
+    const int expectedPdc[2] = { 128, 512 };
+    for (std::size_t i = 0; i < 2; ++i)
+    {
+        const auto wavFile  = s.outDir.getChildFile (juce::String (m.cells[i].audioPath));
+        const auto featFile = s.outDir.getChildFile (juce::String (m.cells[i].featuresPath));
+        ASSERT_TRUE (wavFile.existsAsFile());
+        ASSERT_TRUE (featFile.existsAsFile());
+
+        std::unique_ptr<juce::AudioFormatReader> reader (
+            wavFormat.createReaderFor (wavFile.createInputStream().release(), true));
+        ASSERT_NE (reader, nullptr);
+        EXPECT_EQ (reader->numChannels, 2u);
+
+        const auto node = io::YamlIO::load (featFile);
+        EXPECT_EQ (node["pdc_samples"].as<int>(), expectedPdc[i]);
+
+        const auto sustainDbfs = node["metrics"]["sustain_level_dbfs"].as<float>();
+        EXPECT_NEAR (sustainDbfs, -9.03f, 0.15f);
+    }
+
+    mgr.unloadPlugin (pluginId);
 }
 
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────
