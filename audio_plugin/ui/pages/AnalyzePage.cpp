@@ -872,19 +872,22 @@ void AnalyzePage::browseRunDir()
         app::utf8 (u8"Pick a run directory…"),
         currentRunDir().exists() ? currentRunDir() : project.root(),
         "*");
+    juce::Component::SafePointer<AnalyzePage> safeThis (this);
     runDirChooser->launchAsync (
         juce::FileBrowserComponent::openMode
             | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& fc)
+        [safeThis] (const juce::FileChooser& fc)
         {
+            if (safeThis == nullptr)
+                return;
             const auto dir = fc.getResult();
             if (dir.getFullPathName().isEmpty())
                 return;
-            runDirEditor.setText (dir.getFullPathName(), juce::dontSendNotification);
-            rows.clear();
-            clearAudioCache();
-            table.updateContent();
-            refreshState();
+            safeThis->runDirEditor.setText (dir.getFullPathName(), juce::dontSendNotification);
+            safeThis->rows.clear();
+            safeThis->clearAudioCache();
+            safeThis->table.updateContent();
+            safeThis->refreshState();
         });
 }
 

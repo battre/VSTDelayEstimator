@@ -19,6 +19,8 @@
 // Covers the cache-file path, cache load/save round-trip, and graceful
 // behaviour on a missing cache file.
 
+#include <atomic>
+
 #include <gtest/gtest.h>
 
 #include <juce_core/juce_core.h>
@@ -58,4 +60,60 @@ TEST (PluginScanner, IsScanningStartsFalse)
     juce::KnownPluginList list;
     vstdelayest::hosting::PluginScanner scanner (list, fmt);
     EXPECT_FALSE (scanner.isScanning());
+}
+
+TEST (PluginScanner, StartAndStopScanRepeatedlyIsSafe)
+{
+    juce::AudioPluginFormatManager fmt;
+    juce::KnownPluginList list;
+    vstdelayest::hosting::PluginScanner scanner (list, fmt);
+
+    std::atomic<int> progressCalls { 0 };
+    std::atomic<int> completeCalls { 0 };
+    scanner.onProgress = [&] (float) { ++progressCalls; };
+    scanner.onComplete = [&] { ++completeCalls; };
+
+    for (int i = 0; i < 3; ++i)
+    {
+        scanner.startScan();
+        ASSERT_TRUE (scanner.waitForThreadToExit (2000));
+        scanner.stopScan();
+        EXPECT_FALSE (scanner.isScanning());
+    }
+}
+
+TEST (PluginScanner, DestructionWhileCallbacksQueuedIsSafe)
+{
+    std::atomic<int> callCount { 0 };
+    {
+        juce::AudioPluginFormatManager fmt;
+        juce::KnownPluginList list;
+        vstdelayest::hosting::PluginScanner scanner (list, fmt);
+        scanner.onComplete = [&] { ++callCount; };
+
+        scanner.startScan();
+        ASSERT_TRUE (scanner.waitForThreadToExit (2000));
+        // Both scanner and list are destroyed here while the completion
+        // callAsync may still be queued on the message thread.
+    }
+    EXPECT_EQ (callCount.load(), 0);
+}
+
+TEST (PluginScanner, SingleFileScanUnsupportedExtensionExitsCleanly)
+{
+    juce::AudioPluginFormatManager fmt;
+    juce::KnownPluginList list;
+    vstdelayest::hosting::PluginScanner scanner (list, fmt);
+
+    const auto tmpFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getNonexistentChildFile ("vstdelayest_unsupported_", ".txt");
+    ASSERT_TRUE (tmpFile.replaceWithText ("not a plugin"));
+
+    scanner.startSingleFileScan (tmpFile);
+    ASSERT_TRUE (scanner.waitForThreadToExit (2000));
+    scanner.stopScan();
+    EXPECT_FALSE (scanner.isScanning());
+    EXPECT_EQ (list.getNumTypes(), 0);
+
+    tmpFile.deleteFile();
 }

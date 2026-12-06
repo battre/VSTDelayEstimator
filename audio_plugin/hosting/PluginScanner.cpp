@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <vector>
 
 #include <juce_events/juce_events.h>
 
@@ -223,6 +224,65 @@ void scanFormatInProcess (juce::KnownPluginList&    list,
     }
 }
 
+void postScannerAddTypes (std::shared_ptr<std::atomic<bool>>    guard,
+                          juce::KnownPluginList*                listPtr,
+                          std::vector<juce::PluginDescription>  descs)
+{
+    juce::MessageManager::callAsync (
+        [g = std::move (guard), listPtr, items = std::move (descs)]
+        {
+            if (g == nullptr || ! g->load (std::memory_order_acquire))
+                return;
+            for (const auto& d : items)
+                listPtr->addType (d);
+        });
+}
+
+void postScannerAddToBlacklist (std::shared_ptr<std::atomic<bool>> guard,
+                                juce::KnownPluginList*             listPtr,
+                                juce::StringArray                  files)
+{
+    juce::MessageManager::callAsync (
+        [g = std::move (guard), listPtr, items = std::move (files)]
+        {
+            if (g == nullptr || ! g->load (std::memory_order_acquire))
+                return;
+            for (const auto& f : items)
+                listPtr->addToBlacklist (f);
+        });
+}
+
+void postScannerProgress (std::shared_ptr<std::atomic<bool>> guard,
+                          std::function<void (float)>        cb,
+                          float                              progress)
+{
+    juce::MessageManager::callAsync (
+        [g = std::move (guard), callback = std::move (cb), progress]
+        {
+            if (g == nullptr || ! g->load (std::memory_order_acquire))
+                return;
+            if (callback)
+                callback (progress);
+        });
+}
+
+void postScannerComplete (std::shared_ptr<std::atomic<bool>> guard,
+                          juce::KnownPluginList*             listPtr,
+                          std::function<void()>              cb,
+                          bool                               saveCache)
+{
+    juce::MessageManager::callAsync (
+        [g = std::move (guard), listPtr, callback = std::move (cb), saveCache]
+        {
+            if (g == nullptr || ! g->load (std::memory_order_acquire))
+                return;
+            if (saveCache)
+                PluginScanner::saveCacheToDiskFrom (*listPtr);
+            if (callback)
+                callback();
+        });
+}
+
 }  // namespace
 
 PluginScanner::PluginScanner (juce::KnownPluginList&          list,
@@ -242,7 +302,13 @@ void PluginScanner::startScan()
 {
     if (isThreadRunning())
         return;
-    singleFileToScan = juce::File();   // make sure run() takes the full-scan branch
+    if (callbackGuard != nullptr)
+        callbackGuard->store (false, std::memory_order_release);
+    singleFileToScan    = juce::File();   // make sure run() takes the full-scan branch
+    initialListSnapshot = knownList.createXml();
+    activeProgressCb    = onProgress;
+    activeCompleteCb    = onComplete;
+    callbackGuard       = std::make_shared<std::atomic<bool>> (true);
     startThread (juce::Thread::Priority::background);
 }
 
@@ -250,12 +316,21 @@ void PluginScanner::startSingleFileScan (const juce::File& pluginFile)
 {
     if (isThreadRunning())
         return;
-    singleFileToScan = pluginFile;
+    if (callbackGuard != nullptr)
+        callbackGuard->store (false, std::memory_order_release);
+    singleFileToScan    = pluginFile;
+    initialListSnapshot.reset();
+    activeProgressCb    = onProgress;
+    activeCompleteCb    = onComplete;
+    callbackGuard       = std::make_shared<std::atomic<bool>> (true);
     startThread (juce::Thread::Priority::background);
 }
 
 void PluginScanner::stopScan()
 {
+    if (callbackGuard != nullptr)
+        callbackGuard->store (false, std::memory_order_release);
+
     if (isThreadRunning())
     {
         signalThreadShouldExit();
@@ -291,14 +366,23 @@ void PluginScanner::loadCacheFromDiskInto (juce::KnownPluginList& list)
 
 void PluginScanner::saveCacheToDisk() const
 {
+    saveCacheToDiskFrom (knownList);
+}
+
+void PluginScanner::saveCacheToDiskFrom (const juce::KnownPluginList& list)
+{
     const auto cacheFile = getScanCacheFile();
     cacheFile.getParentDirectory().createDirectory();
-    if (const auto xml = knownList.createXml())
+    if (const auto xml = list.createXml())
         xml->writeTo (cacheFile);
 }
 
 void PluginScanner::run()
 {
+    const auto guard      = callbackGuard;
+    const auto progressCb = activeProgressCb;
+    const auto completeCb = activeCompleteCb;
+
     // ── Single-file mode ────────────────────────────────────────────────────
     // Set by `startSingleFileScan`; one file in, one or zero PluginDescriptions
     // out, no directory walk.  Goes through the same OOP worker so a crashing
@@ -319,7 +403,7 @@ void PluginScanner::run()
         {
             juce::Logger::writeToLog ("PluginScanner: unsupported plugin file type "
                                         + file.getFullPathName());
-            juce::MessageManager::callAsync ([cb = onComplete] { if (cb) cb(); });
+            postScannerComplete (guard, &knownList, completeCb, /*saveCache*/ false);
             return;
         }
 
@@ -331,19 +415,23 @@ void PluginScanner::run()
             if (coord->scanFile (formatName, file.getFullPathName(), resultXml))
             {
                 auto descs = parseScanResults (resultXml);
+                std::vector<juce::PluginDescription> batch;
+                batch.reserve (static_cast<std::size_t> (descs.size()));
                 for (auto* d : descs)
-                    knownList.addType (*d);
+                    batch.push_back (*d);
+                if (! batch.empty())
+                    postScannerAddTypes (guard, &knownList, std::move (batch));
                 juce::Logger::writeToLog ("PluginScanner: added "
                                             + juce::String (descs.size())
                                             + " types from " + file.getFullPathName());
             }
             else
             {
-                knownList.addToBlacklist (file.getFullPathName());
+                postScannerAddToBlacklist (guard, &knownList,
+                                           juce::StringArray { file.getFullPathName() });
                 juce::Logger::writeToLog ("PluginScanner: worker died on "
                                             + file.getFullPathName() + " — blacklisted");
             }
-            saveCacheToDisk();
         }
         else
         {
@@ -351,7 +439,8 @@ void PluginScanner::run()
                                         "safely scan " + file.getFullPathName());
         }
 
-        juce::MessageManager::callAsync ([cb = onComplete] { if (cb) cb(); });
+        postScannerComplete (guard, &knownList, completeCb,
+                             /*saveCache*/ coord != nullptr && ! threadShouldExit());
         return;
     }
 
@@ -371,17 +460,26 @@ void PluginScanner::run()
 
     if (numFormatsToScan == 0)
     {
-        juce::MessageManager::callAsync ([cb = onComplete] { if (cb) cb(); });
+        postScannerComplete (guard, &knownList, completeCb, /*saveCache*/ false);
         return;
     }
+
+    // Work against a thread-local copy of KnownPluginList so `knownList` is
+    // only ever read and mutated on the message thread.
+    juce::KnownPluginList localList;
+    if (initialListSnapshot != nullptr)
+        localList.recreateFromXml (*initialListSnapshot);
 
     const auto pedalFile = getDeadMansPedalFile();
     pedalFile.getParentDirectory().createDirectory();
 
     // Apply any existing dead-man's-pedal entries up-front so previous
     // crashers stay skipped.
-    for (const auto& crashed : readBlacklist (pedalFile))
-        knownList.addToBlacklist (crashed);
+    const auto existingBlacklist = readBlacklist (pedalFile);
+    for (const auto& crashed : existingBlacklist)
+        localList.addToBlacklist (crashed);
+    if (! existingBlacklist.isEmpty())
+        postScannerAddToBlacklist (guard, &knownList, existingBlacklist);
 
     juce::File workerExe;
     auto coord = launchWorker (workerExe);
@@ -405,14 +503,29 @@ void PluginScanner::run()
                 )
                 continue;
 
-            scanFormatInProcess (knownList, *fmt, pedalFile, *this,
-                                  [cb = onProgress] (float p)
+            scanFormatInProcess (localList, *fmt, pedalFile, *this,
+                                  [guard, progressCb] (float p)
                                   {
-                                      juce::MessageManager::callAsync ([p, cb] { if (cb) cb (p); });
+                                      postScannerProgress (guard, progressCb, p);
                                   },
                                   static_cast<float> (formatsScanned) / static_cast<float> (numFormatsToScan),
                                   1.0f / static_cast<float> (numFormatsToScan));
             ++formatsScanned;
+        }
+
+        if (! threadShouldExit())
+        {
+            const auto types = localList.getTypes();
+            std::vector<juce::PluginDescription> discovered;
+            discovered.reserve (static_cast<std::size_t> (types.size()));
+            for (const auto& t : types)
+                discovered.push_back (t);
+            if (! discovered.empty())
+                postScannerAddTypes (guard, &knownList, std::move (discovered));
+
+            const auto blacklisted = localList.getBlacklistedFiles();
+            if (! blacklisted.isEmpty())
+                postScannerAddToBlacklist (guard, &knownList, blacklisted);
         }
     }
     else
@@ -440,8 +553,8 @@ void PluginScanner::run()
                 if (threadShouldExit())
                     break;
 
-                if (knownList.getBlacklistedFiles().contains (fileOrId)
-                    || knownList.isListingUpToDate (fileOrId, *fmt))
+                if (localList.getBlacklistedFiles().contains (fileOrId)
+                    || localList.isListingUpToDate (fileOrId, *fmt))
                 {
                     ++doneInFormat;
                     continue;
@@ -461,8 +574,15 @@ void PluginScanner::run()
                 if (coord->scanFile (name, fileOrId, resultXml))
                 {
                     auto descs = parseScanResults (resultXml);
+                    std::vector<juce::PluginDescription> batch;
+                    batch.reserve (static_cast<std::size_t> (descs.size()));
                     for (auto* d : descs)
-                        knownList.addType (*d);
+                    {
+                        localList.addType (*d);
+                        batch.push_back (*d);
+                    }
+                    if (! batch.empty())
+                        postScannerAddTypes (guard, &knownList, std::move (batch));
 
                     auto bl = readBlacklist (pedalFile);
                     bl.removeString (fileOrId);
@@ -470,7 +590,8 @@ void PluginScanner::run()
                 }
                 else
                 {
-                    knownList.addToBlacklist (fileOrId);
+                    localList.addToBlacklist (fileOrId);
+                    postScannerAddToBlacklist (guard, &knownList, juce::StringArray { fileOrId });
                     juce::Logger::writeToLog ("PluginScanner: worker died on "
                                                 + fileOrId + " — blacklisted");
 
@@ -488,9 +609,7 @@ void PluginScanner::run()
                 const float overall = (static_cast<float> (formatsScanned)
                                           + static_cast<float> (doneInFormat) / static_cast<float> (totalFiles))
                                         / static_cast<float> (numFormatsToScan);
-                juce::MessageManager::callAsync (
-                    [p = juce::jmin (overall, 1.0f), cb = onProgress]
-                    { if (cb) cb (p); });
+                postScannerProgress (guard, progressCb, juce::jmin (overall, 1.0f));
             }
 
             if (coord == nullptr)
@@ -500,10 +619,7 @@ void PluginScanner::run()
         }
     }
 
-    if (! threadShouldExit())
-        saveCacheToDisk();
-
-    juce::MessageManager::callAsync ([cb = onComplete] { if (cb) cb(); });
+    postScannerComplete (guard, &knownList, completeCb, /*saveCache*/ ! threadShouldExit());
 }
 
 }  // namespace vstdelayest::hosting

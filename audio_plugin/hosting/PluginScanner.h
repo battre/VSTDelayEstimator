@@ -16,7 +16,9 @@
  */
 #pragma once
 
+#include <atomic>
 #include <functional>
+#include <memory>
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_core/juce_core.h>
@@ -81,6 +83,9 @@ public:
     /** Persist the current KnownPluginList to the cache file. */
     void saveCacheToDisk() const;
 
+    /** Static variant — persists @a list to the scan cache file. */
+    static void saveCacheToDiskFrom (const juce::KnownPluginList& list);
+
     /** Path of the persisted scan cache (under userApplicationDataDirectory). */
     [[nodiscard]] static juce::File getScanCacheFile();
 
@@ -98,7 +103,23 @@ private:
 
     /** Set by `startSingleFileScan` before `startThread`.  Empty means
      *  "scan default locations" (the full-scan path). */
-    juce::File                      singleFileToScan;
+    juce::File                         singleFileToScan;
+
+    /** Shared cancellation flag for message-thread `callAsync` dispatches.
+     *  Created fresh on each scan start and set to `false` in `stopScan()` /
+     *  `~PluginScanner()` so queued callbacks never touch `knownList` or
+     *  caller callbacks after cancellation or destruction. */
+    std::shared_ptr<std::atomic<bool>> callbackGuard;
+
+    /** Snapshot of `knownList` captured on the message thread before starting
+     *  a full scan, so `run()` never reads or mutates `knownList` directly
+     *  from the background thread. */
+    std::unique_ptr<juce::XmlElement>  initialListSnapshot;
+
+    /** Snapshots of `onProgress` / `onComplete` captured on the message
+     *  thread before starting the scan thread. */
+    std::function<void (float)>        activeProgressCb;
+    std::function<void()>              activeCompleteCb;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PluginScanner)
 };

@@ -148,14 +148,17 @@ void WelcomePage::launchNewProjectChooser()
         juce::File::getSpecialLocation (juce::File::userHomeDirectory),
         "*");
 
+    juce::Component::SafePointer<WelcomePage> safeThis (this);
     fileChooser->launchAsync (
         juce::FileBrowserComponent::openMode
             | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& fc)
+        [safeThis] (const juce::FileChooser& fc)
         {
+            if (safeThis == nullptr)
+                return;
             const auto dir = fc.getResult();
-            if (dir.getFullPathName().isNotEmpty() && onNewProjectChosen)
-                onNewProjectChosen (dir);
+            if (dir.getFullPathName().isNotEmpty() && safeThis->onNewProjectChosen)
+                safeThis->onNewProjectChosen (dir);
         });
 }
 
@@ -166,14 +169,17 @@ void WelcomePage::launchOpenProjectChooser()
         juce::File::getSpecialLocation (juce::File::userHomeDirectory),
         "*");
 
+    juce::Component::SafePointer<WelcomePage> safeThis (this);
     fileChooser->launchAsync (
         juce::FileBrowserComponent::openMode
             | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& fc)
+        [safeThis] (const juce::FileChooser& fc)
         {
+            if (safeThis == nullptr)
+                return;
             const auto dir = fc.getResult();
-            if (dir.exists() && onOpenProjectChosen)
-                onOpenProjectChosen (dir);
+            if (dir.exists() && safeThis->onOpenProjectChosen)
+                safeThis->onOpenProjectChosen (dir);
         });
 }
 
@@ -184,35 +190,48 @@ void WelcomePage::launchDuplicateFlow()
         juce::File::getSpecialLocation (juce::File::userHomeDirectory),
         "*");
 
+    juce::Component::SafePointer<WelcomePage> safeThis (this);
     fileChooser->launchAsync (
         juce::FileBrowserComponent::openMode
             | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& fcSrc)
+        [safeThis] (const juce::FileChooser& fcSrc)
         {
+            if (safeThis == nullptr)
+                return;
             const auto source = fcSrc.getResult();
             if (! source.isDirectory()
                 || ! source.getChildFile ("project.yaml").existsAsFile())
                 return;
 
-            // Second prompt: destination.  Async-on-async — keep the chooser
-            // alive by reassigning the unique_ptr.
-            fileChooser = std::make_unique<juce::FileChooser> (
-                app::utf8 (u8"Pick a destination directory for the duplicate…"),
-                source.getParentDirectory(),
-                "*");
+            const bool includeRuns = safeThis->includeRunsToggle.getToggleState();
 
-            const bool includeRuns = includeRunsToggle.getToggleState();
-            fileChooser->launchAsync (
-                juce::FileBrowserComponent::saveMode
-                    | juce::FileBrowserComponent::canSelectDirectories,
-                [this, source, includeRuns] (const juce::FileChooser& fcDst)
-                {
-                    const auto destination = fcDst.getResult();
-                    if (destination.getFullPathName().isEmpty())
-                        return;
-                    if (onDuplicateProjectChosen)
-                        onDuplicateProjectChosen (source, destination, includeRuns);
-                });
+            // Defer launching the second FileChooser onto the next message-loop
+            // tick so overwriting `fileChooser` does not destroy the currently
+            // executing FileChooser and its callback captures in place.
+            juce::MessageManager::callAsync ([safeThis, source, includeRuns]
+            {
+                if (safeThis == nullptr)
+                    return;
+
+                safeThis->fileChooser = std::make_unique<juce::FileChooser> (
+                    app::utf8 (u8"Pick a destination directory for the duplicate…"),
+                    source.getParentDirectory(),
+                    "*");
+
+                safeThis->fileChooser->launchAsync (
+                    juce::FileBrowserComponent::saveMode
+                        | juce::FileBrowserComponent::canSelectDirectories,
+                    [safeThis, source, includeRuns] (const juce::FileChooser& fcDst)
+                    {
+                        if (safeThis == nullptr)
+                            return;
+                        const auto destination = fcDst.getResult();
+                        if (destination.getFullPathName().isEmpty())
+                            return;
+                        if (safeThis->onDuplicateProjectChosen)
+                            safeThis->onDuplicateProjectChosen (source, destination, includeRuns);
+                    });
+            });
         });
 }
 

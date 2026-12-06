@@ -63,7 +63,12 @@ PluginBrowser::~PluginBrowser()
 {
     manager.removeChangeListener (this);
     if (scanner != nullptr)
+    {
+        scanner->onProgress = nullptr;
+        scanner->onComplete = nullptr;
         scanner->stopScan();
+        scanner.reset();
+    }
 }
 
 void PluginBrowser::refreshFromKnownList()
@@ -105,15 +110,21 @@ void PluginBrowser::startScan()
 
     scanner->loadCacheFromDisk();   // pre-populate so we don't drop existing entries
 
-    scanner->onProgress = [this] (float p)
+    juce::Component::SafePointer<PluginBrowser> safeThis (this);
+    scanner->onProgress = [safeThis] (float p)
     {
-        statusLabel.setText (app::utf8 (u8"Scanning… ")
-                                + juce::String (juce::roundToInt (p * 100.0f)) + "%",
-                              juce::dontSendNotification);
+        if (safeThis == nullptr)
+            return;
+        safeThis->statusLabel.setText (app::utf8 (u8"Scanning… ")
+                                           + juce::String (juce::roundToInt (p * 100.0f)) + "%",
+                                       juce::dontSendNotification);
     };
-    scanner->onComplete = [this]
+    scanner->onComplete = [safeThis]
     {
-        refreshFromKnownList();
+        if (safeThis == nullptr)
+            return;
+        safeThis->refreshFromKnownList();
+        safeThis->scanButton.setEnabled (true);
     };
     scanButton.setEnabled (false);
     scanner->startScan();
@@ -165,30 +176,36 @@ void PluginBrowser::launchAddSinglePlugin()
         juce::File ("/Library/Audio/Plug-Ins"),
         "*.vst3;*.component");
 
+    juce::Component::SafePointer<PluginBrowser> safeThis (this);
     singlePluginChooser->launchAsync (
         juce::FileBrowserComponent::openMode
             | juce::FileBrowserComponent::canSelectFiles
             | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& fc)
+        [safeThis] (const juce::FileChooser& fc)
         {
+            if (safeThis == nullptr)
+                return;
+
             const auto file = fc.getResult();
             if (! file.exists())
                 return;
 
-            scanner = std::make_unique<hosting::PluginScanner> (
-                manager.getKnownPluginList(), manager.getFormatManager());
-            scanner->onComplete = [this]
+            safeThis->scanner = std::make_unique<hosting::PluginScanner> (
+                safeThis->manager.getKnownPluginList(), safeThis->manager.getFormatManager());
+            safeThis->scanner->onComplete = [safeThis]
             {
-                refreshFromKnownList();
-                scanButton     .setEnabled (true);
-                addSingleButton.setEnabled (true);
+                if (safeThis == nullptr)
+                    return;
+                safeThis->refreshFromKnownList();
+                safeThis->scanButton     .setEnabled (true);
+                safeThis->addSingleButton.setEnabled (true);
             };
-            scanButton     .setEnabled (false);
-            addSingleButton.setEnabled (false);
-            statusLabel.setText (app::utf8 (u8"Adding ") + file.getFileName()
-                                    + app::utf8 (u8"…"),
-                                  juce::dontSendNotification);
-            scanner->startSingleFileScan (file);
+            safeThis->scanButton     .setEnabled (false);
+            safeThis->addSingleButton.setEnabled (false);
+            safeThis->statusLabel.setText (app::utf8 (u8"Adding ") + file.getFileName()
+                                               + app::utf8 (u8"…"),
+                                           juce::dontSendNotification);
+            safeThis->scanner->startSingleFileScan (file);
         });
 }
 

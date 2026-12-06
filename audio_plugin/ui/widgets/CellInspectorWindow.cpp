@@ -2821,38 +2821,41 @@ private:
         addSustain (43, ClickSource::SustainSpectralFluxPeak,     SK::SpectralFluxPeak);
         addSustain (44, ClickSource::SustainPerceptualAttackTime, SK::PerceptualAttackTime);
 
+        juce::Component::SafePointer<CellInspectorView> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&playButton),
-                          [this] (int choice)
+                          [safeThis] (int choice)
         {
+            if (safeThis == nullptr)
+                return;
             switch (choice)
             {
-                case 1:  monitorMode = MonitorMode::Overlay; break;
-                case 2:  monitorMode = MonitorMode::ClickLeftInstrumentRight; break;
-                case 3:  monitorMode = MonitorMode::ClickRightInstrumentLeft; break;
-                case 10: clickSource = ClickSource::ManualAnchor;     break;
-                case 11: clickSource = ClickSource::Note1;            break;
-                case 12: clickSource = ClickSource::Note2;            break;
-                case 20: clickSource = ClickSource::AbsoluteThreshold;    break;
-                case 21: clickSource = ClickSource::PeakRelative;         break;
-                case 22: clickSource = ClickSource::RmsDerivative;        break;
-                case 23: clickSource = ClickSource::SpectralFlux;         break;
-                case 24: clickSource = ClickSource::Hfc;                  break;
-                case 25: clickSource = ClickSource::HpRmsDerivative;      break;
-                case 26: clickSource = ClickSource::PerceptualAttackTime; break;
-                case 30: clickSource = ClickSource::LegatoPitchArrival;          break;
-                case 31: clickSource = ClickSource::LegatoPitchDeparture;        break;
-                case 32: clickSource = ClickSource::LegatoPitchMidpointCrossing; break;
-                case 33: clickSource = ClickSource::LegatoPitchSlopePeak;        break;
-                case 34: clickSource = ClickSource::LegatoTargetedSpectralFlux;  break;
-                case 35: clickSource = ClickSource::LegatoHarmonicEnergyBalance; break;
-                case 40: clickSource = ClickSource::SustainPercentOfSustain;     break;
-                case 41: clickSource = ClickSource::SustainRmsDerivativePeak;    break;
-                case 42: clickSource = ClickSource::SustainPitchArrival;         break;
-                case 43: clickSource = ClickSource::SustainSpectralFluxPeak;     break;
-                case 44: clickSource = ClickSource::SustainPerceptualAttackTime; break;
+                case 1:  safeThis->monitorMode = MonitorMode::Overlay; break;
+                case 2:  safeThis->monitorMode = MonitorMode::ClickLeftInstrumentRight; break;
+                case 3:  safeThis->monitorMode = MonitorMode::ClickRightInstrumentLeft; break;
+                case 10: safeThis->clickSource = ClickSource::ManualAnchor;     break;
+                case 11: safeThis->clickSource = ClickSource::Note1;            break;
+                case 12: safeThis->clickSource = ClickSource::Note2;            break;
+                case 20: safeThis->clickSource = ClickSource::AbsoluteThreshold;    break;
+                case 21: safeThis->clickSource = ClickSource::PeakRelative;         break;
+                case 22: safeThis->clickSource = ClickSource::RmsDerivative;        break;
+                case 23: safeThis->clickSource = ClickSource::SpectralFlux;         break;
+                case 24: safeThis->clickSource = ClickSource::Hfc;                  break;
+                case 25: safeThis->clickSource = ClickSource::HpRmsDerivative;      break;
+                case 26: safeThis->clickSource = ClickSource::PerceptualAttackTime; break;
+                case 30: safeThis->clickSource = ClickSource::LegatoPitchArrival;          break;
+                case 31: safeThis->clickSource = ClickSource::LegatoPitchDeparture;        break;
+                case 32: safeThis->clickSource = ClickSource::LegatoPitchMidpointCrossing; break;
+                case 33: safeThis->clickSource = ClickSource::LegatoPitchSlopePeak;        break;
+                case 34: safeThis->clickSource = ClickSource::LegatoTargetedSpectralFlux;  break;
+                case 35: safeThis->clickSource = ClickSource::LegatoHarmonicEnergyBalance; break;
+                case 40: safeThis->clickSource = ClickSource::SustainPercentOfSustain;     break;
+                case 41: safeThis->clickSource = ClickSource::SustainRmsDerivativePeak;    break;
+                case 42: safeThis->clickSource = ClickSource::SustainPitchArrival;         break;
+                case 43: safeThis->clickSource = ClickSource::SustainSpectralFluxPeak;     break;
+                case 44: safeThis->clickSource = ClickSource::SustainPerceptualAttackTime; break;
                 default: return;
             }
-            refreshPlaybackSource();
+            safeThis->refreshPlaybackSource();
         });
     }
 
@@ -2922,26 +2925,29 @@ private:
         addSustain (204, SK::SpectralFluxPeak);
         addSustain (205, SK::PerceptualAttackTime);
 
+        juce::Component::SafePointer<CellInspectorView> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&onsetsButton),
-                          [this] (int choice)
+                          [safeThis] (int choice)
         {
+            if (safeThis == nullptr)
+                return;
             if (choice >= 1 && choice <= 7)
             {
                 const auto idx = static_cast<std::size_t> (choice - 1);
                 detectorVisible()[idx] = ! detectorVisible()[idx];
-                plot.setDetectorVisible (idx, detectorVisible()[idx]);
+                safeThis->plot.setDetectorVisible (idx, detectorVisible()[idx]);
             }
             else if (choice >= 101 && choice <= 106)
             {
                 const auto idx = static_cast<std::size_t> (choice - 101);
                 legatoDetectorVisible()[idx] = ! legatoDetectorVisible()[idx];
-                plot.setLegatoDetectorVisible (idx, legatoDetectorVisible()[idx]);
+                safeThis->plot.setLegatoDetectorVisible (idx, legatoDetectorVisible()[idx]);
             }
             else if (choice >= 201 && choice <= 205)
             {
                 const auto idx = static_cast<std::size_t> (choice - 201);
                 sustainDetectorVisible()[idx] = ! sustainDetectorVisible()[idx];
-                plot.setSustainDetectorVisible (idx, sustainDetectorVisible()[idx]);
+                safeThis->plot.setSustainDetectorVisible (idx, sustainDetectorVisible()[idx]);
             }
         });
     }

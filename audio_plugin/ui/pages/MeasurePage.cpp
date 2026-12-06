@@ -356,14 +356,17 @@ void MeasurePage::chooseOutDir()
     // for picking a directory.  saveMode triggers an NSSavePanel that
     // (despite the canSelectDirectories flag) only accepts a *file* path,
     // which is exactly the bug the user hit.
+    juce::Component::SafePointer<MeasurePage> safeThis (this);
     outDirChooser->launchAsync (
         juce::FileBrowserComponent::openMode
             | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& fc)
+        [safeThis] (const juce::FileChooser& fc)
         {
+            if (safeThis == nullptr)
+                return;
             const auto dir = fc.getResult();
             if (dir.getFullPathName().isNotEmpty())
-                outDirEditor.setText (dir.getFullPathName(), juce::dontSendNotification);
+                safeThis->outDirEditor.setText (dir.getFullPathName(), juce::dontSendNotification);
         });
 }
 

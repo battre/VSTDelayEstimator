@@ -1141,11 +1141,14 @@ void ArticulationsPage::launchImportDialog()
         project.root().getParentDirectory(),
         "*");
 
+    juce::Component::SafePointer<ArticulationsPage> safeThis (this);
     importChooser->launchAsync (
         juce::FileBrowserComponent::openMode
             | juce::FileBrowserComponent::canSelectDirectories,
-        [this] (const juce::FileChooser& fc)
+        [safeThis] (const juce::FileChooser& fc)
         {
+            if (safeThis == nullptr)
+                return;
             const auto sourceRoot = fc.getResult();
             if (! sourceRoot.isDirectory())
                 return;
@@ -1153,9 +1156,9 @@ void ArticulationsPage::launchImportDialog()
             // Refuse silently when the user picks the *current* project —
             // every YAML would be a same-name collision and the import
             // wouldn't add anything.
-            if (sourceRoot.getFullPathName() == project.root().getFullPathName())
+            if (sourceRoot.getFullPathName() == safeThis->project.root().getFullPathName())
             {
-                statusLabel.setText (
+                safeThis->statusLabel.setText (
                     app::utf8 (u8"That's this project — pick a different one to import from."),
                     juce::dontSendNotification);
                 return;
@@ -1163,13 +1166,16 @@ void ArticulationsPage::launchImportDialog()
 
             auto* picker = new ImportArticulationsList (
                 sourceRoot,
-                [this] (std::vector<juce::File> chosen)
-                { importArticulationFiles (chosen); });
+                [safeThis] (std::vector<juce::File> chosen)
+                {
+                    if (safeThis != nullptr)
+                        safeThis->importArticulationFiles (chosen);
+                });
 
             juce::DialogWindow::LaunchOptions opts;
             opts.dialogTitle                  = "Import articulations";
             opts.content.setOwned (picker);
-            opts.componentToCentreAround       = this;
+            opts.componentToCentreAround       = safeThis.getComponent();
             opts.escapeKeyTriggersCloseButton = true;
             opts.useNativeTitleBar             = true;
             opts.resizable                     = false;
