@@ -129,3 +129,68 @@ TEST (AppShell, RecentsUpdatedAfterCreate)
             foundInRecents = true;
     EXPECT_TRUE (foundInRecents);
 }
+
+TEST (AppShell, OpenProjectPreservesCurrentProjectOnFailure)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    app::AppShell shell (mgr);
+
+    const auto dirA = tmp.root().getChildFile ("projA");
+    ASSERT_TRUE (shell.createProject (dirA, "projA"));
+    ASSERT_TRUE (shell.hasProject());
+
+    EXPECT_FALSE (shell.openProject (tmp.root().getChildFile ("does-not-exist")));
+    ASSERT_TRUE  (shell.hasProject());
+    EXPECT_EQ    (shell.getProject()->data().name, "projA");
+}
+
+TEST (AppShell, ReopenClearsPreviousPagesAndSwitchesProject)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    app::AppShell shell (mgr);
+
+    const auto dirA = tmp.root().getChildFile ("projA");
+    const auto dirB = tmp.root().getChildFile ("projB");
+    ASSERT_TRUE (shell.createProject (dirA, "projA"));
+    ASSERT_TRUE (shell.createProject (dirB, "projB"));
+    ASSERT_TRUE (shell.openProject (dirA));
+
+    struct SentinelPage : juce::Component
+    {
+        explicit SentinelPage (bool& flag) : destroyed (flag) {}
+        ~SentinelPage() override { destroyed = true; }
+        bool& destroyed;
+    };
+
+    bool oldPageDestroyed = false;
+    shell.setStepPage (app::Step::Configure, std::make_unique<SentinelPage> (oldPageDestroyed));
+    EXPECT_FALSE (oldPageDestroyed);
+
+    ASSERT_TRUE (shell.openProject (dirB));
+    EXPECT_TRUE (oldPageDestroyed);
+    ASSERT_TRUE (shell.hasProject());
+    EXPECT_EQ   (shell.getProject()->data().name, "projB");
+    EXPECT_EQ   (shell.getCurrentStep(), app::Step::Configure);
+}
+
+TEST (AppShell, NavigateAndTeardownAcrossPagesIsSafe)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+
+    {
+        app::AppShell shell (mgr);
+        ASSERT_TRUE (shell.createProject (tmp.root().getChildFile ("p"), "p"));
+        shell.navigateTo (app::Step::Articulations);
+        EXPECT_EQ (shell.getCurrentStep(), app::Step::Articulations);
+        shell.navigateTo (app::Step::Analyze);
+        EXPECT_EQ (shell.getCurrentStep(), app::Step::Analyze);
+        shell.closeProject();
+        EXPECT_FALSE (shell.hasProject());
+    }
+}

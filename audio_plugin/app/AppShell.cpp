@@ -83,11 +83,12 @@ AppShell::~AppShell() = default;
 
 bool AppShell::openProject (const juce::File& dir)
 {
+    std::optional<project::Project> loaded;
     try
     {
-        auto loaded = project::ProjectIO::load (dir);
-        loaded.refresh();   // pick up YAMLs the user may have dropped in by hand
-        project = std::move (loaded);
+        auto p = project::ProjectIO::load (dir);
+        p.refresh();   // pick up YAMLs the user may have dropped in by hand
+        loaded = std::move (p);
     }
     catch (const std::exception& e)
     {
@@ -101,6 +102,11 @@ bool AppShell::openProject (const juce::File& dir)
         return false;
     }
 
+    // Tear down existing pages (including any open PluginEditorWindow
+    // referencing the previously-loaded AudioPluginInstance) before
+    // replacing `project` or unloading/restoring plugins.
+    clearPages();
+    project = std::move (*loaded);
     recents.add (dir);
 
     // Auto-restore the persisted plugin + patch so the user lands back where
@@ -158,10 +164,10 @@ bool AppShell::createProject (const juce::File& dir, const juce::String& name)
 
 void AppShell::closeProject()
 {
-    project.reset();
     sidebar.setProject (nullptr);
     sidebar.setVisible (false);
     clearPages();
+    project.reset();
 
     if (welcomePage != nullptr)
     {
@@ -196,12 +202,15 @@ void AppShell::navigateTo (Step s)
     if (auto* art = dynamic_cast<ui::pages::ArticulationsPage*> (currentPage);
         art != nullptr && art->isDirty())
     {
-        art->requestLeave ([this, commit] (bool proceed)
+        juce::Component::SafePointer<AppShell> safeShell (this);
+        art->requestLeave ([safeShell, commit] (bool proceed)
         {
+            if (safeShell == nullptr)
+                return;
             if (proceed)
                 commit();
             else
-                sidebar.setActiveStep (currentStep);  // restore sidebar highlight
+                safeShell->sidebar.setActiveStep (safeShell->currentStep);  // restore sidebar highlight
         });
         return;
     }
@@ -213,7 +222,11 @@ void AppShell::setStepPage (Step s, std::unique_ptr<juce::Component> page)
 {
     auto& slot = stepPages[stepIndex (s)];
     if (slot != nullptr)
+    {
+        if (visiblePage == slot.get())
+            visiblePage = nullptr;
         removeChildComponent (slot.get());
+    }
     slot = std::move (page);
     if (slot != nullptr)
     {

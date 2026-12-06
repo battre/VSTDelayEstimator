@@ -275,7 +275,12 @@ void ConfigurePage::openEditor()
     editorWindow.reset();
     editorWindow = std::make_unique<widgets::PluginEditorWindow> (
         currentDesc->name, *instance);
-    editorWindow->onCloseRequested = [this] { editorWindow.reset(); };
+    juce::Component::SafePointer<ConfigurePage> safeSelf (this);
+    editorWindow->onCloseRequested = [safeSelf]
+    {
+        if (safeSelf != nullptr)
+            safeSelf->editorWindow.reset();
+    };
 }
 
 void ConfigurePage::saveCurrentPatch()

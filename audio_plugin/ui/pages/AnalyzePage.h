@@ -179,14 +179,16 @@ private:
          *  legato detector re-run during slider drags. */
         std::vector<analysis::PitchFrame> pitchFrames;
     };
-    juce::AudioFormatManager                  audioFormats;
-    std::unordered_map<std::string, CachedCell> audioCache;  ///< keyed by absolute WAV path
-    /** Guards inserts / lookups into @ref audioCache when the parallel
-     *  per-cell pool is running.  Each CachedCell is only mutated during
-     *  its own creation; once it's been published into the map (under
-     *  the lock), no other thread touches it because cell keys are
-     *  unique per WAV. */
-    std::mutex                                  audioCacheMutex;
+    struct AudioCacheState
+    {
+        /** Guards inserts / lookups / clears on @ref entries when the
+         *  parallel per-cell pool is running.  Values are shared_ptr so
+         *  in-flight workers keep any fetched CachedCell alive even if
+         *  the map rehashes. */
+        std::mutex mutex;
+        std::unordered_map<std::string, std::shared_ptr<CachedCell>> entries;  ///< keyed by absolute WAV path
+    };
+    std::shared_ptr<AudioCacheState> audioCacheState { std::make_shared<AudioCacheState>() };
 
     void refreshOnsetGuideLabel();
     void refreshParamVisibility();
@@ -196,19 +198,19 @@ private:
     std::optional<measure::OnsetDetectorKind> currentDetectorKind() const;
     std::optional<measure::LegatoOnsetDetectorKind> currentLegatoDetectorKind() const;
     std::optional<measure::SustainOnsetDetectorKind> currentSustainDetectorKind() const;
-    std::optional<double> recomputeOnsetMs (const CachedCell& cell,
-                                              measure::OnsetDetectorKind kind,
-                                              const measure::OnsetDetectorConfig& cfg) const;
-    std::optional<double> recomputeLegatoOnsetMs (
+    static std::optional<double> recomputeOnsetMs (const CachedCell& cell,
+                                                   measure::OnsetDetectorKind kind,
+                                                   const measure::OnsetDetectorConfig& cfg);
+    static std::optional<double> recomputeLegatoOnsetMs (
         const CachedCell& cell,
         measure::LegatoOnsetDetectorKind kind,
         const measure::LegatoOnsetDetectorConfig& cfg,
-        int note1MidiNote, int note2MidiNote) const;
-    std::optional<double> recomputeSustainOnsetMs (
+        int note1MidiNote, int note2MidiNote);
+    static std::optional<double> recomputeSustainOnsetMs (
         const CachedCell& cell,
         measure::SustainOnsetDetectorKind kind,
         const measure::SustainOnsetDetectorConfig& cfg,
-        int midiNote, float sustainLevelDbfs) const;
+        int midiNote, float sustainLevelDbfs);
 
     juce::TableListBox table { "analyze", this };
     widgets::LogView   log;
@@ -302,14 +304,22 @@ private:
      *  recommendation write-back after the staleness-aware reload
      *  finishes.  Cleared as soon as the chained step runs. */
     bool                              runAnalysisPending { false };
-    std::atomic<int>                  reloadProgressDone  { 0 };
-    std::atomic<int>                  reloadProgressTotal { 0 };
+    struct ReloadProgress
+    {
+        std::atomic<int> done  { 0 };
+        std::atomic<int> total { 0 };
+    };
+    std::shared_ptr<ReloadProgress>   reloadProgress { std::make_shared<ReloadProgress>() };
     double                             progressFraction { 0.0 };
     std::unique_ptr<juce::ProgressBar> progressBar;
     juce::Label                       progressLabel;
     /** Drives the progress bar's caption (cell counter).  Polled by a
      *  Timer on the message thread; reset to 0/0 when no worker is alive. */
     void                              pollReloadProgress();
+    /** Cancel and join any in-flight ReloadJob. */
+    void                              stopReloadJob();
+    /** Stop any in-flight ReloadJob and clear the audio cache under lock. */
+    void                              clearAudioCache();
     /** Cancel any in-flight worker and start a new one.  Called by reload(). */
     void                              spawnReloadJob (ReloadSnapshot snap, int generation);
     void                              applyReloadOutput (ReloadOutput out, int generation);

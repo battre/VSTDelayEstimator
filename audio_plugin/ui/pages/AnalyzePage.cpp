@@ -459,7 +459,7 @@ AnalyzePage::AnalyzePage (project::Project& p)
             return;
         runDirEditor.setText (latest.getFullPathName(), juce::dontSendNotification);
         rows.clear();
-        audioCache.clear();
+        clearAudioCache();
         table.updateContent();
         refreshState();
         if (currentRunDir().isDirectory())
@@ -516,8 +516,6 @@ AnalyzePage::AnalyzePage (project::Project& p)
     sustainPicker.onChanged     = [this] { refreshOverrideStatus(); };
     sustainPicker.onSizeChanged = [this] { resized(); };
 
-    audioFormats.registerBasicFormats();
-
     auto& header = table.getHeader();
     header.addColumn ("Articulation",     kColName,     180);
     header.addColumn ("Type",             kColType,      80);
@@ -558,7 +556,7 @@ measure::OnsetDetectorConfig AnalyzePage::currentDetectorConfig() const
 
 std::optional<double> AnalyzePage::recomputeOnsetMs (const CachedCell& cell,
                                                        measure::OnsetDetectorKind kind,
-                                                       const measure::OnsetDetectorConfig& cfg) const
+                                                       const measure::OnsetDetectorConfig& cfg)
 {
     if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
         return std::nullopt;
@@ -594,7 +592,7 @@ std::optional<double> AnalyzePage::recomputeLegatoOnsetMs (
     const CachedCell& cell,
     measure::LegatoOnsetDetectorKind kind,
     const measure::LegatoOnsetDetectorConfig& cfg,
-    int note1MidiNote, int note2MidiNote) const
+    int note1MidiNote, int note2MidiNote)
 {
     if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
         return std::nullopt;
@@ -635,7 +633,7 @@ std::optional<double> AnalyzePage::recomputeSustainOnsetMs (
     const CachedCell& cell,
     measure::SustainOnsetDetectorKind kind,
     const measure::SustainOnsetDetectorConfig& cfg,
-    int midiNote, float sustainLevelDbfs) const
+    int midiNote, float sustainLevelDbfs)
 {
     if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
         return std::nullopt;
@@ -883,7 +881,7 @@ void AnalyzePage::browseRunDir()
                 return;
             runDirEditor.setText (dir.getFullPathName(), juce::dontSendNotification);
             rows.clear();
-            audioCache.clear();
+            clearAudioCache();
             table.updateContent();
             refreshState();
         });
@@ -901,9 +899,15 @@ void AnalyzePage::browseRunDir()
 class AnalyzePage::ReloadJob : public juce::Thread
 {
 public:
-    ReloadJob (AnalyzePage& parent, ReloadSnapshot snap, int gen)
+    ReloadJob (ReloadSnapshot snap,
+               std::shared_ptr<AudioCacheState> cache,
+               std::shared_ptr<ReloadProgress> progress,
+               std::function<void (ReloadOutput)> onDone)
         : juce::Thread ("AnalyzeReload"),
-          page (&parent), input (std::move (snap)), generation (gen) {}
+          input (std::move (snap)),
+          audioCache (std::move (cache)),
+          reloadProgress (std::move (progress)),
+          onComplete (std::move (onDone)) {}
 
     void run() override
     {
@@ -1017,8 +1021,7 @@ public:
             if (c.status == schemas::CellStatus::Done)
                 tasks.push_back ({ c, tasks.size() });
 
-        if (page != nullptr)
-            page->reloadProgressTotal.store (static_cast<int> (tasks.size()));
+        reloadProgress->total.store (static_cast<int> (tasks.size()));
 
         std::vector<CellResult> results (tasks.size());
 
@@ -1035,8 +1038,7 @@ public:
             JobStatus runJob() override
             {
                 process();
-                if (parent.page != nullptr)
-                    parent.page->reloadProgressDone.fetch_add (1);
+                parent.reloadProgress->done.fetch_add (1);
                 return juce::ThreadPoolJob::jobHasFinished;
             }
 
@@ -1069,46 +1071,44 @@ public:
                     return;
                 }
 
-                auto* pagePtr = parent.page.getComponent();
-                if (pagePtr == nullptr) return;
-
-                auto fetchCached = [&] () -> CachedCell*
+                auto fetchCached = [&] () -> std::shared_ptr<CachedCell>
                 {
                     const auto wavPath = parent.input.runDir.getChildFile (task.cell.audioPath);
                     const auto key     = wavPath.getFullPathName().toStdString();
                     {
-                        std::scoped_lock l (pagePtr->audioCacheMutex);
-                        auto it = pagePtr->audioCache.find (key);
-                        if (it != pagePtr->audioCache.end()) return &it->second;
+                        std::scoped_lock l (parent.audioCache->mutex);
+                        auto it = parent.audioCache->entries.find (key);
+                        if (it != parent.audioCache->entries.end()) return it->second;
                     }
-                    // Cache miss: load audio outside the lock so concurrent
-                    // workers don't serialise on disk reads.  Two threads
-                    // racing for the same key would do duplicate work; not
-                    // a concern because each cell has its own WAV path.
-                    CachedCell cc;
+                    // Cache miss: load audio outside the lock with a local
+                    // AudioFormatManager so concurrent workers never race on
+                    // a shared format manager or serialise on disk reads.
+                    auto cc = std::make_shared<CachedCell>();
+                    juce::AudioFormatManager localFormats;
+                    localFormats.registerBasicFormats();
                     std::unique_ptr<juce::AudioFormatReader> reader (
-                        pagePtr->audioFormats.createReaderFor (wavPath));
+                        localFormats.createReaderFor (wavPath));
                     if (reader != nullptr)
                     {
-                        cc.sampleRate = static_cast<int> (reader->sampleRate);
-                        cc.audio.setSize (static_cast<int> (reader->numChannels),
+                        cc->sampleRate = static_cast<int> (reader->sampleRate);
+                        cc->audio.setSize (static_cast<int> (reader->numChannels),
                                             static_cast<int> (reader->lengthInSamples));
-                        reader->read (&cc.audio, 0,
+                        reader->read (&cc->audio, 0,
                                         static_cast<int> (reader->lengthInSamples),
                                         0, true, true);
                         try
                         {
                             const auto rootNode = io::YamlIO::load (featPath);
                             if (rootNode["pdc_samples"])
-                                cc.pdcSamples = rootNode["pdc_samples"].as<int>();
+                                cc->pdcSamples = rootNode["pdc_samples"].as<int>();
                         }
                         catch (...) {}
                     }
-                    std::scoped_lock l (pagePtr->audioCacheMutex);
-                    return &(pagePtr->audioCache.try_emplace (key, std::move (cc)).first->second);
+                    std::scoped_lock l (parent.audioCache->mutex);
+                    return parent.audioCache->entries.try_emplace (key, std::move (cc)).first->second;
                 };
 
-                auto ensurePitchFrames = [&] (CachedCell* cc)
+                auto ensurePitchFrames = [&] (const std::shared_ptr<CachedCell>& cc)
                 {
                     if (cc == nullptr || cc->audio.getNumSamples() <= 0
                         || ! cc->pitchFrames.empty())
@@ -1142,14 +1142,14 @@ public:
                         const auto cur = art.shortOnset.value_or (schemas::ShortOnsetConfig{});
                         if (m->shortOnsetConfigSnapshot != cur)
                         {
-                            if (auto* cc = fetchCached();
+                            if (auto cc = fetchCached();
                                 cc != nullptr && cc->audio.getNumSamples() > 0)
                             {
                                 ensurePitchFrames (cc);
                                 const auto mcfg = toOnsetCfg (cur);
                                 std::map<std::string, double> fresh;
                                 for (auto kind : measure::allOnsetDetectorKinds())
-                                    if (auto ms = pagePtr->recomputeOnsetMs (*cc, kind, mcfg);
+                                    if (auto ms = AnalyzePage::recomputeOnsetMs (*cc, kind, mcfg);
                                         ms.has_value())
                                         fresh.emplace (measure::toString (kind), *ms);
                                 try
@@ -1175,14 +1175,14 @@ public:
                         const auto cur = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
                         if (m->sustainOnsetConfigSnapshot != cur)
                         {
-                            if (auto* cc = fetchCached();
+                            if (auto cc = fetchCached();
                                 cc != nullptr && cc->audio.getNumSamples() > 0)
                             {
                                 ensurePitchFrames (cc);
                                 const auto mcfg = toSustainCfg (cur);
                                 std::map<std::string, double> fresh;
                                 for (auto kind : measure::allSustainOnsetDetectorKinds())
-                                    if (auto ms = pagePtr->recomputeSustainOnsetMs (
+                                    if (auto ms = AnalyzePage::recomputeSustainOnsetMs (
                                             *cc, kind, mcfg, parsed->note,
                                             static_cast<float> (m->sustainLevelDbfs.value_or (0.0)));
                                         ms.has_value())
@@ -1210,14 +1210,14 @@ public:
                         const auto cur = art.legatoOnset.value_or (schemas::LegatoOnsetConfig{});
                         if (m->legatoOnsetConfigSnapshot != cur)
                         {
-                            if (auto* cc = fetchCached();
+                            if (auto cc = fetchCached();
                                 cc != nullptr && cc->audio.getNumSamples() > 0)
                             {
                                 ensurePitchFrames (cc);
                                 const auto mcfg = toLegatoCfg (cur);
                                 std::map<std::string, double> fresh;
                                 for (auto kind : measure::allLegatoOnsetDetectorKinds())
-                                    if (auto ms = pagePtr->recomputeLegatoOnsetMs (
+                                    if (auto ms = AnalyzePage::recomputeLegatoOnsetMs (
                                             *cc, kind, mcfg, *parsed->startNote, parsed->note);
                                         ms.has_value())
                                         fresh.emplace (measure::toString (kind), *ms);
@@ -1258,9 +1258,9 @@ public:
                 if (! parent.input.shortDetectorName.empty()
                     && artIt->second.art.type == schemas::ArticulationType::Short)
                 {
-                    if (auto* cc = fetchCached(); cc != nullptr && parent.input.shortKind.has_value())
-                        if (const auto ms = pagePtr->recomputeOnsetMs (*cc, *parent.input.shortKind,
-                                                                          parent.input.shortCfg);
+                    if (auto cc = fetchCached(); cc != nullptr && parent.input.shortKind.has_value())
+                        if (const auto ms = AnalyzePage::recomputeOnsetMs (*cc, *parent.input.shortKind,
+                                                                              parent.input.shortCfg);
                             ms.has_value())
                             m->onsetByDetector[parent.input.shortDetectorName] = *ms;
                 }
@@ -1270,7 +1270,7 @@ public:
                         || artIt->second.art.type == schemas::ArticulationType::FromPrefix)
                     && parent.input.sustainKind.has_value())
                 {
-                    auto* cc = fetchCached();
+                    auto cc = fetchCached();
                     if (cc != nullptr && cc->audio.getNumSamples() > 0)
                     {
                         // PitchArrival needs YIN frames; compute lazily
@@ -1290,7 +1290,7 @@ public:
                             cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
                         }
                         if (shouldExit()) return;
-                        if (const auto ms = pagePtr->recomputeSustainOnsetMs (
+                        if (const auto ms = AnalyzePage::recomputeSustainOnsetMs (
                                 *cc, *parent.input.sustainKind, parent.input.sustainCfg,
                                 parsed->note,
                                 static_cast<float> (m->sustainLevelDbfs.value_or (0.0)));
@@ -1304,7 +1304,7 @@ public:
                     && parsed->startNote.has_value()
                     && parent.input.legatoKind.has_value())
                 {
-                    auto* cc = fetchCached();
+                    auto cc = fetchCached();
                     if (cc != nullptr && cc->audio.getNumSamples() > 0)
                     {
                         if (cc->pitchFrames.empty())
@@ -1322,7 +1322,7 @@ public:
                             cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
                         }
                         if (shouldExit()) return;
-                        if (const auto ms = pagePtr->recomputeLegatoOnsetMs (
+                        if (const auto ms = AnalyzePage::recomputeLegatoOnsetMs (
                                 *cc, *parent.input.legatoKind, parent.input.legatoCfg,
                                 *parsed->startNote, parsed->note);
                             ms.has_value())
@@ -1385,11 +1385,13 @@ public:
         }
 
         // Drain.  Block in 20 ms slices so we can react to cancel quickly.
+        // Wait indefinitely (-1) on cancel so stack-owned `jobs`, `results`,
+        // and `bySanitised` are never torn down while a worker is still running.
         while (pool.getNumJobs() > 0)
         {
             if (threadShouldExit())
             {
-                pool.removeAllJobs (true, 2'000);
+                pool.removeAllJobs (true, -1);
                 return;
             }
             juce::Thread::sleep (20);
@@ -1517,34 +1519,49 @@ public:
 private:
     void postResult (ReloadOutput outResult)
     {
-        juce::Component::SafePointer<AnalyzePage> safePage (page);
-        const int gen = generation;
+        if (! onComplete)
+            return;
         juce::MessageManager::callAsync (
-            [safePage, payload = std::move (outResult), gen]() mutable
+            [callback = std::move (onComplete), payload = std::move (outResult)]() mutable
         {
-            if (auto* p = safePage.getComponent())
-                p->applyReloadOutput (std::move (payload), gen);
+            callback (std::move (payload));
         });
     }
 
-    juce::Component::SafePointer<AnalyzePage> page;
-    ReloadSnapshot input;
-    int            generation;
+    ReloadSnapshot                     input;
+    std::shared_ptr<AudioCacheState>   audioCache;
+    std::shared_ptr<ReloadProgress>    reloadProgress;
+    std::function<void (ReloadOutput)> onComplete;
 };
 
 AnalyzePage::~AnalyzePage()
 {
     // Stop the message-thread timer before tearing the bar down.
     stopTimer();
-    // Cancel + wait for the worker to exit BEFORE any other AnalyzePage
-    // members are destroyed.  Anything else (audioCache, audioFormats,
-    // …) the worker touches has to outlive it.
+    // Cancel + join the worker before any AnalyzePage members are destroyed.
+    stopReloadJob();
+}
+
+void AnalyzePage::stopReloadJob()
+{
     if (reloadJob != nullptr)
     {
         reloadJob->signalThreadShouldExit();
-        reloadJob->waitForThreadToExit (5'000);
+        reloadJob->waitForThreadToExit (-1);
         reloadJob.reset();
     }
+}
+
+void AnalyzePage::clearAudioCache()
+{
+    ++reloadGeneration;
+    stopTimer();
+    stopReloadJob();
+    if (progressBar != nullptr)
+        progressBar->setVisible (false);
+    progressLabel.setVisible (false);
+    std::scoped_lock lock (audioCacheState->mutex);
+    audioCacheState->entries.clear();
 }
 
 void AnalyzePage::reload()
@@ -1585,14 +1602,9 @@ void AnalyzePage::reload()
 
 void AnalyzePage::spawnReloadJob (ReloadSnapshot snap, int generation)
 {
-    if (reloadJob != nullptr)
-    {
-        reloadJob->signalThreadShouldExit();
-        reloadJob->waitForThreadToExit (5'000);
-        reloadJob.reset();
-    }
-    reloadProgressDone.store (0);
-    reloadProgressTotal.store (0);
+    stopReloadJob();
+    reloadProgress->done.store (0);
+    reloadProgress->total.store (0);
     progressFraction = 0.0;
     if (progressBar != nullptr)
     {
@@ -1604,7 +1616,16 @@ void AnalyzePage::spawnReloadJob (ReloadSnapshot snap, int generation)
     statusLabel.setText ("", juce::dontSendNotification);
     startTimerHz (15);
 
-    reloadJob = std::make_unique<ReloadJob> (*this, std::move (snap), generation);
+    juce::Component::SafePointer<AnalyzePage> safePage (this);
+    reloadJob = std::make_unique<ReloadJob> (
+        std::move (snap),
+        audioCacheState,
+        reloadProgress,
+        [safePage, generation] (ReloadOutput out) mutable
+        {
+            if (auto* p = safePage.getComponent())
+                p->applyReloadOutput (std::move (out), generation);
+        });
     reloadJob->startThread();
 }
 
@@ -1684,11 +1705,11 @@ void AnalyzePage::applyReloadOutput (ReloadOutput out, int generation)
 
 void AnalyzePage::pollReloadProgress()
 {
-    const int done  = reloadProgressDone.load();
-    const int total = std::max (1, reloadProgressTotal.load());
+    const int done  = reloadProgress->done.load();
+    const int total = std::max (1, reloadProgress->total.load());
     progressFraction = std::min (1.0, static_cast<double> (done) / static_cast<double> (total));
     progressLabel.setText (
-        juce::String::formatted ("Reloading %d / %d cells", done, reloadProgressTotal.load())
+        juce::String::formatted ("Reloading %d / %d cells", done, reloadProgress->total.load())
             + app::utf8 (u8"…"),
         juce::dontSendNotification);
     if (progressBar != nullptr)
@@ -1808,9 +1829,14 @@ void AnalyzePage::openInspectorForSelectedRow()
                                         : juce::String());
 
     inspectorWindow.reset();
+    juce::Component::SafePointer<AnalyzePage> safeSelf (this);
     inspectorWindow = std::make_unique<widgets::CellInspectorWindow> (
         title, std::move (entries),
-        [this] { inspectorWindow.reset(); });
+        [safeSelf]
+        {
+            if (safeSelf != nullptr)
+                safeSelf->inspectorWindow.reset();
+        });
 }
 
 void AnalyzePage::runAnalysis()

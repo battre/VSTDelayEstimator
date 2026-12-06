@@ -58,8 +58,11 @@ PluginEditorWindow::~PluginEditorWindow()
 void PluginEditorWindow::closeButtonPressed()
 {
     setVisible (false);
-    if (onCloseRequested)
-        onCloseRequested();
+    if (onCloseRequested == nullptr)
+        return;
+    auto cb = std::move (onCloseRequested);
+    onCloseRequested = nullptr;
+    juce::MessageManager::callAsync (std::move (cb));
 }
 
 }  // namespace vstdelayest::ui::widgets

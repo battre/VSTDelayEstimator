@@ -268,10 +268,7 @@ void ArticulationsPage::requestLeave (std::function<void (bool)> onDecided)
         [self, onDecided] (int result)
         {
             if (self == nullptr)
-            {
-                if (onDecided) onDecided (false);
                 return;
-            }
             switch (result)
             {
                 case 1:  // Save
