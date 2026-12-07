@@ -22,6 +22,7 @@
 
 #include "../../hosting/HostedPluginManager.h"
 #include "../../measure/Pipeline.h"
+#include "../../measure/PlanExpansion.h"
 #include "../../project/Project.h"
 #include "../widgets/LogView.h"
 
@@ -42,9 +43,41 @@ public:
                   project::Project&             project);
     ~MeasurePage() override;
 
+    /** Result of resolving the output folder when Start is clicked. */
+    struct OutputDirResolution
+    {
+        juce::File dir;
+        bool       rotatedFromNonEmpty { false };
+    };
+
+    /** Resolve the output directory for a new run when Start is clicked.
+     *  - Empty @a requestedDir → fresh unique `<projectRoot>/runs/<timestamp>`.
+     *  - Nonexistent path or empty directory → preserved as-is.
+     *  - Existing non-empty directory (e.g. a completed run) or regular file →
+     *    fresh unique `<projectRoot>/runs/<timestamp>` with
+     *    `rotatedFromNonEmpty = true`, so completed runs are never silently
+     *    overwritten. */
+    [[nodiscard]] static OutputDirResolution resolveOutputDirForStart (
+        const juce::File& requestedDir,
+        const juce::File& projectRoot);
+
     /** Fired after a successful run so AppShell can refresh the sidebar's
-     *  done-step icons (last_run_dir is now populated). */
+     *  done-step icons (last_run_dir / recommendations are now populated). */
     std::function<void()> onProjectMutated;
+
+    /** Fired when the user clicks "View Results →" so AppShell can navigate
+     *  straight to Step::Analyze and load the latest run. */
+    std::function<void()> onViewResults;
+
+    [[nodiscard]] bool         isAutoAnalyzeEnabled() const noexcept { return autoAnalyzeToggle.getToggleState(); }
+    void                       setAutoAnalyzeEnabled (bool on)       { autoAnalyzeToggle.setToggleState (on, juce::dontSendNotification); }
+    [[nodiscard]] bool         isViewResultsVisibleAndEnabled() const noexcept
+    {
+        return viewResultsButton.isVisible() && viewResultsButton.isEnabled();
+    }
+    [[nodiscard]] juce::String getEstimateText() const { return estimateLabel.getText(); }
+    [[nodiscard]] int          getEstimatedTotalCells() const;
+    [[nodiscard]] juce::String getOutDirText() const   { return outDirEditor.getText(); }
 
     void paint            (juce::Graphics& g) override;
     void resized          () override;
@@ -58,7 +91,8 @@ public:
 
 private:
     void refreshArticulations();
-    void refreshState();
+    void updateSelectionSummary();
+    void refreshState (bool preserveStatus = false);
     void chooseOutDir();
     void start();
     void cancel();
@@ -88,7 +122,10 @@ private:
     juce::TextButton newPathButton { "New" };
     juce::TextButton startButton   { "Start" };
     juce::TextButton cancelButton  { "Cancel" };
-    juce::ToggleButton muteToggle  { "Mute output" };
+    juce::Label      estimateLabel;
+    juce::TextButton viewResultsButton;
+    juce::ToggleButton muteToggle        { "Mute output" };
+    juce::ToggleButton autoAnalyzeToggle { "Auto-analyze when finished" };
     juce::Label      progressLabel;
     juce::ProgressBar progressBar { progressValue };
     double           progressValue { 0.0 };
@@ -96,19 +133,22 @@ private:
     widgets::LogView log;
 
     /** One row of the articulation picker — pairs the on-disk YAML with
-     *  the human-readable name parsed from inside it and the user's
-     *  inclusion flag.  Rebuilt on every refreshArticulations(). */
+     *  the human-readable name parsed from inside it, its pre-run cell
+     *  estimate, and the user's inclusion flag.  Rebuilt on every
+     *  refreshArticulations(). */
     struct Row
     {
-        juce::File   file;
-        juce::String displayName;
-        std::string  articName;
-        bool         selected { true };
+        juce::File           file;
+        juce::String         displayName;
+        std::string          articName;
+        measure::RunEstimate estimate;
+        bool                 selected { true };
     };
     std::vector<Row> rows;
 
     std::unique_ptr<measure::Pipeline> pipeline;
     juce::File                         activeOutDir;
+    double                             runStartTimeMs { 0.0 };
     std::unique_ptr<juce::FileChooser> outDirChooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MeasurePage)

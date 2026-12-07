@@ -17,6 +17,8 @@
 #include "PlanExpansion.h"
 
 #include <algorithm>
+#include <cmath>
+#include <variant>
 
 #include <juce_core/juce_core.h>
 
@@ -25,6 +27,51 @@ namespace vstdelayest::measure
 
 namespace
 {
+
+constexpr double kEstPanicAndCcMs       = 10.0;    // kPanicSettleMs (5) + kCcSettleMs (5)
+constexpr double kEstPreRollMs          = 100.0;
+constexpr double kEstShortTailMs        = 1'000.0;
+constexpr double kEstSustainHoldMs      = 3'000.0;
+constexpr double kEstSustainReleaseMs   = 600.0;
+constexpr double kEstLegatoSecondHoldMs = 2'000.0;
+constexpr double kEstLegatoTailMs       = 500.0;
+constexpr double kEstPerCellOverheadSec = 0.05;    // WAV/YAML I/O + feature extraction
+
+double estimatePrefixMs (const schemas::Articulation& art)
+{
+    int maxNoteMs = 0;
+    for (const auto& ev : art.prefix.events)
+    {
+        if (const auto* note = std::get_if<schemas::NoteEvent> (&ev))
+            maxNoteMs = std::max (maxNoteMs, std::max (0, note->durationMs));
+    }
+    return static_cast<double> (maxNoteMs + std::max (0, art.prefix.settleMs));
+}
+
+double estimateCellAudioSec (const schemas::Articulation& art)
+{
+    double strategyMs = 0.0;
+    switch (art.type)
+    {
+        case schemas::ArticulationType::Short:
+            strategyMs = kEstPreRollMs + kEstShortTailMs;
+            break;
+        case schemas::ArticulationType::Sustain:
+        case schemas::ArticulationType::FromPrefix:
+            strategyMs = kEstPreRollMs + kEstSustainHoldMs + kEstSustainReleaseMs;
+            break;
+        case schemas::ArticulationType::Legato:
+        {
+            const double holdFirstMs = art.legato.has_value()
+                                           ? static_cast<double> (std::max (0, art.legato->holdFirstMs))
+                                           : 1'000.0;
+            strategyMs = kEstPreRollMs + holdFirstMs + kEstLegatoSecondHoldMs + kEstLegatoTailMs;
+            break;
+        }
+    }
+
+    return (kEstPanicAndCcMs + estimatePrefixMs (art) + strategyMs) / 1'000.0;
+}
 
 /** Note grid as half-open ints in [low, high] stepping by `step`.  Always
  *  includes `low`; includes `high` only if it lands exactly on the grid. */
@@ -189,6 +236,78 @@ std::vector<Cell> expandArticulations (
         }
     }
     return cells;
+}
+
+RunEstimate estimateArticulationRun (
+    const schemas::Articulation&        articulation,
+    const schemas::MeasurementDefaults& defaults,
+    double                              offlineSpeedFactor)
+{
+    RunEstimate est;
+    const auto cells = expandArticulations ({ articulation }, defaults);
+    est.totalCells   = static_cast<int> (cells.size());
+    for (const auto& c : cells)
+    {
+        if (c.isWarmup)
+            ++est.warmupCells;
+        else
+            ++est.measurementCells;
+    }
+
+    if (est.totalCells > 0)
+    {
+        const double perCellSec = estimateCellAudioSec (articulation);
+        const double speed      = std::max (0.1, offlineSpeedFactor);
+        est.renderedAudioSec    = static_cast<double> (est.totalCells) * perCellSec;
+        est.estimatedWallSec    = est.renderedAudioSec / speed
+                                  + static_cast<double> (est.totalCells) * kEstPerCellOverheadSec;
+    }
+    return est;
+}
+
+RunEstimate estimateRun (
+    const std::vector<schemas::Articulation>& articulations,
+    const schemas::MeasurementDefaults&       defaults,
+    double                                    offlineSpeedFactor)
+{
+    RunEstimate total;
+    for (const auto& art : articulations)
+    {
+        const auto part = estimateArticulationRun (art, defaults, offlineSpeedFactor);
+        total.totalCells       += part.totalCells;
+        total.warmupCells      += part.warmupCells;
+        total.measurementCells += part.measurementCells;
+        total.renderedAudioSec += part.renderedAudioSec;
+        total.estimatedWallSec += part.estimatedWallSec;
+    }
+    return total;
+}
+
+std::string formatDurationEstimate (double seconds)
+{
+    if (! std::isfinite (seconds) || seconds <= 0.0)
+        return "0s";
+    if (seconds < 1.0)
+        return "<1s";
+
+    const auto totalSec = static_cast<long long> (std::llround (seconds));
+    if (totalSec < 60)
+        return std::to_string (totalSec) + "s";
+
+    if (totalSec < 3600)
+    {
+        const auto mins = totalSec / 60;
+        const auto secs = totalSec % 60;
+        if (secs == 0)
+            return std::to_string (mins) + "m";
+        return std::to_string (mins) + "m " + std::to_string (secs) + "s";
+    }
+
+    const auto hours = totalSec / 3600;
+    const auto mins  = (totalSec % 3600) / 60;
+    if (mins == 0)
+        return std::to_string (hours) + "h";
+    return std::to_string (hours) + "h " + std::to_string (mins) + "m";
 }
 
 }  // namespace vstdelayest::measure

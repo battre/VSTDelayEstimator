@@ -673,6 +673,15 @@ void AppShell::rebuildPagesForOpenProject()
             {
                 auto measure = std::make_unique<ui::pages::MeasurePage> (manager, *project);
                 measure->onProjectMutated = refreshSidebar;
+                measure->onViewResults = [this]
+                {
+                    if (auto* analyze = dynamic_cast<ui::pages::AnalyzePage*> (
+                            stepPages[stepIndex (Step::Analyze)].get()))
+                    {
+                        analyze->loadLatestRun();
+                    }
+                    navigateTo (Step::Analyze);
+                };
                 page = std::move (measure);
                 break;
             }

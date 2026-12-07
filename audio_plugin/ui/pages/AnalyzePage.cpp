@@ -344,19 +344,7 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     newerRunLabel.setFont (juce::FontOptions (12.0f).withStyle ("Bold"));
     newerRunLabel.setJustificationType (juce::Justification::centredLeft);
     contentHolder.addChildComponent (newerRunLabel);
-    useLatestRunButton.onClick = [this]
-    {
-        const auto latest = project.lastRunDir();
-        if (! latest.isDirectory())
-            return;
-        runDirEditor.setText (latest.getFullPathName(), juce::dontSendNotification);
-        rows.clear();
-        clearAudioCache();
-        table.updateContent();
-        refreshState();
-        if (currentRunDir().isDirectory())
-            reload();
-    };
+    useLatestRunButton.onClick = [this] { loadLatestRun(); };
     contentHolder.addChildComponent (useLatestRunButton);
 
     overrideStatusLabel.setColour (juce::Label::textColourId, theme::accent());
@@ -684,9 +672,23 @@ void AnalyzePage::visibilityChanged()
                                     juce::dontSendNotification);
     }
 
-    if (rows.empty() && currentRunDir().isDirectory())
+    if (rows.empty() && reloadJob == nullptr && currentRunDir().isDirectory())
         reload();
     refreshState();
+}
+
+void AnalyzePage::loadLatestRun()
+{
+    const auto latest = project.lastRunDir();
+    if (! latest.isDirectory())
+        return;
+    runDirEditor.setText (latest.getFullPathName(), juce::dontSendNotification);
+    rows.clear();
+    clearAudioCache();
+    table.updateContent();
+    refreshState();
+    if (currentRunDir().isDirectory())
+        reload();
 }
 
 juce::File AnalyzePage::currentRunDir() const

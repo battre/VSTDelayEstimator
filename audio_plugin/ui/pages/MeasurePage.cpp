@@ -17,6 +17,7 @@
 #include "MeasurePage.h"
 
 #include <map>
+#include <set>
 
 #include "ArticulationFormIo.h"
 
@@ -24,12 +25,67 @@
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
 #include "../../io/YamlIO.h"
+#include "../../measure/BatchRunner.h"
 #include "../../project/ProjectIO.h"
 
 namespace vstdelayest::ui::pages
 {
 
+namespace
+{
+namespace measure_page_detail
+{
+
+juce::File makeUniqueTimestampedRunDir (const juce::File& projectRoot)
+{
+    const auto stamp = juce::Time::getCurrentTime().toISO8601 (true)
+                           .replaceCharacter (':', '-');
+    const auto runsDir = projectRoot.getChildFile ("runs");
+    auto candidate = runsDir.getChildFile (stamp);
+    int suffix = 1;
+    while (candidate.exists())
+    {
+        candidate = runsDir.getChildFile (stamp + "_" + juce::String (suffix));
+        ++suffix;
+    }
+    return candidate;
+}
+
+bool isNonEmptyOrFile (const juce::File& target)
+{
+    if (! target.exists())
+        return false;
+    if (! target.isDirectory())
+        return true;
+    return target.getNumberOfChildFiles (juce::File::findFilesAndDirectories) > 0;
+}
+
+}  // namespace measure_page_detail
+}  // namespace
+
 using common::styleField;
+
+MeasurePage::OutputDirResolution MeasurePage::resolveOutputDirForStart (
+    const juce::File& requestedDir,
+    const juce::File& projectRoot)
+{
+    OutputDirResolution res;
+    if (requestedDir.getFullPathName().trim().isEmpty())
+    {
+        res.dir = measure_page_detail::makeUniqueTimestampedRunDir (projectRoot);
+        return res;
+    }
+
+    if (measure_page_detail::isNonEmptyOrFile (requestedDir))
+    {
+        res.dir                 = measure_page_detail::makeUniqueTimestampedRunDir (projectRoot);
+        res.rotatedFromNonEmpty = true;
+        return res;
+    }
+
+    res.dir = requestedDir;
+    return res;
+}
 
 MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
     : manager (m), project (p)
@@ -75,6 +131,20 @@ MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
     addAndMakeVisible (startButton);
     addAndMakeVisible (cancelButton);
 
+    estimateLabel.setColour (juce::Label::textColourId, theme::text());
+    estimateLabel.setFont (juce::FontOptions (13.0f));
+    estimateLabel.setJustificationType (juce::Justification::centredLeft);
+    estimateLabel.setMinimumHorizontalScale (0.75f);
+    addAndMakeVisible (estimateLabel);
+
+    viewResultsButton.setButtonText (app::utf8 (u8"View Results →"));
+    viewResultsButton.onClick = [this]
+    {
+        if (onViewResults)
+            onViewResults();
+    };
+    addChildComponent (viewResultsButton);  // shown once a valid run exists
+
     // Mute toggle: when ticked, live output is muted for the duration of a
     // measurement run (and restored to unmuted as soon as the run finishes
     // or is cancelled).  Default ON so measurements run silently while
@@ -87,6 +157,12 @@ MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
             manager.setLiveOutputMuted (muteToggle.getToggleState());
     };
     addAndMakeVisible (muteToggle);
+
+    // Auto-analyze toggle: default ON so a completed measurement immediately
+    // computes & persists recommendations without requiring a manual Analyze click.
+    autoAnalyzeToggle.setColour (juce::ToggleButton::textColourId, theme::textDim());
+    autoAnalyzeToggle.setToggleState (true, juce::dontSendNotification);
+    addAndMakeVisible (autoAnalyzeToggle);
 
     progressLabel.setColour (juce::Label::textColourId, theme::textDim());
     progressLabel.setFont (juce::FontOptions (12.0f));
@@ -146,13 +222,21 @@ void MeasurePage::resized()
     outDirEditor.setBounds (row2);
     bounds.removeFromTop (12);
 
-    auto row3 = bounds.removeFromTop (40);
-    startButton .setBounds (row3.removeFromLeft (100));
+    auto row3 = bounds.removeFromTop (36);
+    startButton      .setBounds (row3.removeFromLeft (96));
     row3.removeFromLeft (8);
-    cancelButton.setBounds (row3.removeFromLeft (100));
-    row3.removeFromLeft (16);
-    muteToggle  .setBounds (row3.removeFromLeft (140));
-    bounds.removeFromTop (12);
+    cancelButton     .setBounds (row3.removeFromLeft (90));
+    row3.removeFromLeft (12);
+    viewResultsButton.setBounds (row3.removeFromRight (134));
+    row3.removeFromRight (8);
+    estimateLabel    .setBounds (row3);
+    bounds.removeFromTop (8);
+
+    auto row4 = bounds.removeFromTop (26);
+    muteToggle       .setBounds (row4.removeFromLeft (130));
+    row4.removeFromLeft (16);
+    autoAnalyzeToggle.setBounds (row4.removeFromLeft (230));
+    bounds.removeFromTop (10);
 
     progressLabel.setBounds (bounds.removeFromTop (20));
     progressBar  .setBounds (bounds.removeFromTop (20));
@@ -182,7 +266,8 @@ void MeasurePage::refreshArticulations()
         r.file        = f;
         r.displayName = f.getFileNameWithoutExtension();
         r.articName   = r.displayName.toStdString();
-        // Parse the YAML so we can show the user-facing `name:` field.
+        // Parse the YAML so we can show the user-facing `name:` field and
+        // exact pre-run cell count + duration estimate.
         try
         {
             const auto art = ArticulationFormIo::load (f);
@@ -191,6 +276,8 @@ void MeasurePage::refreshArticulations()
                 r.displayName = juce::String (art.name);
                 r.articName   = art.name;
             }
+            r.estimate = measure::estimateArticulationRun (
+                art, project.data().measurementDefaults);
         }
         catch (...) { /* keep filename fallback */ }
         rows.push_back (std::move (r));
@@ -211,18 +298,78 @@ void MeasurePage::refreshArticulations()
 
     articulationsList.updateContent();
     articulationsList.repaint();
-
-    const int selectedCount = static_cast<int> (std::count_if (
-        rows.begin(), rows.end(), [] (const Row& r) { return r.selected; }));
-    countLabel.setText (juce::String (selectedCount) + " of "
-                            + juce::String (static_cast<int> (rows.size()))
-                            + " selected",
-                          juce::dontSendNotification);
+    updateSelectionSummary();
 
     if (outDirEditor.getText().isEmpty())
         outDirEditor.setText (defaultOutDir().getFullPathName(), juce::dontSendNotification);
 
     refreshState();
+}
+
+int MeasurePage::getEstimatedTotalCells() const
+{
+    int total = 0;
+    for (const auto& r : rows)
+        if (r.selected)
+            total += r.estimate.totalCells;
+    return total;
+}
+
+void MeasurePage::updateSelectionSummary()
+{
+    int    selectedCount = 0;
+    int    totalCells    = 0;
+    int    warmupCells   = 0;
+    int    measuredCells = 0;
+    double totalAudioSec = 0.0;
+    double totalWallSec  = 0.0;
+
+    for (const auto& r : rows)
+    {
+        if (! r.selected)
+            continue;
+        ++selectedCount;
+        totalCells    += r.estimate.totalCells;
+        warmupCells   += r.estimate.warmupCells;
+        measuredCells += r.estimate.measurementCells;
+        totalAudioSec += r.estimate.renderedAudioSec;
+        totalWallSec  += r.estimate.estimatedWallSec;
+    }
+
+    countLabel.setText (juce::String (selectedCount) + " of "
+                            + juce::String (static_cast<int> (rows.size()))
+                            + " selected",
+                          juce::dontSendNotification);
+
+    if (selectedCount == 0)
+    {
+        estimateLabel.setColour (juce::Label::textColourId, theme::textDim());
+        estimateLabel.setText ("Total: 0 cells", juce::dontSendNotification);
+        estimateLabel.setTooltip ({});
+    }
+    else if (totalCells == 0)
+    {
+        estimateLabel.setColour (juce::Label::textColourId, juce::Colour (0xfff08a75));
+        estimateLabel.setText ("Total: 0 cells (check articulation ranges)",
+                               juce::dontSendNotification);
+        estimateLabel.setTooltip ({});
+    }
+    else
+    {
+        estimateLabel.setColour (juce::Label::textColourId, theme::text());
+        const auto cellWord = totalCells == 1 ? juce::String (" cell") : juce::String (" cells");
+        const auto etaStr   = juce::String (measure::formatDurationEstimate (totalWallSec));
+        estimateLabel.setText (
+            "Total: " + juce::String (totalCells) + cellWord
+                + app::utf8 (u8" · ~") + etaStr + " est.",
+            juce::dontSendNotification);
+        estimateLabel.setTooltip (
+            juce::String (totalCells) + cellWord
+                + " (" + juce::String (measuredCells) + " measured, "
+                + juce::String (warmupCells) + app::utf8 (u8" warmup) — ~")
+                + juce::String (measure::formatDurationEstimate (totalAudioSec))
+                + " of audio to render");
+    }
 }
 
 int MeasurePage::getNumRows()
@@ -251,12 +398,23 @@ void MeasurePage::paintListBoxItem (int rowNumber, juce::Graphics& g,
         g.fillRect (boxX + 3, boxY + 3, boxSize - 6, boxSize - 6);
     }
 
-    g.setColour (theme::text());
+    const int badgeWidth = 84;
+    const int nameX      = boxX + boxSize + 10;
+    const int nameWidth  = std::max (0, width - nameX - badgeWidth - 12);
+
+    g.setColour (r.selected ? theme::text() : theme::textDim());
     g.setFont (juce::FontOptions (13.0f));
     g.drawText (r.displayName,
-                  juce::Rectangle<int> (boxX + boxSize + 10, 0,
-                                          width - (boxX + boxSize + 10) - 8, height),
-                  juce::Justification::centredLeft);
+                  juce::Rectangle<int> (nameX, 0, nameWidth, height),
+                  juce::Justification::centredLeft, true);
+
+    const auto cellText = juce::String (r.estimate.totalCells)
+                              + (r.estimate.totalCells == 1 ? " cell" : " cells");
+    g.setColour (r.estimate.totalCells == 0 ? juce::Colour (0xfff08a75) : theme::textDim());
+    g.setFont (juce::FontOptions (12.0f));
+    g.drawText (cellText,
+                  juce::Rectangle<int> (width - badgeWidth - 8, 0, badgeWidth, height),
+                  juce::Justification::centredRight, false);
 }
 
 void MeasurePage::listBoxItemClicked (int rowNumber, const juce::MouseEvent&)
@@ -267,13 +425,7 @@ void MeasurePage::listBoxItemClicked (int rowNumber, const juce::MouseEvent&)
     r.selected = ! r.selected;
     articulationsList.repaintRow (rowNumber);
     persistSelection();
-
-    const int selectedCount = static_cast<int> (std::count_if (
-        rows.begin(), rows.end(), [] (const Row& x) { return x.selected; }));
-    countLabel.setText (juce::String (selectedCount) + " of "
-                            + juce::String (static_cast<int> (rows.size()))
-                            + " selected",
-                          juce::dontSendNotification);
+    updateSelectionSummary();
     refreshState();
 }
 
@@ -282,12 +434,7 @@ void MeasurePage::selectAll (bool on)
     for (auto& r : rows) r.selected = on;
     articulationsList.repaint();
     persistSelection();
-
-    const int selectedCount = on ? static_cast<int> (rows.size()) : 0;
-    countLabel.setText (juce::String (selectedCount) + " of "
-                            + juce::String (static_cast<int> (rows.size()))
-                            + " selected",
-                          juce::dontSendNotification);
+    updateSelectionSummary();
     refreshState();
 }
 
@@ -302,12 +449,21 @@ void MeasurePage::persistSelection()
     catch (...) { /* non-fatal — selection just won't survive a restart */ }
 }
 
-void MeasurePage::refreshState()
+void MeasurePage::refreshState (bool preserveStatus)
 {
     const bool havePlugin   = firstLoadedPluginId() != 0;
     const bool haveSelected = std::any_of (rows.begin(), rows.end(),
                                               [] (const Row& r) { return r.selected; });
     startButton.setEnabled (havePlugin && haveSelected && pipeline == nullptr);
+
+    const auto lastRun = project.lastRunDir();
+    const bool hasValidLastRun = lastRun.isDirectory()
+                                     && lastRun.getChildFile ("manifest.yaml").existsAsFile();
+    viewResultsButton.setVisible (hasValidLastRun);
+    viewResultsButton.setEnabled (hasValidLastRun && pipeline == nullptr);
+
+    if (preserveStatus)
+        return;
 
     if (! havePlugin)
         statusLabel.setText ("Load a plugin on the Configure step before measuring.",
@@ -324,9 +480,7 @@ void MeasurePage::refreshState()
 
 juce::File MeasurePage::defaultOutDir() const
 {
-    const auto stamp = juce::Time::getCurrentTime().toISO8601 (true)
-                            .replaceCharacter (':', '-');
-    return project.root().getChildFile ("runs").getChildFile (stamp);
+    return measure_page_detail::makeUniqueTimestampedRunDir (project.root());
 }
 
 std::uint32_t MeasurePage::firstLoadedPluginId() const
@@ -395,7 +549,11 @@ void MeasurePage::start()
     if (pipeline != nullptr) return;
 
     const auto outDirText = outDirEditor.getText().trim();
-    const juce::File outDir = outDirText.isEmpty() ? defaultOutDir() : juce::File (outDirText);
+    const auto resolvedOut = resolveOutputDirForStart (
+        outDirText.isEmpty() ? juce::File{} : juce::File (outDirText),
+        project.root());
+    const juce::File outDir = resolvedOut.dir;
+    outDirEditor.setText (outDir.getFullPathName(), juce::dontSendNotification);
     activeOutDir = outDir;
 
     auto arts = resolveSelectedArticulations();
@@ -421,6 +579,11 @@ void MeasurePage::start()
     }
 
     log.clear();
+    if (resolvedOut.rotatedFromNonEmpty)
+    {
+        log.appendLine (app::utf8 (u8"Previous output folder is non-empty — created fresh run folder: ")
+                        + outDir.getFullPathName());
+    }
     log.appendLine ("Run output: " + outDir.getFullPathName());
     log.appendLine (juce::String (static_cast<int> (arts.size())) + " articulation(s) selected:");
     for (const auto& a : arts)
@@ -479,12 +642,14 @@ void MeasurePage::start()
     if (cellsByArt.empty())
         log.appendLine ("  (no cells overall — nothing to render)");
 
-    startButton .setEnabled (false);
-    cancelButton.setEnabled (true);
+    startButton      .setEnabled (false);
+    cancelButton     .setEnabled (true);
+    viewResultsButton.setEnabled (false);
     statusLabel.setText (app::utf8 (u8"Running… ")
                             + juce::String (pipeline->cells().size()) + " cells",
                           juce::dontSendNotification);
-    progressValue = 0.0;
+    progressValue  = 0.0;
+    runStartTimeMs = juce::Time::getMillisecondCounterHiRes();
 
     if (muteToggle.getToggleState())
         manager.setLiveOutputMuted (true);
@@ -506,13 +671,26 @@ void MeasurePage::scheduleNextStep()
             const auto totalProcessed = p.doneCells + p.failedCells + p.skippedCells;
             const auto total          = juce::jmax (1, p.totalCells);
             safeThis->progressValue   = static_cast<double> (totalProcessed) / total;
-            safeThis->progressLabel.setText (
-                juce::String (totalProcessed) + " / "
-                    + juce::String (p.totalCells) + " cells  "
-                    + "(done=" + juce::String (p.doneCells)
-                    + " skipped=" + juce::String (p.skippedCells)
-                    + " failed=" + juce::String (p.failedCells) + ")",
-                juce::dontSendNotification);
+
+            juce::String progressText = juce::String (totalProcessed) + " / "
+                + juce::String (p.totalCells) + " cells  "
+                + "(done=" + juce::String (p.doneCells)
+                + " skipped=" + juce::String (p.skippedCells)
+                + " failed=" + juce::String (p.failedCells) + ")";
+
+            if (more && totalProcessed > 0 && totalProcessed < p.totalCells)
+            {
+                const double elapsedSec = std::max (
+                    0.0,
+                    (juce::Time::getMillisecondCounterHiRes() - safeThis->runStartTimeMs) / 1'000.0);
+                const double remainingSec = (elapsedSec / static_cast<double> (totalProcessed))
+                                            * static_cast<double> (p.totalCells - totalProcessed);
+                progressText += app::utf8 (u8"  ·  ~")
+                                + juce::String (measure::formatDurationEstimate (remainingSec))
+                                + " left";
+            }
+
+            safeThis->progressLabel.setText (progressText, juce::dontSendNotification);
 
             if (more)
                 safeThis->scheduleNextStep();
@@ -532,12 +710,6 @@ void MeasurePage::onRunFinished()
                             : juce::File (outDirEditor.getText());
     log.appendLine (p.cancelled ? juce::String ("Cancelled.")
                                  : juce::String ("Finished."));
-    statusLabel.setText (p.cancelled ? juce::String ("Cancelled. ")
-                                       : juce::String ("Done. ")
-                            + juce::String (p.doneCells) + " done, "
-                            + juce::String (p.skippedCells) + " skipped, "
-                            + juce::String (p.failedCells) + " failed.",
-                          juce::dontSendNotification);
 
     if (! p.cancelled || p.doneCells > 0)
     {
@@ -547,15 +719,56 @@ void MeasurePage::onRunFinished()
                                         .toStdString();
         try { project::ProjectIO::save (project); }
         catch (...) { /* non-fatal — log already written to disk */ }
+    }
+
+    bool analyzedOk = false;
+    if (! p.cancelled && p.doneCells > 0 && autoAnalyzeToggle.getToggleState())
+    {
+        log.appendLine (app::utf8 (u8"Auto-analyzing completed run…"));
+        try
+        {
+            const auto results = measure::analyzeRunForProject (project, runDir);
+            analyzedOk = true;
+            log.appendLine ("Auto-analysis complete:");
+            for (const auto& ar : results)
+            {
+                if (ar.nCells > 0)
+                {
+                    log.appendLine ("  - " + juce::String (ar.name) + ": "
+                                    + juce::String (ar.recommendedDelayMs) + " ms ("
+                                    + juce::String (ar.nCells) + " cells)");
+                }
+                else
+                {
+                    log.appendLine ("  - " + juce::String (ar.name) + ": no valid cells");
+                }
+            }
+        }
+        catch (const std::exception& e)
+        {
+            log.appendLine ("Auto-analysis failed: " + juce::String (e.what()));
+        }
+    }
+
+    if (! p.cancelled || p.doneCells > 0)
+    {
         if (onProjectMutated)
             onProjectMutated();
     }
+
+    statusLabel.setText (
+        (p.cancelled ? juce::String ("Cancelled. ") : juce::String ("Done. "))
+            + juce::String (p.doneCells) + " done, "
+            + juce::String (p.skippedCells) + " skipped, "
+            + juce::String (p.failedCells) + " failed"
+            + (analyzedOk ? app::utf8 (u8" — analyzed.") : juce::String (".")),
+        juce::dontSendNotification);
 
     pipeline.reset();
     activeOutDir = juce::File{};
     manager.setLiveOutputMuted (false);
     cancelButton.setEnabled (false);
-    refreshState();
+    refreshState (/*preserveStatus*/ true);
 }
 
 void MeasurePage::cancel()

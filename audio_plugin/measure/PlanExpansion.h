@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <string>
 #include <vector>
 
 #include "Cell.h"
@@ -24,6 +25,22 @@
 
 namespace vstdelayest::measure
 {
+
+/** Pre-run estimate for one or more articulations: exact cell count
+ *  (including warmup cells) and estimated rendered audio / wall-clock
+ *  duration in seconds. */
+struct RunEstimate
+{
+    int    totalCells       { 0 };
+    int    warmupCells      { 0 };
+    int    measurementCells { 0 };
+    double renderedAudioSec { 0.0 };
+    double estimatedWallSec { 0.0 };
+};
+
+/** Default conservative offline-render speed multiplier used when
+ *  converting total rendered audio seconds into a pre-run wall-clock ETA. */
+inline constexpr double kDefaultOfflineSpeedFactor = 4.0;
 
 /** Expand the selected @a articulations into the full sequence of cells the
  *  pipeline will render, resolving per-articulation overrides against the
@@ -47,5 +64,23 @@ namespace vstdelayest::measure
 [[nodiscard]] std::vector<Cell> expandArticulations (
     const std::vector<schemas::Articulation>& articulations,
     const schemas::MeasurementDefaults&       defaults);
+
+/** Estimate exact cell count and rendered/wall-clock duration for a single
+ *  articulation given project measurement defaults. */
+[[nodiscard]] RunEstimate estimateArticulationRun (
+    const schemas::Articulation&        articulation,
+    const schemas::MeasurementDefaults& defaults,
+    double                              offlineSpeedFactor = kDefaultOfflineSpeedFactor);
+
+/** Estimate exact cell count and rendered/wall-clock duration across a list
+ *  of articulations. */
+[[nodiscard]] RunEstimate estimateRun (
+    const std::vector<schemas::Articulation>& articulations,
+    const schemas::MeasurementDefaults&       defaults,
+    double                                    offlineSpeedFactor = kDefaultOfflineSpeedFactor);
+
+/** Format a duration in seconds as a compact human-readable string
+ *  (e.g. "0s", "<1s", "45s", "1m 20s", "1h 5m"). */
+[[nodiscard]] std::string formatDurationEstimate (double seconds);
 
 }  // namespace vstdelayest::measure

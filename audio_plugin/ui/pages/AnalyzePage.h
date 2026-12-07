@@ -65,6 +65,12 @@ public:
     void resized          () override;
     void visibilityChanged() override;
 
+    /** Switch the run-dir editor to the project's latest `last_run_dir`
+     *  (if valid) and trigger a fresh reload.  Used by both the "Use latest
+     *  run" banner button and AppShell's "View Results →" navigation from
+     *  MeasurePage. */
+    void loadLatestRun();
+
 private:
     void timerCallback() override;  // polls reload progress + repaints the bar
 
