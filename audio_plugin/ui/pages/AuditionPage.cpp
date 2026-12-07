@@ -40,11 +40,29 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     styleField (legatoDirectionLabel, "Direction");
     styleField (bpmLabel,             "BPM");
     styleField (delayLabel,           "Note 1 delay (ms)");
-    styleField (delayLabel2,          "Note 2 delay (ms)");
+    styleField (delayLabel2,          "Note 2 offset (preview only)");
     styleField (monitorLabel,         "Monitor");
+
+    const juce::String note2Tooltip =
+        "Preview only: adjusts Note 2 timing during live legato auditioning. "
+        "Not written to chosen_track_delay_ms.";
+    delayLabel2 .setTooltip (note2Tooltip);
+    delaySlider2.setTooltip (note2Tooltip);
+
+    prevButton.onClick = [this] { selectPreviousArticulation(); };
+    nextButton.onClick = [this] { selectNextArticulation(); };
+    prevButton.setTooltip ("Switch to the previous articulation.");
+    nextButton.setTooltip ("Switch to the next articulation.");
+
+    auditionProgressLabel.setColour (juce::Label::textColourId, theme::textDim());
+    auditionProgressLabel.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+    auditionProgressLabel.setJustificationType (juce::Justification::centredLeft);
 
     addAndMakeVisible (articulationLabel);
     addAndMakeVisible (articulationCombo);
+    addAndMakeVisible (prevButton);
+    addAndMakeVisible (nextButton);
+    addAndMakeVisible (auditionProgressLabel);
     addAndMakeVisible (noteModeLabel);
     addAndMakeVisible (noteModeCombo);
     addAndMakeVisible (noteLabel);
@@ -221,8 +239,16 @@ void AuditionPage::resized()
     auto bounds = getLocalBounds().reduced (16);
 
     auto row1 = bounds.removeFromTop (32);
-    articulationLabel.setBounds (row1.removeFromLeft (90));
-    articulationCombo.setBounds (row1.removeFromLeft (260));
+    const int comboW = juce::jlimit (220, 420,
+                                     row1.getWidth() - 90 - 8 - 60 - 6 - 60 - 12 - 140);
+    articulationLabel    .setBounds (row1.removeFromLeft (90));
+    articulationCombo    .setBounds (row1.removeFromLeft (comboW));
+    row1.removeFromLeft (8);
+    prevButton           .setBounds (row1.removeFromLeft (60));
+    row1.removeFromLeft (6);
+    nextButton           .setBounds (row1.removeFromLeft (60));
+    row1.removeFromLeft (12);
+    auditionProgressLabel.setBounds (row1);
     bounds.removeFromTop (8);
 
     auto rowNote = bounds.removeFromTop (32);
@@ -308,12 +334,69 @@ void AuditionPage::visibilityChanged()
     refreshArticulationCombo();
 }
 
+juce::String AuditionPage::formatArticulationItem (const schemas::Articulation& art)
+{
+    const auto dash = app::utf8 (u8"—");
+    const auto recText = art.recommendedTrackDelayMs.has_value()
+                             ? (juce::String (*art.recommendedTrackDelayMs) + " ms")
+                             : dash;
+    if (art.chosenTrackDelayMs.has_value())
+    {
+        return juce::String (art.name)
+               + "  [Rec: " + recText
+               + " | Chosen: " + juce::String (*art.chosenTrackDelayMs) + " ms]";
+    }
+    return juce::String (art.name) + "  [Rec: " + recText + " | " + dash + "]";
+}
+
+juce::String AuditionPage::formatAuditionProgress (int auditionedCount, int totalCount)
+{
+    return juce::String (auditionedCount) + " / " + juce::String (totalCount) + " auditioned";
+}
+
+void AuditionPage::selectPreviousArticulation()
+{
+    if (currentIndex <= 0)
+        return;
+    articulationCombo.setSelectedId (currentIndex, juce::sendNotificationSync);
+}
+
+void AuditionPage::selectNextArticulation()
+{
+    if (currentIndex < 0 || currentIndex + 1 >= static_cast<int> (articulations.size()))
+        return;
+    articulationCombo.setSelectedId (currentIndex + 2, juce::sendNotificationSync);
+}
+
+void AuditionPage::updateAuditionOverview()
+{
+    int auditioned = 0;
+    for (const auto& e : articulations)
+        if (e.data.chosenTrackDelayMs.has_value())
+            ++auditioned;
+
+    const int total = static_cast<int> (articulations.size());
+    auditionProgressLabel.setText (formatAuditionProgress (auditioned, total),
+                                    juce::dontSendNotification);
+    auditionProgressLabel.setColour (
+        juce::Label::textColourId,
+        (total > 0 && auditioned == total) ? theme::success() : theme::textDim());
+
+    prevButton.setEnabled (currentIndex > 0);
+    nextButton.setEnabled (currentIndex >= 0 && currentIndex + 1 < total);
+}
+
 void AuditionPage::refreshArticulationCombo()
 {
+    juce::File previousFile;
+    if (currentIndex >= 0 && currentIndex < static_cast<int> (articulations.size()))
+        previousFile = articulations[static_cast<std::size_t> (currentIndex)].file;
+
     articulations.clear();
     articulationCombo.clear (juce::dontSendNotification);
 
     int comboId = 1;
+    int matchedIndex = -1;
     for (const auto& f : project.articulationFiles())
     {
         try
@@ -323,7 +406,9 @@ void AuditionPage::refreshArticulationCombo()
             entry.file         = f;
             entry.displayName  = juce::String (art.name);
             entry.data         = std::move (art);
-            articulationCombo.addItem (entry.displayName, comboId++);
+            if (previousFile.existsAsFile() && f == previousFile)
+                matchedIndex = static_cast<int> (articulations.size());
+            articulationCombo.addItem (formatArticulationItem (entry.data), comboId++);
             articulations.push_back (std::move (entry));
         }
         catch (...) { /* skip unreadable */ }
@@ -331,7 +416,9 @@ void AuditionPage::refreshArticulationCombo()
 
     if (! articulations.empty())
     {
-        if (currentIndex < 0 || currentIndex >= static_cast<int> (articulations.size()))
+        if (matchedIndex >= 0)
+            currentIndex = matchedIndex;
+        else if (currentIndex < 0 || currentIndex >= static_cast<int> (articulations.size()))
             currentIndex = 0;
         articulationCombo.setSelectedId (currentIndex + 1, juce::dontSendNotification);
         onArticulationChanged();
@@ -339,6 +426,7 @@ void AuditionPage::refreshArticulationCombo()
     else
     {
         currentIndex = -1;
+        updateAuditionOverview();
         statusLabel.setText ("No articulations in this project yet.",
                               juce::dontSendNotification);
     }
@@ -405,6 +493,7 @@ void AuditionPage::onArticulationChanged()
                                                 + juce::String (*entry.data.recommendedTrackDelayMs) + " ms"
                                           : app::utf8 (u8" — no delay set"))),
                           juce::dontSendNotification);
+    updateAuditionOverview();
 }
 
 void AuditionPage::refreshControlVisibility()
@@ -559,6 +648,9 @@ void AuditionPage::saveChosenDelay()
             n["chosen_track_delay_ms"] = ms;
         });
         entry.data.chosenTrackDelayMs = ms;
+        articulationCombo.changeItemText (currentIndex + 1, formatArticulationItem (entry.data));
+        articulationCombo.setSelectedId (currentIndex + 1, juce::dontSendNotification);
+        updateAuditionOverview();
         statusLabel.setText (entry.displayName + ": chosen_track_delay_ms = "
                                   + juce::String (ms) + " written.",
                               juce::dontSendNotification);

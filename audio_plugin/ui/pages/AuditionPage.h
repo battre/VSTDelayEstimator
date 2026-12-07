@@ -50,8 +50,29 @@ public:
     void resized          () override;
     void visibilityChanged() override;
 
+    /** Format one articulation combo entry with its recommended & chosen
+     *  track delays, e.g. `"Spiccato  [Rec: -42 ms | Chosen: -40 ms]"` or
+     *  `"Spiccato  [Rec: -42 ms | —]"`. */
+    [[nodiscard]] static juce::String formatArticulationItem (const schemas::Articulation& art);
+
+    /** Format the compact audition progress badge, e.g. `"3 / 10 auditioned"`. */
+    [[nodiscard]] static juce::String formatAuditionProgress (int auditionedCount, int totalCount);
+
+    void selectPreviousArticulation();
+    void selectNextArticulation();
+
+    [[nodiscard]] int          getCurrentArticulationIndex() const noexcept { return currentIndex; }
+    [[nodiscard]] int          getArticulationCount()        const noexcept { return static_cast<int> (articulations.size()); }
+    [[nodiscard]] bool         isPrevEnabled()               const noexcept { return prevButton.isEnabled(); }
+    [[nodiscard]] bool         isNextEnabled()               const noexcept { return nextButton.isEnabled(); }
+    [[nodiscard]] juce::String getAuditionProgressText()     const          { return auditionProgressLabel.getText(); }
+    [[nodiscard]] juce::String getSelectedArticulationText() const          { return articulationCombo.getText(); }
+    [[nodiscard]] juce::String getNote2DelayLabelText()      const          { return delayLabel2.getText(); }
+    [[nodiscard]] juce::String getNote2DelayTooltip()                       { return delaySlider2.getTooltip(); }
+
 private:
     void refreshArticulationCombo();
+    void updateAuditionOverview();
     void onArticulationChanged();
     void togglePlay();
     void resetDelayTo (int ms);
@@ -80,6 +101,9 @@ private:
 
     juce::Label      articulationLabel;
     juce::ComboBox   articulationCombo;
+    juce::TextButton prevButton    { "Prev" };
+    juce::TextButton nextButton    { "Next" };
+    juce::Label      auditionProgressLabel;
     juce::Label      noteModeLabel;
     juce::ComboBox   noteModeCombo;
     juce::Label      noteLabel;
@@ -105,6 +129,7 @@ private:
     juce::TextButton resetRec      { "Recommended" };
     juce::TextButton saveButton    { "Save chosen delay" };
     juce::Label      statusLabel;
+    juce::TooltipWindow tooltipWindow { this, 400 };
 
     struct ArticulationEntry
     {

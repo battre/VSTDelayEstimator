@@ -1,0 +1,323 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include <gtest/gtest.h>
+
+#include <vector>
+
+#include <juce_core/juce_core.h>
+
+#include <audio_plugin/app/Utf8.h>
+#include <audio_plugin/audition/AuditionEngine.h>
+#include <audio_plugin/hosting/HostedPluginManager.h>
+#include <audio_plugin/io/YamlIO.h>
+#include <audio_plugin/project/Project.h>
+#include <audio_plugin/project/ProjectIO.h>
+#include <audio_plugin/project/ProjectScaffold.h>
+#include <audio_plugin/schemas/Articulation.h>
+#include <audio_plugin/ui/pages/ArticulationFormIo.h>
+#include <audio_plugin/ui/pages/AuditionPage.h>
+#include <audio_plugin/ui/pages/ChecksPage.h>
+
+namespace
+{
+
+class ScopedTempDir
+{
+public:
+    ScopedTempDir()
+    {
+        dir = juce::File::createTempFile ("vstdelayest_checks_audition").getNonexistentSibling();
+        dir.createDirectory();
+    }
+    ~ScopedTempDir() { dir.deleteRecursively(); }
+    [[nodiscard]] juce::File root() const { return dir; }
+    [[nodiscard]] juce::File file (const juce::String& name) const
+    {
+        return dir.getChildFile (name);
+    }
+
+private:
+    juce::File dir;
+};
+
+juce::TextButton* findButtonByText (juce::Component& root, const juce::String& text)
+{
+    for (int i = 0; i < root.getNumChildComponents(); ++i)
+    {
+        auto* child = root.getChildComponent (i);
+        if (auto* btn = dynamic_cast<juce::TextButton*> (child))
+            if (btn->getButtonText() == text)
+                return btn;
+        if (auto* nested = findButtonByText (*child, text))
+            return nested;
+    }
+    return nullptr;
+}
+
+void expectVisibleChildrenWithinBoundsAndNonOverlapping (juce::Component& page,
+                                                         int expectedW,
+                                                         int expectedH)
+{
+    std::vector<juce::Component*> visible;
+    for (int i = 0; i < page.getNumChildComponents(); ++i)
+    {
+        auto* c = page.getChildComponent (i);
+        if (! c->isVisible())
+            continue;
+        EXPECT_GT (c->getWidth(),  0);
+        EXPECT_GT (c->getHeight(), 0);
+        EXPECT_GE (c->getX(),      0);
+        EXPECT_GE (c->getY(),      0);
+        EXPECT_LE (c->getRight(),  expectedW);
+        EXPECT_LE (c->getBottom(), expectedH);
+        visible.push_back (c);
+    }
+
+    for (std::size_t i = 0; i < visible.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < visible.size(); ++j)
+        {
+            EXPECT_FALSE (visible[i]->getBounds().intersects (visible[j]->getBounds()));
+        }
+    }
+}
+
+}  // namespace
+
+// ── ChecksPage ───────────────────────────────────────────────────────────────
+
+TEST (ChecksPage, ApplySuggestedRepetitionsPreservesNonFormFields)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    const auto path = tmp.file ("spiccato.yaml");
+
+    {
+        schemas::Articulation seed;
+        seed.patch            = "../patch.yaml";
+        seed.name             = "Spiccato";
+        seed.type             = schemas::ArticulationType::Short;
+        seed.prefix.events    = { schemas::NoteEvent { 1, 24, 100, 50, "ks" } };
+        seed.prefix.settleMs  = 300;
+        seed.range            = { 55, 84, 2 };
+        schemas::RoundRobinReport rr;
+        rr.count               = 6;
+        rr.ordering            = "cyclic";
+        rr.hitsProbed          = 18;
+        rr.strikes             = 3;
+        rr.hitMaxWithoutStrike = false;
+        rr.lastProbedAt        = "2026-04-10T10:00:00Z";
+        seed.roundRobin        = rr;
+        seed.recommendedTrackDelayMs = -42;
+        seed.recommendedTrackDelayMsByVelocity = { { 40, -50 }, { 100, -38 } };
+        seed.chosenTrackDelayMs = -40;
+        io::YamlIO::saveAtomic (path, YAML::convert<schemas::Articulation>::encode (seed));
+    }
+
+    // Non-positive values are ignored.
+    ui::pages::ChecksPage::applySuggestedRepetitions (path, 0);
+    EXPECT_FALSE (ui::pages::ArticulationFormIo::load (path).repetitionsOverride.has_value());
+
+    // Applying a positive count writes repetitions override while preserving all
+    // non-form fields and existing form fields.
+    ui::pages::ChecksPage::applySuggestedRepetitions (path, 6);
+
+    const auto reloaded = ui::pages::ArticulationFormIo::load (path);
+    ASSERT_TRUE (reloaded.repetitionsOverride.has_value());
+    EXPECT_EQ   (*reloaded.repetitionsOverride, 6);
+    EXPECT_EQ   (reloaded.patch,                "../patch.yaml");
+    EXPECT_EQ   (reloaded.name,                 "Spiccato");
+    EXPECT_EQ   (reloaded.type,                 schemas::ArticulationType::Short);
+    EXPECT_EQ   (reloaded.prefix.settleMs,      300);
+    EXPECT_EQ   (reloaded.range,                (schemas::PlayableRange { 55, 84, 2 }));
+    ASSERT_TRUE (reloaded.roundRobin.has_value());
+    EXPECT_EQ   (reloaded.roundRobin->count,    6);
+    EXPECT_EQ   (reloaded.roundRobin->ordering, "cyclic");
+    EXPECT_EQ   (reloaded.roundRobin->lastProbedAt, "2026-04-10T10:00:00Z");
+    EXPECT_EQ   (reloaded.recommendedTrackDelayMs.value_or (0), -42);
+    EXPECT_EQ   (reloaded.chosenTrackDelayMs.value_or (0),      -40);
+    ASSERT_EQ   (reloaded.recommendedTrackDelayMsByVelocity.size(), 2u);
+    EXPECT_EQ   (reloaded.recommendedTrackDelayMsByVelocity.at (40),  -50);
+    EXPECT_EQ   (reloaded.recommendedTrackDelayMsByVelocity.at (100), -38);
+}
+
+TEST (ChecksPage, FindNewestWavIndexSelectsLastWavIgnoringNonWavs)
+{
+    using vstdelayest::ui::pages::ChecksPage;
+
+    EXPECT_EQ (ChecksPage::findNewestWavIndex ({}), -1);
+    EXPECT_EQ (ChecksPage::findNewestWavIndex ({
+        juce::File ("/tmp/rr-spiccato.txt"),
+        juce::File ("/tmp/prefix-all-summary.txt")
+    }), -1);
+
+    EXPECT_EQ (ChecksPage::findNewestWavIndex ({
+        juce::File ("/tmp/metronome-a.wav"),
+        juce::File ("/tmp/rr-a.txt"),
+        juce::File ("/tmp/prefix-b.wav"),
+        juce::File ("/tmp/prefix-all-summary.txt")
+    }), 2);
+
+    EXPECT_EQ (ChecksPage::findNewestWavIndex ({
+        juce::File ("/tmp/a.wav"),
+        juce::File ("/tmp/b.WAV")
+    }), 1);
+}
+
+TEST (ChecksPage, LayoutAt880PxHasNoOverlapOrClipping)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    const auto projDir = tmp.root().getChildFile ("checks_layout");
+    project::ProjectScaffold::create (projDir, "checks_layout");
+    auto proj = project::ProjectIO::load (projDir);
+
+    hosting::HostedPluginManager mgr;
+    ui::pages::ChecksPage page (mgr, proj);
+    page.setBounds (0, 0, 880, 700);
+
+    expectVisibleChildrenWithinBoundsAndNonOverlapping (page, 880, 700);
+    EXPECT_NE (findButtonByText (page, "Run Prefix Check on All Articulations"), nullptr);
+    EXPECT_FALSE (page.isBusy());
+}
+
+// ── AuditionPage ─────────────────────────────────────────────────────────────
+
+TEST (AuditionPage, FormatBadgesAndProgress)
+{
+    using namespace vstdelayest;
+    using ui::pages::AuditionPage;
+
+    schemas::Articulation art;
+    art.name = "Spiccato";
+
+    EXPECT_EQ (AuditionPage::formatArticulationItem (art),
+               juce::String ("Spiccato  [Rec: ") + app::utf8 (u8"—")
+                   + " | " + app::utf8 (u8"—") + "]");
+
+    art.recommendedTrackDelayMs = -42;
+    EXPECT_EQ (AuditionPage::formatArticulationItem (art),
+               juce::String ("Spiccato  [Rec: -42 ms | ") + app::utf8 (u8"—") + "]");
+
+    art.chosenTrackDelayMs = -40;
+    EXPECT_EQ (AuditionPage::formatArticulationItem (art),
+               juce::String ("Spiccato  [Rec: -42 ms | Chosen: -40 ms]"));
+
+    art.recommendedTrackDelayMs.reset();
+    EXPECT_EQ (AuditionPage::formatArticulationItem (art),
+               juce::String ("Spiccato  [Rec: ") + app::utf8 (u8"—")
+                   + " | Chosen: -40 ms]");
+
+    EXPECT_EQ (AuditionPage::formatAuditionProgress (3, 10), "3 / 10 auditioned");
+    EXPECT_EQ (AuditionPage::formatAuditionProgress (0, 0),  "0 / 0 auditioned");
+}
+
+TEST (AuditionPage, PrevNextNavigationSavePreservesSelectionAndNote2Label)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    const auto projDir = tmp.root().getChildFile ("audition_demo");
+    project::ProjectScaffold::create (projDir, "audition_demo");
+    auto proj = project::ProjectIO::load (projDir);
+
+    const auto artDir = proj.root().getChildFile ("articulations");
+    {
+        schemas::Articulation a;
+        a.name = "01_Spiccato";
+        a.type = schemas::ArticulationType::Short;
+        a.recommendedTrackDelayMs = -42;
+        a.chosenTrackDelayMs      = -40;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("01_spiccato.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+    {
+        schemas::Articulation a;
+        a.name = "02_Sustain";
+        a.type = schemas::ArticulationType::Sustain;
+        a.recommendedTrackDelayMs = -65;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("02_sustain.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+    {
+        schemas::Articulation a;
+        a.name = "03_Legato";
+        a.type = schemas::ArticulationType::Legato;
+        schemas::LegatoConfig leg;
+        leg.intervals = { 2, 7 };
+        a.legato = leg;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("03_legato.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+    proj.refresh();
+
+    audition::AuditionEngine engine;
+    ui::pages::AuditionPage page (engine, proj);
+    page.setBounds (0, 0, 880, 700);
+
+    // Note 2 delay label and tooltip clarify preview-only semantics.
+    EXPECT_EQ (page.getNote2DelayLabelText(), "Note 2 offset (preview only)");
+    EXPECT_TRUE (page.getNote2DelayTooltip().containsIgnoreCase ("preview"));
+    EXPECT_TRUE (page.getNote2DelayTooltip().contains ("chosen_track_delay_ms"));
+
+    // Initial state: index 0, 1 / 3 auditioned, Prev disabled, Next enabled.
+    ASSERT_EQ (page.getArticulationCount(), 3);
+    EXPECT_EQ (page.getCurrentArticulationIndex(), 0);
+    EXPECT_EQ (page.getAuditionProgressText(), "1 / 3 auditioned");
+    EXPECT_FALSE (page.isPrevEnabled());
+    EXPECT_TRUE  (page.isNextEnabled());
+    EXPECT_EQ (page.getSelectedArticulationText(),
+               "01_Spiccato  [Rec: -42 ms | Chosen: -40 ms]");
+
+    // Navigate Next -> index 1 (Sustain, un-auditioned) -> index 2 (Legato).
+    page.selectNextArticulation();
+    EXPECT_EQ (page.getCurrentArticulationIndex(), 1);
+    EXPECT_TRUE (page.isPrevEnabled());
+    EXPECT_TRUE (page.isNextEnabled());
+    EXPECT_EQ (page.getSelectedArticulationText(),
+               juce::String ("02_Sustain  [Rec: -65 ms | ") + app::utf8 (u8"—") + "]");
+
+    page.selectNextArticulation();
+    EXPECT_EQ (page.getCurrentArticulationIndex(), 2);
+    EXPECT_TRUE  (page.isPrevEnabled());
+    EXPECT_FALSE (page.isNextEnabled());
+
+    // Layout check with Legato controls + Note 2 offset visible at 880 px and 700 px.
+    expectVisibleChildrenWithinBoundsAndNonOverlapping (page, 880, 700);
+    page.setBounds (0, 0, 700, 700);
+    expectVisibleChildrenWithinBoundsAndNonOverlapping (page, 700, 700);
+    page.setBounds (0, 0, 880, 700);
+
+    // Navigate Prev back to index 1 and click Save chosen delay.
+    page.selectPreviousArticulation();
+    EXPECT_EQ (page.getCurrentArticulationIndex(), 1);
+
+    auto* saveBtn = findButtonByText (page, "Save chosen delay");
+    ASSERT_NE (saveBtn, nullptr);
+    ASSERT_TRUE (static_cast<bool> (saveBtn->onClick));
+    saveBtn->onClick();
+
+    // Selection stays on index 1, combo item refreshes with Chosen value,
+    // and progress badge increments to 2 / 3 auditioned.
+    EXPECT_EQ (page.getCurrentArticulationIndex(), 1);
+    EXPECT_EQ (page.getAuditionProgressText(), "2 / 3 auditioned");
+    EXPECT_EQ (page.getSelectedArticulationText(),
+               "02_Sustain  [Rec: -65 ms | Chosen: -65 ms]");
+
+    const auto reloaded = ui::pages::ArticulationFormIo::load (
+        artDir.getChildFile ("02_sustain.yaml"));
+    EXPECT_EQ (reloaded.chosenTrackDelayMs.value_or (0), -65);
+}

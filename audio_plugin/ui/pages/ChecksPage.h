@@ -57,12 +57,33 @@ public:
     void resized          () override;
     void visibilityChanged() override;
 
+    /** Persist @a repetitions into @a articulationFile's `repetitions`
+     *  override via `ArticulationFormIo::save`, preserving non-form fields
+     *  (`patch`, `round_robin`, recommendations, `chosen_track_delay_ms`). */
+    static void applySuggestedRepetitions (const juce::File& articulationFile,
+                                           int repetitions);
+
+    /** Returns the index of the newest (last) `.wav` file in @a files,
+     *  or -1 when no entry is a WAV file. */
+    [[nodiscard]] static int findNewestWavIndex (const std::vector<juce::File>& files) noexcept;
+
+    [[nodiscard]] bool isBusy() const noexcept { return busy; }
+
 private:
+    struct BatchPrefixState;
+
     void refreshArticulationCombo();
     void refreshOutputList();
+    void selectNewestWavOutput();
+    void updateButtonStates();
+    void setBusy (bool nowBusy, const juce::String& statusText = {});
+    void updateApplySuggestedButton();
+    void applySuggestedRepetitionsClicked();
     void runMetronome();
     void runRoundRobin();
     void runPrefix();
+    void runPrefixAll();
+    void runNextBatchPrefixStep (std::shared_ptr<BatchPrefixState> state);
 
     /** Returns the first loaded plugin's id. */
     [[nodiscard]] std::uint32_t firstLoadedPluginId() const;
@@ -102,6 +123,12 @@ private:
     juce::TextButton              metronomeButton { "Run Metronome" };
     juce::TextButton              rrButton        { "Run RR Probe" };
     juce::TextButton              prefixButton    { "Run Prefix Probe" };
+    juce::TextButton              prefixAllButton { "Run Prefix Check on All Articulations" };
+    juce::TextButton              applySuggestedRepsButton { "Apply suggested repetitions" };
+
+    bool                          busy { false };
+    int                           suggestedRepetitions { 0 };
+    juce::File                    suggestedRepetitionsFile;
 
     juce::Label                   statusLabel;
 
@@ -119,6 +146,7 @@ private:
         explicit OutputsModel (ChecksPage& o) : owner (o) {}
         int getNumRows() override;
         void paintListBoxItem (int, juce::Graphics&, int, int, bool) override;
+        void selectedRowsChanged (int lastRowSelected) override;
         ChecksPage& owner;
     };
     OutputsModel                  outputsModel { *this };
