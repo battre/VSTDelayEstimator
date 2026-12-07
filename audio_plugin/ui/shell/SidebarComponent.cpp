@@ -24,13 +24,31 @@ namespace vstdelayest::ui::shell
 
 namespace
 {
-constexpr int kRowHeight   = 48;
-constexpr int kRowPaddingX = 16;
-constexpr int kIconSize    = 14;
-constexpr int kIconGap     = 12;
-constexpr int kHeaderH     = 56;
-constexpr int kFooterH     = 64;
-constexpr int kFooterBtnH  = 34;
+constexpr int kRowHeight     = 48;
+constexpr int kRowPaddingX   = 14;
+constexpr int kIconSize      = 20;
+constexpr int kOptionalIcon  = 16;
+constexpr int kIconGap       = 10;
+constexpr int kBadgeWidth    = 54;
+constexpr int kBadgeHeight   = 18;
+constexpr int kBadgeGap      = 6;
+constexpr int kHeaderH       = 56;
+constexpr int kFooterH       = 64;
+constexpr int kFooterBtnH    = 34;
+}
+
+SidebarComponent::StepDisplayInfo SidebarComponent::stepDisplayInfo (app::Step step) noexcept
+{
+    switch (step)
+    {
+        case app::Step::Configure:     return { 1, false, ""         };
+        case app::Step::Articulations: return { 2, false, ""         };
+        case app::Step::Checks:        return { 0, true,  "Optional" };
+        case app::Step::Measure:       return { 3, false, ""         };
+        case app::Step::Analyze:       return { 4, false, ""         };
+        case app::Step::Audition:      return { 0, true,  "Optional" };
+    }
+    return { 0, false, "" };
 }
 
 SidebarComponent::SidebarComponent()
@@ -39,10 +57,11 @@ SidebarComponent::SidebarComponent()
     cloneForNextPatchButton.setTooltip (
         "Clone this project's plugin, defaults, and articulations for a new patch "
         "while keeping the plugin loaded.");
-    cloneForNextPatchButton.onClick = [this]
+    juce::Component::SafePointer<SidebarComponent> safeSelf (this);
+    cloneForNextPatchButton.onClick = [safeSelf]
     {
-        if (onCloneForNextPatchClicked)
-            onCloneForNextPatchClicked();
+        if (safeSelf != nullptr && safeSelf->onCloneForNextPatchClicked)
+            safeSelf->onCloneForNextPatchClicked();
     };
     addChildComponent (cloneForNextPatchButton);
     rebuildRows();
@@ -88,8 +107,8 @@ void SidebarComponent::paint (juce::Graphics& g)
     g.setColour (theme::text());
     g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
     g.drawText ("Workflow",
-                 getLocalBounds().withHeight (kHeaderH).reduced (kRowPaddingX, 0),
-                 juce::Justification::centredLeft);
+                getLocalBounds().withHeight (kHeaderH).reduced (kRowPaddingX, 0),
+                juce::Justification::centredLeft);
 
     for (const auto& row : rows)
         paintRow (g, row);
@@ -110,7 +129,7 @@ void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
     const bool isActive   = row.step == activeStep;
     const bool isComplete = projectPtr != nullptr
                               && app::isStepComplete (*projectPtr, row.step);
-    const bool isRequired = app::isStepRequired (row.step);
+    const auto info       = stepDisplayInfo (row.step);
 
     if (isActive)
         g.setColour (theme::surfaceHi());
@@ -118,7 +137,7 @@ void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
         g.setColour (theme::surface());
     g.fillRect (row.bounds);
 
-    // Status glyph: filled disc / check / open circle.
+    // Status glyph column (aligned vertically across all rows).
     const auto iconBounds = juce::Rectangle<float> (
         static_cast<float> (kRowPaddingX),
         static_cast<float> (row.bounds.getY() + (kRowHeight - kIconSize) / 2),
@@ -130,32 +149,96 @@ void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
         g.setColour (theme::success());
         g.fillEllipse (iconBounds);
         g.setColour (theme::bg());
-        // Tick: simple two-line path inside the disc.
         juce::Path tick;
         tick.startNewSubPath (iconBounds.getX() + iconBounds.getWidth() * 0.25f,
-                                iconBounds.getY() + iconBounds.getHeight() * 0.50f);
-        tick.lineTo          (iconBounds.getX() + iconBounds.getWidth() * 0.45f,
-                                iconBounds.getY() + iconBounds.getHeight() * 0.70f);
-        tick.lineTo          (iconBounds.getX() + iconBounds.getWidth() * 0.78f,
-                                iconBounds.getY() + iconBounds.getHeight() * 0.30f);
+                              iconBounds.getY() + iconBounds.getHeight() * 0.52f);
+        tick.lineTo          (iconBounds.getX() + iconBounds.getWidth() * 0.44f,
+                              iconBounds.getY() + iconBounds.getHeight() * 0.71f);
+        tick.lineTo          (iconBounds.getX() + iconBounds.getWidth() * 0.77f,
+                              iconBounds.getY() + iconBounds.getHeight() * 0.31f);
         g.strokePath (tick, juce::PathStrokeType (2.0f));
+    }
+    else if (info.isOptional)
+    {
+        // Lighter dashed circle centered in the icon column for optional steps.
+        const auto optBounds = iconBounds.withSizeKeepingCentre (
+            static_cast<float> (kOptionalIcon),
+            static_cast<float> (kOptionalIcon));
+        juce::Path circle;
+        circle.addEllipse (optBounds);
+
+        const float dashLengths[2] = { 3.0f, 3.0f };
+        juce::Path dashed;
+        juce::PathStrokeType (1.5f).createDashedStroke (dashed, circle, dashLengths, 2);
+        g.setColour (isActive ? theme::accent() : theme::textDim().withAlpha (0.55f));
+        g.fillPath (dashed);
     }
     else
     {
-        g.setColour (isActive ? theme::accent()
-                              : isRequired ? theme::pending()
-                                            : theme::textDim());
-        g.drawEllipse (iconBounds, 2.0f);
+        // Required step: numbered circle (1..4).
+        if (isActive)
+        {
+            g.setColour (theme::accent().withAlpha (0.16f));
+            g.fillEllipse (iconBounds);
+        }
+
+        const auto strokeCol = isActive ? theme::accent()
+                                        : theme::textDim().brighter (0.15f);
+        g.setColour (strokeCol);
+        g.drawEllipse (iconBounds.reduced (0.75f), 1.6f);
+
+        g.setColour (isActive ? theme::accent() : theme::text());
+        g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        g.drawText (juce::String (info.requiredNumber),
+                    iconBounds.toNearestInt(),
+                    juce::Justification::centred,
+                    false);
     }
 
-    g.setColour (isActive ? theme::accent() : theme::text());
-    g.setFont (juce::FontOptions (15.0f, isActive ? juce::Font::bold : juce::Font::plain));
+    // Optional pill badge on the right side for Checks / Audition.
+    int rightReserve = kRowPaddingX;
+    if (info.isOptional && info.badgeText[0] != '\0')
+    {
+        const auto badgeBounds = juce::Rectangle<int> (
+            row.bounds.getRight() - kRowPaddingX - kBadgeWidth,
+            row.bounds.getY() + (kRowHeight - kBadgeHeight) / 2,
+            kBadgeWidth,
+            kBadgeHeight);
+        const auto badgeFloat = badgeBounds.toFloat();
+
+        g.setColour (theme::surfaceHi().withAlpha (isActive ? 0.95f : 0.7f));
+        g.fillRoundedRectangle (badgeFloat, badgeFloat.getHeight() * 0.5f);
+        g.setColour (theme::border());
+        g.drawRoundedRectangle (badgeFloat.reduced (0.5f), badgeFloat.getHeight() * 0.5f, 1.0f);
+
+        g.setColour (theme::textDim());
+        g.setFont (juce::FontOptions (10.5f));
+        g.drawText (info.badgeText, badgeBounds, juce::Justification::centred, false);
+
+        rightReserve = kRowPaddingX + kBadgeWidth + kBadgeGap;
+    }
+
+    // Step label: required steps carry stronger visual weight than optional steps.
+    const auto textColour = isActive
+        ? theme::accent()
+        : (info.isOptional ? theme::textDim().brighter (0.2f) : theme::text());
+    const float fontSize = info.isOptional ? 13.5f : 14.5f;
+    const auto  fontStyle = isActive ? juce::Font::bold : juce::Font::plain;
+
+    g.setColour (textColour);
+    g.setFont (juce::FontOptions (fontSize, fontStyle));
+    const int textX = kRowPaddingX + kIconSize + kIconGap;
+    const int textW = juce::jmax (0, row.bounds.getWidth() - textX - rightReserve);
     const auto textBounds = juce::Rectangle<int> (
-        kRowPaddingX + kIconSize + kIconGap,
+        textX,
         row.bounds.getY(),
-        row.bounds.getWidth() - (kRowPaddingX + kIconSize + kIconGap) - kRowPaddingX,
+        textW,
         row.bounds.getHeight());
-    g.drawText (app::stepName (row.step), textBounds, juce::Justification::centredLeft);
+    g.drawFittedText (app::stepName (row.step),
+                      textBounds,
+                      juce::Justification::centredLeft,
+                      1,
+                      0.8f);
 }
 
 void SidebarComponent::mouseUp (const juce::MouseEvent& e)

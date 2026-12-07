@@ -28,6 +28,7 @@ add_executable(VSTDelayEstimatorTest
   ui/FormIoTest.cpp
   ui/MeasurePageTest.cpp
   ui/ChecksAndAuditionPageTest.cpp
+  ui/WelcomeAndSidebarTest.cpp
   audition/AuditionEngineTest.cpp
   audition/PhraseBuilderTest.cpp
 )

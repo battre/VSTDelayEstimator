@@ -28,16 +28,30 @@ namespace vstdelayest::ui::shell
 {
 
 /** Vertical step list shown along the left edge of `AppShell`.
- *  Renders one row per `app::Step`; the active step is highlighted, complete
- *  steps get a check mark, required-but-pending steps get a warm circle,
- *  optional steps get a cool dot.
+ *  Renders one row per `app::Step`:
+ *  - Required steps (Configure, Articulations, Measure, Analyze) are numbered
+ *    1–4 inside their circle indicator (switching to a green checkmark once
+ *    complete).
+ *  - Optional steps (Sanity Checks, Audition) use a lighter dashed circle
+ *    indicator and a subtle "Optional" pill badge so the shortest 4-step path
+ *    (1 → 2 → 3 → 4) is clear at a glance.
  *
  *  Click handling: each row reports its step via `onStepClicked`; AppShell
  *  decides whether to navigate. */
 class SidebarComponent final : public juce::Component
 {
 public:
+    struct StepDisplayInfo
+    {
+        int         requiredNumber { 0 };  ///< 1..4 for required steps, 0 for optional steps.
+        bool        isOptional     { false };
+        const char* badgeText      { "" }; ///< "Optional" for optional steps, "" for required.
+    };
+
     SidebarComponent();
+
+    /** Visual hierarchy metadata for @a step (numbering + optional badge). */
+    [[nodiscard]] static StepDisplayInfo stepDisplayInfo (app::Step step) noexcept;
 
     /** Drive the highlight + per-row icons.  @a project may be nullptr when
      *  no project is open; in that case all rows render as inactive. */

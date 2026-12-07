@@ -28,8 +28,84 @@
 namespace vstdelayest::ui::pages
 {
 
-/** Pre-project welcome screen.  Shows the app name + two big buttons
- *  (New Project… / Open Project…) and a recents list below.
+struct DuplicateValidationResult
+{
+    bool         valid { false };
+    juce::File   resolvedDestination;
+    juce::String trimmedName;
+    juce::String message;
+};
+
+/** Modal dialog for "Duplicate Project…": collects source project folder,
+ *  destination parent folder, new project name, and whether to include runs
+ *  & checks, with live inline validation and resolved destination preview. */
+class DuplicateProjectDialog final : public juce::Component
+{
+public:
+    using ConfirmCallback = std::function<void (juce::File source,
+                                                juce::File destination,
+                                                bool       includeRuns)>;
+
+    explicit DuplicateProjectDialog (juce::File      initialSource = {},
+                                     ConfirmCallback onConfirm     = {});
+    ~DuplicateProjectDialog() override;
+
+    /** Pure validation helper (also usable directly from unit tests). */
+    [[nodiscard]] static DuplicateValidationResult validateRequest (
+        const juce::File&   sourceDir,
+        const juce::File&   parentDir,
+        const juce::String& rawName);
+
+    void setSourceDirectory      (const juce::File& dir);
+    void setParentDirectory      (const juce::File& dir);
+    void setProjectName          (const juce::String& name);
+    void setIncludeRunsAndChecks (bool include);
+
+    [[nodiscard]] DuplicateValidationResult currentValidation() const;
+    [[nodiscard]] bool isDuplicateButtonEnabled() const noexcept { return duplicateButton.isEnabled(); }
+    [[nodiscard]] juce::String statusMessage() const { return previewLabel.getText(); }
+    [[nodiscard]] juce::File sourceDirectory() const { return sourceDir; }
+    [[nodiscard]] juce::File parentDirectory() const { return parentDir; }
+    [[nodiscard]] juce::String projectName() const { return nameEditor.getText(); }
+    [[nodiscard]] bool includeRunsAndChecks() const noexcept { return includeRunsToggle.getToggleState(); }
+
+    void paint   (juce::Graphics& g) override;
+    void resized() override;
+
+private:
+    void browseSourceFolder();
+    void browseParentFolder();
+    void updateValidation();
+    void tryConfirm();
+    void closeModal (int result);
+
+    juce::File      sourceDir;
+    juce::File      parentDir;
+    bool            parentManuallySet { false };
+    bool            nameManuallySet   { false };
+    ConfirmCallback onConfirm;
+
+    juce::Label        introLabel;
+    juce::Label        sourceHeaderLabel;
+    juce::Label        sourcePathLabel;
+    juce::TextButton   browseSourceButton;
+    juce::Label        parentHeaderLabel;
+    juce::Label        parentPathLabel;
+    juce::TextButton   browseParentButton;
+    juce::Label        nameHeaderLabel;
+    juce::TextEditor   nameEditor;
+    juce::ToggleButton includeRunsToggle { "Include runs & checks" };
+    juce::Label        previewLabel;
+    juce::TextButton   duplicateButton   { "Duplicate" };
+    juce::TextButton   cancelButton      { "Cancel"    };
+    std::unique_ptr<juce::FileChooser> folderChooser;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DuplicateProjectDialog)
+};
+
+/** Pre-project welcome screen.  Shows the app name + action buttons
+ *  (New / Open / Duplicate / Batch) and a recents list below with inline
+ *  Duplicate and Remove actions.
  *
  *  All file-chooser interactions are async (macOS sandbox requirement).
  *  Callbacks fire on the message thread once the user picks a directory.
@@ -37,7 +113,8 @@ namespace vstdelayest::ui::pages
  *  AppShell wires the callbacks: New Project → ProjectScaffold::create,
  *  Open Project → ProjectIO::load. */
 class WelcomePage final : public juce::Component,
-                           public juce::ListBoxModel
+                           public juce::ListBoxModel,
+                           private juce::AsyncUpdater
 {
 public:
     explicit WelcomePage (app::Recents&                  recents,
@@ -62,6 +139,10 @@ public:
      *  added a project so the list updates. */
     void refreshRecents();
 
+    /** Flush any queued asynchronous recent-item removals immediately.
+     *  Primarily useful for headless tests without a running message loop. */
+    void flushPendingRemovals() { handleUpdateNowIfNeeded(); }
+
     void paint   (juce::Graphics& g) override;
     void resized() override;
 
@@ -69,23 +150,27 @@ public:
     int  getNumRows() override;
     void paintListBoxItem (int rowNumber, juce::Graphics& g,
                              int width, int height, bool rowIsSelected) override;
+    juce::Component* refreshComponentForRow (int rowNumber, bool isRowSelected,
+                                             juce::Component* existingComponentToUpdate) override;
     void listBoxItemClicked (int row, const juce::MouseEvent&) override;
 
 private:
     void launchNewProjectChooser();
     void launchOpenProjectChooser();
-    void launchDuplicateFlow();
+    void launchDuplicateFlow (const juce::File& initialSource = {});
     void launchBatchDialog();
+    void queueRemoveRecent (const juce::File& dir);
+    void handleAsyncUpdate() override;
 
     app::Recents&                       recents;
     hosting::HostedPluginManager*       manager { nullptr };
     std::vector<juce::File>             cachedRecents;
+    std::vector<juce::File>             pendingRemovals;
 
     juce::TextButton                    newButton       { app::utf8 (u8"New Project…")             };
     juce::TextButton                    openButton      { app::utf8 (u8"Open Project…")            };
     juce::TextButton                    duplicateButton { app::utf8 (u8"Duplicate Project…")       };
     juce::TextButton                    batchButton     { app::utf8 (u8"Batch Measure & Analyze…") };
-    juce::ToggleButton                  includeRunsToggle { "Include runs and checks" };
     juce::Label                         titleLabel { "title", "VST Delay Estimator" };
     juce::Label                         subtitle   { "subtitle", "Measure, recommend, audition." };
     juce::Label                         recentsHeader { "recentsHeader", "Recent projects" };
