@@ -1150,12 +1150,17 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="LegatoPitchSlopePeakChart" id="det-legato-slope">
     <h3>Pitch slope peak <span class="tag rec">recommended default</span></h3>
     <p class="summary">
-      Computes |Δcents / Δt| across the slide (after interval-aware
-      octave-error filtering so large leaps &gt; 7 semitones like
-      octaves are preserved), finds the peak, and fires at the first
-      frame reaching a fraction of that peak.  Threshold scales with the
-      slide's prominence rather than absolute cents — robust against
-      wobbles and intonation drift.
+      After interval-aware octave-error filtering (so large leaps &gt; 7
+      semitones like octaves are preserved), smooths the pitch contour
+      with a zero-phase 3-point median filter and computes the
+      <strong>signed directional slope</strong>
+      <code>max(0, dir · Δcents / Δt)</code> in the direction of
+      <code>note2 − note1</code> via a symmetric 5-point Savitzky-Golay
+      first derivative (preserving full hop-size time resolution with
+      zero group delay).  Anchors to the transition lobe containing the
+      midpoint crossing and walks back from its peak to the leading
+      fraction threshold — rejecting Note-1 vibrato even on 1–2 semitone
+      slurs.
     </p>
     <p>
       <strong>Use when</strong> the slur has a real, perceptible pitch
@@ -1165,7 +1170,7 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     </p>
     <h4>Parameter</h4>
     <ul class="params">
-      <li><strong>Slope d/dt (peak frac)</strong> — fraction of peak |Δcents / Δt| at which to fire.  Lower fires earlier in the slide; higher fires at peak velocity.  Default 0.3.</li>
+      <li><strong>Slope d/dt (peak frac)</strong> — fraction of peak directional slope at which to fire.  Lower fires earlier in the slide; higher fires at peak velocity.  Default 0.3.</li>
     </ul>
     <div class="chart-wrap"><canvas></canvas></div>
     <div class="chart-controls">
@@ -1180,7 +1185,7 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     </div>
     <div class="legend">
       <span class="signal"><i></i>pitch (cents)</span>
-      <span class="derived"><i></i>|Δcents / Δt|</span>
+      <span class="derived"><i></i>dir · Δcents / Δt</span>
       <span class="thresh"><i></i>threshold</span>
       <span class="fire"><i></i>firing point</span>
     </div>
@@ -1190,13 +1195,18 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="LegatoTargetedFluxChart" id="det-legato-flux">
     <h3>Targeted spectral flux (SuperFlux)</h3>
     <p class="summary">
-      <strong>SuperFlux</strong> (log-magnitude compression
-      <code>log(1 + 100·|X|)</code> + 3-bin frequency max-filter vibrato
-      suppression) accumulated only in narrow bands around note 2's
-      <strong>non-shared harmonics</strong> — excluding partials that
-      overlap with note 1.  When all of note 2's harmonics overlap note
-      1's (e.g. ascending octaves), it subtracts note 1's pre-transition
-      mean log-magnitude template first.  Catches sample-library
+      <strong>SuperFlux</strong> (coherent-gain-normalised log-magnitude
+      compression <code>log(1 + 10·|X|/(N/4))</code> + 3-bin frequency
+      max-filter vibrato suppression) accumulated only in note 2's
+      <strong>non-overlapping FFT bins</strong> — excluding at the bin
+      level any bin within <code>±bandwidthCents</code> + 1 bin margin of
+      note 1's harmonics.  Automatically adapts the FFT size up to 4096
+      or 8192 when <code>|f2 − f1| &lt; 2·sr / N</code> (low/mid-register
+      semitones) while keeping the hop size unchanged and centering frame
+      timestamps at <code>start + N/2</code> so time resolution is
+      preserved.  When all of note 2's bins overlap note 1's (e.g.
+      ascending octaves or unison), it falls back to subtracting note 1's
+      pre-transition mean log-magnitude template.  Catches sample-library
       transition crossfades that have no pitch slide — the kind that
       defeats all four pitch-based detectors above.
     </p>
@@ -1234,13 +1244,20 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="LegatoHarmonicBalanceChart" id="det-legato-balance">
     <h3>Harmonic energy balance <span class="tag rec">crossfades &amp; slides</span></h3>
     <p class="summary">
-      Compares STFT energy in note 1's and note 2's
-      <strong>non-shared harmonic bands</strong> via the ratio
-      <code>R(t) = E2 / (E1 + E2)</code> (with pre-transition magnitude
-      template subtraction fallback for octaves), smooths
-      <code>R(t)</code> with a 3-frame moving average, and fires when
-      the balance crosses a configurable threshold (default 50 % = equal
-      energy between notes).
+      Compares steady-state-normalised STFT energy in note 1's and
+      note 2's <strong>non-overlapping FFT harmonic bins</strong> (using
+      the same bin-level exclusion and adaptive FFT size as Targeted
+      Spectral Flux) via <code>R(t) = E2_norm / (E1_norm + E2_norm)</code>,
+      smooths <code>R(t)</code> with a 3-frame moving average, and fires
+      when the balance crosses a configurable threshold (default 50 % =
+      equal normalised energy between notes).  Normalising by each note's
+      steady-state reference removes bias from unequal bin counts or
+      loudness/timbre differences.  On <strong>descending octaves</strong>
+      (where note 1's harmonics are overlapped by note 2's even
+      harmonics), it tracks note 2's clean odd harmonics via
+      <code>E2 / E2_steady</code>; on <strong>ascending octaves</strong>,
+      it tracks note 1's clean odd harmonics via
+      <code>1 − E1 / E1_steady</code>.
     </p>
     <p>
       Because it works directly on harmonic band energy rather than YIN

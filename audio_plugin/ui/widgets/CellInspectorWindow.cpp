@@ -1312,7 +1312,7 @@ private:
                 continue;
             }
 
-            // Pitch slope is a per-viewport-normalised |Δcents/Δt| curve
+            // Pitch slope is a per-viewport-normalised signed Δcents/Δt curve
             // sourced from the legato pitch frames.  Only visible on
             // Legato cells where pitchFramesForLegato was actually
             // computed; otherwise the toggle just shows nothing.

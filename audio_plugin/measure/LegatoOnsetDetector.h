@@ -67,9 +67,9 @@ enum class LegatoOnsetDetectorKind
     PitchArrival,           ///< first frame stably in note 2's tolerance band
     PitchDeparture,         ///< first frame leaving note 1's tolerance band
     PitchMidpointCrossing,  ///< first frame closer to note 2 than note 1
-    PitchSlopePeak,         ///< peak of |Δcents/Δt| across the slide
-    TargetedSpectralFlux,   ///< STFT flux concentrated in note 2's harmonics
-    HarmonicEnergyBalance,  ///< STFT harmonic energy balance E2 / (E1 + E2)
+    PitchSlopePeak,         ///< peak of directional Δcents/Δt across the slide
+    TargetedSpectralFlux,   ///< STFT flux concentrated in note 2's non-overlapping bins
+    HarmonicEnergyBalance,  ///< normalised STFT harmonic energy balance E2 / (E1 + E2)
 };
 
 [[nodiscard]] const char* toString (LegatoOnsetDetectorKind k) noexcept;
@@ -133,10 +133,13 @@ allLegatoOnsetDetectorKinds() noexcept
 
 /** Pitch-slope envelope for the analysis-lane trace + the SlopePeak
  *  detector.  Returns one value per pitch frame in cents per millisecond,
- *  computed as the absolute centred difference between adjacent confident
- *  frames.  When @p note1MidiNote is provided, uses the interval-aware
- *  octave-error filter so large legato leaps (> 7 semitones) are
- *  preserved without clipping. */
+ *  computed from the zero-phase 3-point median-filtered pitch contour via
+ *  a symmetric 5-point Savitzky-Golay first derivative (3-point central
+ *  difference at boundaries).  When @p note1MidiNote is provided, uses the
+ *  interval-aware octave-error filter so large legato leaps (> 7 semitones)
+ *  are preserved without clipping, and takes the signed slope in the
+ *  direction of `note2 - note1` (`max(0, dir * Δcents/Δt)`), falling back
+ *  to `|Δcents/Δt|` only for unison or when @p note1MidiNote is omitted. */
 [[nodiscard]] std::vector<float> computePitchSlope (
     const std::vector<analysis::PitchFrame>& frames,
     int                                      note2MidiNote,
@@ -179,8 +182,9 @@ struct LegatoTraceFrame
     float  value       { 0.0f };
 };
 
-/** Per-frame Note-2 targeted SuperFlux curve (log-compressed, 3-bin
- *  max-filter vibrato-suppressed, excluding Note-1 shared harmonics with
+/** Per-frame Note-2 targeted SuperFlux curve (normalised log-compressed,
+ *  3-bin max-filter vibrato-suppressed, bin-level Note-1 harmonic
+ *  exclusion with adaptive FFT size for narrow intervals and
  *  pre-transition template subtraction fallback on octaves). */
 [[nodiscard]] std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
     const juce::AudioBuffer<float>&   buf,
@@ -190,9 +194,10 @@ struct LegatoTraceFrame
     int                               sampleRate,
     const LegatoOnsetDetectorConfig&  cfg);
 
-/** Per-frame 3-frame-smoothed harmonic energy balance
- *  `R(t) = E2(t) / (E1(t) + E2(t))` in `[0, 1]` across Note 1 vs Note 2's
- *  non-shared harmonics (with template subtraction fallback on octaves). */
+/** Per-frame 3-frame-smoothed harmonic energy balance in `[0, 1]` across
+ *  Note 1 vs Note 2's non-overlapping harmonic bins (steady-state
+ *  normalised, with adaptive FFT size for narrow intervals and dedicated
+ *  odd-harmonic handling for ascending and descending octaves). */
 [[nodiscard]] std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
     const juce::AudioBuffer<float>&   buf,
     int                               note1,

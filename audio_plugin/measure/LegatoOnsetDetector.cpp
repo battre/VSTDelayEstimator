@@ -84,12 +84,44 @@ std::pair<int, int> harmonicBinRange (double centreHz,
     return { loBin, hiBin };
 }
 
+/** Adapt the FFT order upward (up to 8192 samples) only when Note 1 and
+ *  Note 2 fundamentals are closer than two FFT bins, while keeping the
+ *  caller's hop size unchanged so time resolution is preserved. */
+int chooseAdaptiveLegatoFftOrder (int    baseFftSize,
+                                  double note1Hz,
+                                  double note2Hz,
+                                  int    sampleRate,
+                                  int    numSamples) noexcept
+{
+    int order = juce::roundToInt (std::log2 (std::max (16, baseFftSize)));
+    constexpr int kMaxAdaptiveOrder = 13;  // 8192 samples
+    const double deltaHz = std::abs (note2Hz - note1Hz);
+    if (deltaHz <= 0.0 || sampleRate <= 0)
+        return order;
+
+    while (order < kMaxAdaptiveOrder)
+    {
+        const int fftSize = 1 << order;
+        const double twoBinsHz = 2.0 * static_cast<double> (sampleRate)
+                                 / static_cast<double> (fftSize);
+        if (deltaHz >= twoBinsHz)
+            break;
+        // Require the buffer to hold at least two full windows at the
+        // candidate size so frame centres still span the transition region.
+        if ((fftSize << 1) * 2 > numSamples)
+            break;
+        ++order;
+    }
+    return order;
+}
+
 /** Collect sorted, unique FFT bin indices around @p targetHz's first
- *  @p harmonics partials, excluding any partial within ±@p bandCents of
- *  @p otherHz's harmonics `1..harmonics*2`.  When all target partials
- *  overlap (e.g. an ascending octave), @p allOverlapped is set to true
- *  and all target partials are kept so the caller can apply
- *  pre-transition template subtraction. */
+ *  @p harmonics partials, excluding at the FFT bin level any bin within
+ *  ±@p bandCents + ±1 bin margin of @p otherHz's harmonics `1..harmonics*2`.
+ *  When all target bins are excluded (e.g. an ascending octave or unison),
+ *  @p allOverlapped is set to true and all target bins are returned so the
+ *  caller can apply pre-transition template subtraction or odd-harmonic
+ *  fallback. */
 std::vector<int> collectHarmonicBins (double targetHz,
                                       double otherHz,
                                       int    harmonics,
@@ -98,46 +130,51 @@ std::vector<int> collectHarmonicBins (double targetHz,
                                       int    sampleRate,
                                       bool&  allOverlapped)
 {
+    const int numBins = fftSize / 2;
     const double centsBandFactor = std::pow (2.0, static_cast<double> (bandCents) / 1200.0);
-    std::vector<std::pair<int, int>> allBands;
-    std::vector<std::pair<int, int>> nonOverlappingBands;
+
+    std::vector<bool> excluded (static_cast<std::size_t> (numBins), false);
+    if (otherHz > 0.0)
+    {
+        for (int hOther = 1; hOther <= harmonics * 2; ++hOther)
+        {
+            const double otherFreq = otherHz * static_cast<double> (hOther);
+            const auto rg = harmonicBinRange (otherFreq, centsBandFactor, fftSize, sampleRate);
+            if (rg.first > rg.second)
+                continue;
+            const int lo = std::max (1, rg.first - 1);
+            const int hi = std::min (numBins - 1, rg.second + 1);
+            for (int k = lo; k <= hi; ++k)
+                excluded[static_cast<std::size_t> (k)] = true;
+        }
+    }
+
+    std::vector<int> allBins;
+    std::vector<int> nonOverlappingBins;
     for (int h = 1; h <= harmonics; ++h)
     {
         const double freq = targetHz * static_cast<double> (h);
         const auto rg = harmonicBinRange (freq, centsBandFactor, fftSize, sampleRate);
         if (rg.first > rg.second)
             continue;
-        allBands.push_back (rg);
-
-        bool overlaps = false;
-        if (otherHz > 0.0)
+        for (int k = rg.first; k <= rg.second; ++k)
         {
-            for (int hOther = 1; hOther <= harmonics * 2; ++hOther)
-            {
-                const double otherFreq = otherHz * static_cast<double> (hOther);
-                const double ratio = (freq >= otherFreq) ? (freq / otherFreq)
-                                                         : (otherFreq / freq);
-                if (ratio <= centsBandFactor)
-                {
-                    overlaps = true;
-                    break;
-                }
-            }
+            allBins.push_back (k);
+            if (! excluded[static_cast<std::size_t> (k)])
+                nonOverlappingBins.push_back (k);
         }
-        if (! overlaps)
-            nonOverlappingBands.push_back (rg);
     }
 
-    const auto& chosen = nonOverlappingBands.empty() ? allBands : nonOverlappingBands;
-    allOverlapped = nonOverlappingBands.empty() && ! allBands.empty();
+    auto dedup = [] (std::vector<int>& v)
+    {
+        std::sort (v.begin(), v.end());
+        v.erase (std::unique (v.begin(), v.end()), v.end());
+    };
+    dedup (allBins);
+    dedup (nonOverlappingBins);
 
-    std::vector<int> bins;
-    for (const auto& [lo, hi] : chosen)
-        for (int k = lo; k <= hi; ++k)
-            bins.push_back (k);
-    std::sort (bins.begin(), bins.end());
-    bins.erase (std::unique (bins.begin(), bins.end()), bins.end());
-    return bins;
+    allOverlapped = nonOverlappingBins.empty() && ! allBins.empty();
+    return nonOverlappingBins.empty() ? allBins : nonOverlappingBins;
 }
 
 std::vector<int> expandWithNeighbors (const std::vector<int>& bins, int numBins)
@@ -162,9 +199,102 @@ float computeBinMagnitude (const std::vector<float>& work, int k) noexcept
     return std::sqrt (re * re + im * im);
 }
 
-float logCompressMagnitude (float mag) noexcept
+float logCompressMagnitude (float mag, int fftSize) noexcept
 {
-    return std::log (1.0f + 100.0f * mag);
+    // Normalise by the Hann window coherent gain (fftSize / 4) so
+    // adaptive FFT sizes (2048 -> 4096 -> 8192) don't push log-compression
+    // into early saturation and bias flux onset timing.
+    const float normMag = mag / std::max (1.0f, static_cast<float> (fftSize) * 0.25f);
+    return std::log (1.0f + 10.0f * normMag);
+}
+
+float legatoPercentileValue (std::vector<float> vals, int pct)
+{
+    if (vals.empty()) return 0.0f;
+    const std::size_t idx = std::min (
+        vals.size() - 1u,
+        (vals.size() * static_cast<std::size_t> (std::clamp (pct, 0, 100))) / 100u);
+    std::nth_element (vals.begin(), vals.begin() + static_cast<std::ptrdiff_t> (idx), vals.end());
+    return vals[idx];
+}
+
+struct BridgedPitchContour
+{
+    std::vector<double> cents;
+    std::vector<bool>   ok;
+};
+
+/** Filter octave errors, apply a zero-phase 3-point median filter over
+ *  valid frames, and linearly bridge interior unvoiced/low-confidence gaps
+ *  so downstream derivative and transition-anchor logic see a clean,
+ *  zero-lag contour on the original frame time grid. */
+BridgedPitchContour buildBridgedSmoothedCents (
+    const std::vector<analysis::PitchFrame>& rawFrames,
+    int                                      note2MidiNote,
+    std::optional<int>                       note1MidiNote)
+{
+    const auto frames = note1MidiNote.has_value()
+        ? filterPitchOctaveErrors (rawFrames, *note1MidiNote, note2MidiNote)
+        : filterPitchOctaveErrors (rawFrames);
+
+    BridgedPitchContour out;
+    out.cents.assign (frames.size(), 0.0);
+    out.ok.assign (frames.size(), false);
+    if (frames.empty())
+        return out;
+
+    std::vector<double> rawCents (frames.size(), 0.0);
+    std::vector<std::size_t> validIdx;
+    validIdx.reserve (frames.size());
+    for (std::size_t i = 0; i < frames.size(); ++i)
+    {
+        if (frames[i].frequencyHz > 0.0f)
+        {
+            rawCents[i] = analysis::ArrivalDetector::centsFromTarget (
+                frames[i].frequencyHz, note2MidiNote);
+            validIdx.push_back (i);
+        }
+    }
+
+    // Zero-phase 3-point median filter over consecutive valid frames.
+    for (std::size_t k = 0; k < validIdx.size(); ++k)
+    {
+        const std::size_t idx = validIdx[k];
+        if (k > 0 && k + 1 < validIdx.size())
+        {
+            double a = rawCents[validIdx[k - 1]];
+            double b = rawCents[idx];
+            double c = rawCents[validIdx[k + 1]];
+            if (a > b) std::swap (a, b);
+            if (b > c) std::swap (b, c);
+            if (a > b) std::swap (a, b);
+            out.cents[idx] = b;
+        }
+        else
+        {
+            out.cents[idx] = rawCents[idx];
+        }
+        out.ok[idx] = true;
+    }
+
+    // Linearly bridge interior gaps between consecutive valid frames.
+    for (std::size_t k = 0; k + 1 < validIdx.size(); ++k)
+    {
+        const std::size_t a = validIdx[k];
+        const std::size_t b = validIdx[k + 1];
+        if (b <= a + 1) continue;
+        const double ta = frames[a].timeSeconds;
+        const double tb = frames[b].timeSeconds;
+        const double dt = tb - ta;
+        if (dt <= 0.0) continue;
+        for (std::size_t i = a + 1; i < b; ++i)
+        {
+            const double alpha = (frames[i].timeSeconds - ta) / dt;
+            out.cents[i] = out.cents[a] + alpha * (out.cents[b] - out.cents[a]);
+            out.ok[i]    = true;
+        }
+    }
+    return out;
 }
 
 // ── PitchArrivalLegatoDetector ──────────────────────────────────────────────
@@ -323,7 +453,7 @@ class PitchSlopePeakLegatoDetector final : public LegatoOnsetDetector
 {
 public:
     PitchSlopePeakLegatoDetector (float dtPeakFraction, float confidence)
-        : frac (dtPeakFraction), conf (confidence) {}
+        : frac (std::clamp (dtPeakFraction, 0.01f, 1.0f)), conf (confidence) {}
 
     std::optional<int> findOnset (
         const std::vector<analysis::PitchFrame>& pitchFrames,
@@ -337,22 +467,108 @@ public:
         if (slope.size() != pitchFrames.size())
             return std::nullopt;
         const double startSec = static_cast<double> (searchStart) / sampleRate;
-
-        // Peak slope across the (post-searchStart) part of the curve;
-        // threshold = frac * peak.  Same logic as the RMS d/dt detector.
-        float peak = 0.0f;
-        for (std::size_t i = 0; i < pitchFrames.size(); ++i)
-            if (pitchFrames[i].timeSeconds >= startSec)
-                peak = std::max (peak, slope[i]);
-        if (peak <= 0.0f) return std::nullopt;
-        const float threshold = peak * frac;
+        std::size_t startIdx = pitchFrames.size();
         for (std::size_t i = 0; i < pitchFrames.size(); ++i)
         {
-            if (pitchFrames[i].timeSeconds < startSec) continue;
-            if (slope[i] >= threshold)
-                return frameTimeToSample (pitchFrames[i].timeSeconds, sampleRate);
+            if (pitchFrames[i].timeSeconds >= startSec)
+            {
+                startIdx = i;
+                break;
+            }
         }
-        return std::nullopt;
+        if (startIdx >= pitchFrames.size())
+            return std::nullopt;
+
+        // Anchor peak selection to the positive-slope lobe containing the
+        // smoothed midpoint crossing (when note1 != note2 and a crossing
+        // exists).  That rejects earlier Note-1 vibrato cycles even when a
+        // slow 1-semitone slur has a smaller instantaneous slope than the
+        // vibrato.
+        std::optional<std::size_t> peakIdx;
+        float peak = 0.0f;
+
+        if (note1 != note2)
+        {
+            const auto contour = buildBridgedSmoothedCents (pitchFrames, note2, note1);
+            const double midpointCents = -50.0 * static_cast<double> (note2 - note1);
+            const bool ascending = note2 > note1;
+            bool seenNote1Side = false;
+            bool onNote1Side   = false;
+            std::optional<std::size_t> firstCrossedIdx;
+            std::optional<std::size_t> lastTransitionIdx;
+            for (std::size_t i = startIdx; i < pitchFrames.size(); ++i)
+            {
+                if (! contour.ok[i]) continue;
+                const bool crossed = ascending ? (contour.cents[i] >= midpointCents)
+                                               : (contour.cents[i] <= midpointCents);
+                if (! crossed)
+                {
+                    seenNote1Side = true;
+                    onNote1Side   = true;
+                }
+                else
+                {
+                    if (! firstCrossedIdx.has_value())
+                        firstCrossedIdx = i;
+                    if (onNote1Side)
+                    {
+                        lastTransitionIdx = i;
+                        onNote1Side       = false;
+                    }
+                }
+            }
+            const auto midIdx = lastTransitionIdx.has_value()
+                                    ? lastTransitionIdx
+                                    : (seenNote1Side ? std::optional<std::size_t> {} : firstCrossedIdx);
+            if (midIdx.has_value())
+            {
+                std::size_t seed = *midIdx;
+                if (slope[seed] <= 0.0f && seed > startIdx && slope[seed - 1] > 0.0f)
+                    --seed;
+                if (slope[seed] > 0.0f)
+                {
+                    std::size_t lobeStart = seed;
+                    while (lobeStart > startIdx && slope[lobeStart - 1] > 0.0f)
+                        --lobeStart;
+                    std::size_t lobeEnd = seed;
+                    while (lobeEnd + 1 < pitchFrames.size() && slope[lobeEnd + 1] > 0.0f)
+                        ++lobeEnd;
+                    for (std::size_t i = lobeStart; i <= lobeEnd; ++i)
+                    {
+                        if (slope[i] > peak)
+                        {
+                            peak    = slope[i];
+                            peakIdx = i;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback when unison or no midpoint crossing was observed: global
+        // post-searchStart peak.
+        if (! peakIdx.has_value())
+        {
+            for (std::size_t i = startIdx; i < pitchFrames.size(); ++i)
+            {
+                if (slope[i] > peak)
+                {
+                    peak    = slope[i];
+                    peakIdx = i;
+                }
+            }
+        }
+
+        if (! peakIdx.has_value() || peak <= 0.0f)
+            return std::nullopt;
+
+        // Walk backward from the transition peak to the leading edge of its
+        // threshold crossing so earlier vibrato lobes cannot hijack onset.
+        const float threshold = peak * frac;
+        std::size_t onsetIdx = *peakIdx;
+        while (onsetIdx > startIdx && slope[onsetIdx - 1] >= threshold)
+            --onsetIdx;
+        return frameTimeToSample (pitchFrames[onsetIdx].timeSeconds, sampleRate);
     }
     const char* name() const noexcept override
     {
@@ -383,16 +599,51 @@ public:
 
         // Restrict the peak search to the post-search-start region so a
         // note-1 attack earlier in the buffer doesn't anchor the peak.
-        float peak = 0.0f;
-        for (const auto& f : frames)
-            if (f.sampleIndex >= searchStart)
-                peak = std::max (peak, f.value);
-        if (peak <= 0.0f) return std::nullopt;
-        const float threshold = peak * frac;
-        for (const auto& f : frames)
-            if (f.sampleIndex >= searchStart && f.value >= threshold)
-                return f.sampleIndex;
-        return std::nullopt;
+        // Then select the *earliest* prominent lobe (peak >= max(threshold,
+        // 0.5 * globalPeak)) and take its leading threshold edge: this rejects
+        // tiny pre-transition vibrato ripples while resisting late Note-2
+        // swells or release transients that may exceed the legato crossfade.
+        std::size_t firstValid = frames.size();
+        std::size_t globalPeakIdx = 0;
+        float       globalPeak    = 0.0f;
+        for (std::size_t i = 0; i < frames.size(); ++i)
+        {
+            if (frames[i].sampleIndex < searchStart) continue;
+            if (firstValid == frames.size()) firstValid = i;
+            if (frames[i].value > globalPeak)
+            {
+                globalPeak    = frames[i].value;
+                globalPeakIdx = i;
+            }
+        }
+        if (firstValid == frames.size() || globalPeak <= 0.0f) return std::nullopt;
+        const float threshold   = globalPeak * frac;
+        const float lobeMinPeak = std::max (threshold, globalPeak * 0.5f);
+
+        std::size_t i = firstValid;
+        while (i < frames.size())
+        {
+            if (frames[i].value < threshold)
+            {
+                ++i;
+                continue;
+            }
+            const std::size_t lobeStart = i;
+            float lobePeak = frames[i].value;
+            while (i + 1 < frames.size() && frames[i + 1].value >= threshold)
+            {
+                ++i;
+                lobePeak = std::max (lobePeak, frames[i].value);
+            }
+            if (lobePeak >= lobeMinPeak)
+                return frames[lobeStart].sampleIndex;
+            ++i;
+        }
+
+        std::size_t onsetIdx = globalPeakIdx;
+        while (onsetIdx > firstValid && frames[onsetIdx - 1].value >= threshold)
+            --onsetIdx;
+        return frames[onsetIdx].sampleIndex;
     }
     const char* name() const noexcept override
     {
@@ -509,21 +760,23 @@ juce::String describeLegatoOnsetDetectorKind (LegatoOnsetDetectorKind k)
                                  "geometric anchor — doesn't depend on stability or tolerance "
                                  "knobs.  Requires the pitch to actually slide between the notes.");
         case LegatoOnsetDetectorKind::PitchSlopePeak:
-            return app::utf8 (u8"Finds the peak of |Δcents/Δt| across the slide and fires at the "
-                                 "first frame reaching a configurable fraction of that peak "
-                                 "(default 30 %).  Threshold scales with the slide's prominence "
-                                 "rather than with absolute cents tolerances.  Recommended "
-                                 "general default — robust against wobbles and intonation drift.");
+            return app::utf8 (u8"Computes the directional pitch slope (zero-phase 3-point median "
+                                 "filter + symmetric 5-point Savitzky-Golay derivative in the "
+                                 "direction of note 2), finds the transition peak, and fires at "
+                                 "a configurable fraction of that peak (default 30 %).  Recommended "
+                                 "general default — robust against vibrato, wobbles, and drift.");
         case LegatoOnsetDetectorKind::TargetedSpectralFlux:
-            return app::utf8 (u8"STFT log-magnitude SuperFlux accumulated only in note 2's "
-                                 "non-shared harmonic bands (with pre-transition template "
-                                 "subtraction for octaves).  Catches sample-library crossfade "
-                                 "transitions that don't slide in pitch and suppresses vibrato.");
+            return app::utf8 (u8"STFT normalised log-magnitude SuperFlux accumulated only in "
+                                 "note 2's non-overlapping FFT bins (with adaptive FFT size up to "
+                                 "8192 for narrow intervals and pre-transition template subtraction "
+                                 "for octaves).  Catches sample-library crossfade transitions that "
+                                 "don't slide in pitch and suppresses vibrato.");
         case LegatoOnsetDetectorKind::HarmonicEnergyBalance:
-            return app::utf8 (u8"Compares STFT energy in note 1's and note 2's non-shared "
-                                 "harmonics via R(t) = E2 / (E1 + E2) and fires when the "
-                                 "smoothed balance crosses 50 %.  Ideal for crossfaded legato "
-                                 "transitions and large intervals without relying on pitch tracking.");
+            return app::utf8 (u8"Compares steady-state-normalised STFT energy in note 1's and "
+                                 "note 2's non-overlapping harmonic bins via R(t) = E2 / (E1 + E2) "
+                                 "(with adaptive FFT size and odd-harmonic handling for ascending "
+                                 "and descending octaves), firing when the smoothed balance crosses "
+                                 "50 %.  Ideal for crossfaded legato transitions and large intervals.");
     }
     return {};
 }
@@ -634,90 +887,87 @@ std::vector<float> computePitchSlope (
     float                                    /*confidenceThreshold*/,
     std::optional<int>                       note1MidiNote)
 {
-    // Always filter octave errors before measuring slope — a 1200-cent
-    // subharmonic jump would otherwise blow up the local slope and
-    // create a phantom peak.  When note1MidiNote is known, use the
-    // interval-aware filter so large leaps (octaves, 10ths) aren't wiped.
-    const auto frames = note1MidiNote.has_value()
-        ? filterPitchOctaveErrors (rawFrames, *note1MidiNote, note2MidiNote)
-        : filterPitchOctaveErrors (rawFrames);
-    std::vector<float> out (frames.size(), 0.0f);
-    if (frames.size() < 2) return out;
+    std::vector<float> out (rawFrames.size(), 0.0f);
+    if (rawFrames.size() < 2) return out;
 
-    // Use every frame that YIN found *any* periodicity for — confidence
-    // threshold doesn't apply here.  YIN's confidence drops during a
-    // slide (the pitch is genuinely shifting), and gating on it would
-    // delete the slide region from the slope curve.  The inspector's
-    // pitch chart already shows these frames as dots; the slope must
-    // reflect the same data.  `frequencyHz > 0` filters out silence /
-    // unvoiced frames where YIN had nothing.
-    std::vector<double> cents (frames.size(), 0.0);
-    std::vector<bool>   ok (frames.size(), false);
-    for (std::size_t i = 0; i < frames.size(); ++i)
+    const auto contour = buildBridgedSmoothedCents (rawFrames, note2MidiNote, note1MidiNote);
+    const bool useSigned = note1MidiNote.has_value() && *note1MidiNote != note2MidiNote;
+    const double dir = (useSigned && note2MidiNote < *note1MidiNote) ? -1.0 : 1.0;
+
+    // Symmetric Savitzky-Golay first derivative (ordinary least-squares
+    // linear slope over a symmetric window of up to 5 frames: exact
+    // [-2, -1, 0, +1, +2] / (10 * dt) on uniform grids, falling back to
+    // 3-point central difference when fewer points are available, and
+    // 2-point difference at the endpoints).  Zero group delay and full
+    // hopSize time resolution.
+    const std::size_t n = rawFrames.size();
+    for (std::size_t i = 0; i < n; ++i)
     {
-        const auto& f = frames[i];
-        if (f.frequencyHz > 0.0f)
-        {
-            cents[i] = analysis::ArrivalDetector::centsFromTarget (
-                f.frequencyHz, note2MidiNote);
-            ok[i] = true;
-        }
-    }
+        if (! contour.ok[i])
+            continue;
 
-    // For each frame, find the nearest CONFIDENT bracket on each side and
-    // compute the slope across it.  A naïve centred difference forces the
-    // slope to 0 whenever an adjacent frame is low-confidence — which is
-    // exactly what happens during a legato slide (YIN loses grip on the
-    // shifting pitch) and makes the slope-peak detector miss the real
-    // transition completely.  Bridging across low-confidence gaps with
-    // the surrounding confident pitch points exposes the slide as a
-    // constant non-zero slope through the whole gap.
-    std::vector<std::optional<std::size_t>> prevConf (frames.size());
-    std::vector<std::optional<std::size_t>> nextConf (frames.size());
-    {
-        std::optional<std::size_t> last;
-        for (std::size_t i = 0; i < frames.size(); ++i)
+        // Choose the widest symmetric radius r in {2, 1} around i where
+        // all frames [i - r .. i + r] are valid.
+        std::size_t lo = i;
+        std::size_t hi = i;
+        auto windowAllOk = [&] (std::size_t a, std::size_t b)
         {
-            if (ok[i]) last = i;
-            prevConf[i] = last;
-        }
-        last.reset();
-        for (std::size_t i = frames.size(); i-- > 0; )
-        {
-            if (ok[i]) last = i;
-            nextConf[i] = last;
-        }
-    }
+            for (std::size_t j = a; j <= b; ++j)
+                if (! contour.ok[j]) return false;
+            return true;
+        };
 
-    for (std::size_t i = 0; i < frames.size(); ++i)
-    {
-        std::optional<std::size_t> leftIdx;
-        if (i > 0) leftIdx = prevConf[i - 1];
-        std::optional<std::size_t> rightIdx;
-        if (i + 1 < frames.size()) rightIdx = nextConf[i + 1];
-
-        std::optional<std::size_t> a, b;
-        if (leftIdx.has_value() && rightIdx.has_value())
+        if (i >= 2 && i + 2 < n && windowAllOk (i - 2, i + 2))
         {
-            a = leftIdx; b = rightIdx;
+            lo = i - 2;
+            hi = i + 2;
         }
-        else if (leftIdx.has_value() && ok[i])
+        else if (i >= 1 && i + 1 < n && windowAllOk (i - 1, i + 1))
         {
-            a = leftIdx; b = i;
+            lo = i - 1;
+            hi = i + 1;
         }
-        else if (rightIdx.has_value() && ok[i])
+        else if (i >= 1 && contour.ok[i - 1])
         {
-            a = i; b = rightIdx;
+            lo = i - 1;
+            hi = i;
+        }
+        else if (i + 1 < n && contour.ok[i + 1])
+        {
+            lo = i;
+            hi = i + 1;
         }
         else
         {
             continue;
         }
 
-        const double dt = frames[*b].timeSeconds - frames[*a].timeSeconds;
-        if (dt <= 0.0) continue;
-        const double slopeCentsPerSec = (cents[*b] - cents[*a]) / dt;
-        out[i] = static_cast<float> (std::abs (slopeCentsPerSec) / 1000.0);
+        const std::size_t count = hi - lo + 1;
+        double meanT = 0.0;
+        double meanC = 0.0;
+        for (std::size_t j = lo; j <= hi; ++j)
+        {
+            meanT += rawFrames[j].timeSeconds;
+            meanC += contour.cents[j];
+        }
+        meanT /= static_cast<double> (count);
+        meanC /= static_cast<double> (count);
+
+        double num = 0.0;
+        double den = 0.0;
+        for (std::size_t j = lo; j <= hi; ++j)
+        {
+            const double dt = rawFrames[j].timeSeconds - meanT;
+            const double dc = contour.cents[j] - meanC;
+            num += dt * dc;
+            den += dt * dt;
+        }
+        if (den <= 1e-18) continue;
+
+        const double slopeCentsPerSec = num / den;
+        const double directed = useSigned ? std::max (0.0, dir * slopeCentsPerSec)
+                                          : std::abs (slopeCentsPerSec);
+        out[i] = static_cast<float> (directed / 1000.0);
     }
     return out;
 }
@@ -732,17 +982,18 @@ std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
 {
     std::vector<LegatoTraceFrame> out;
     if (sampleRate <= 0) return out;
-    const int fftOrder  = juce::roundToInt (std::log2 (std::max (16, cfg.spectralFftSize)));
+    const auto mono     = foldToMono (buf);
+    const int n         = mono.getNumSamples();
+    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (note1);
+    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (note2);
+
+    const int fftOrder  = chooseAdaptiveLegatoFftOrder (
+        cfg.spectralFftSize, note1Hz, note2Hz, sampleRate, n);
     const int fftSize   = 1 << fftOrder;
     const int numBins   = fftSize / 2;
     const int hopSize   = std::max (1, cfg.spectralHopSize);
     const int harmonics = std::max (1, cfg.numHarmonics);
-    const auto mono     = foldToMono (buf);
-    const int n         = mono.getNumSamples();
     if (n < fftSize) return out;
-
-    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (note1);
-    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (note2);
 
     bool allOverlapped = false;
     const auto activeBins = collectHarmonicBins (
@@ -778,7 +1029,7 @@ std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
             runFftAt (start);
             for (int k : neededBins)
                 templateY[static_cast<std::size_t> (k)] +=
-                    logCompressMagnitude (computeBinMagnitude (work, k));
+                    logCompressMagnitude (computeBinMagnitude (work, k), fftSize);
             ++preCount;
         }
         if (preCount > 0)
@@ -799,7 +1050,7 @@ std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
         runFftAt (start);
         for (int k : neededBins)
         {
-            float y = logCompressMagnitude (computeBinMagnitude (work, k));
+            float y = logCompressMagnitude (computeBinMagnitude (work, k), fftSize);
             if (allOverlapped)
                 y = std::max (0.0f, y - templateY[static_cast<std::size_t> (k)]);
             currY[static_cast<std::size_t> (k)] = y;
@@ -838,17 +1089,18 @@ std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
 {
     std::vector<LegatoTraceFrame> out;
     if (sampleRate <= 0 || note1 == note2) return out;
-    const int fftOrder  = juce::roundToInt (std::log2 (std::max (16, cfg.spectralFftSize)));
+    const auto mono     = foldToMono (buf);
+    const int n         = mono.getNumSamples();
+    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (note1);
+    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (note2);
+
+    const int fftOrder  = chooseAdaptiveLegatoFftOrder (
+        cfg.spectralFftSize, note1Hz, note2Hz, sampleRate, n);
     const int fftSize   = 1 << fftOrder;
     const int numBins   = fftSize / 2;
     const int hopSize   = std::max (1, cfg.spectralHopSize);
     const int harmonics = std::max (1, cfg.numHarmonics);
-    const auto mono     = foldToMono (buf);
-    const int n         = mono.getNumSamples();
     if (n < fftSize) return out;
-
-    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (note1);
-    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (note2);
 
     bool note1AllOverlapped = false;
     bool note2AllOverlapped = false;
@@ -856,7 +1108,6 @@ std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
         note1Hz, note2Hz, harmonics, cfg.bandwidthCents, fftSize, sampleRate, note1AllOverlapped);
     const auto note2Bins = collectHarmonicBins (
         note2Hz, note1Hz, harmonics, cfg.bandwidthCents, fftSize, sampleRate, note2AllOverlapped);
-    juce::ignoreUnused (note1AllOverlapped);
     if (note1Bins.empty() || note2Bins.empty()) return out;
 
     const auto window = makeHannWindow (fftSize);
@@ -873,11 +1124,12 @@ std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
         fft.performRealOnlyForwardTransform (work.data());
     };
 
+    const bool bothOverlapped = note1AllOverlapped && note2AllOverlapped;
     std::vector<float> templateMag2 (static_cast<std::size_t> (numBins), 0.0f);
-    if (note2AllOverlapped)
+    const int preSamples = (sampleRate * 100) / 1000;
+    const int preStart   = std::max (0, searchStart - preSamples);
+    if (bothOverlapped)
     {
-        const int preSamples = (sampleRate * 100) / 1000;
-        const int preStart   = std::max (0, searchStart - preSamples);
         int preCount = 0;
         for (int start = 0; start + fftSize <= n; start += hopSize)
         {
@@ -897,9 +1149,9 @@ std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
         }
     }
 
-    struct RawFrame { int sample; float ratio; };
-    std::vector<RawFrame> raw;
-    raw.reserve (static_cast<std::size_t> ((n - fftSize) / hopSize + 1));
+    struct RawEnergy { int sample; float e1; float e2; };
+    std::vector<RawEnergy> energies;
+    energies.reserve (static_cast<std::size_t> ((n - fftSize) / hopSize + 1));
 
     for (int start = 0; start + fftSize <= n; start += hopSize)
     {
@@ -914,26 +1166,98 @@ std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
         for (int k : note2Bins)
         {
             float mag = computeBinMagnitude (work, k);
-            if (note2AllOverlapped)
+            if (bothOverlapped)
                 mag = std::max (0.0f, mag - templateMag2[static_cast<std::size_t> (k)]);
             e2 += mag * mag;
         }
-        const float denom = e1 + e2;
-        const float ratio = (denom > 1e-12f) ? (e2 / denom) : 0.0f;
-        raw.push_back ({ start + fftSize / 2, ratio });
+        energies.push_back ({ start + fftSize / 2, e1, e2 });
+    }
+    if (energies.empty()) return out;
+
+    // Steady-state reference estimation so unequal bin counts, unequal
+    // surviving harmonic counts, and Note-1 vs Note-2 loudness/timbre
+    // differences do not distort the 50 % crossover point.
+    float e1PreSum = 0.0f;
+    float e2PreSum = 0.0f;
+    int   preCount = 0;
+    std::vector<float> allE1;
+    allE1.reserve (energies.size());
+    for (const auto& f : energies)
+    {
+        allE1.push_back (f.e1);
+        if (f.sample >= preStart && f.sample < searchStart)
+        {
+            e1PreSum += f.e1;
+            e2PreSum += f.e2;
+            ++preCount;
+        }
+    }
+    const float e1Ref = (preCount > 0 && e1PreSum > 1e-12f)
+                            ? (e1PreSum / static_cast<float> (preCount))
+                            : legatoPercentileValue (allE1, 95);
+    const float e2Pre = (preCount > 0)
+                            ? (e2PreSum / static_cast<float> (preCount))
+                            : 0.0f;
+
+    std::vector<float> postE2;
+    postE2.reserve (energies.size());
+    for (const auto& f : energies)
+        if (f.sample >= searchStart)
+            postE2.push_back (std::max (0.0f, f.e2 - e2Pre));
+    const float e2Ref = legatoPercentileValue (postE2, 95);
+
+    std::vector<float> rawRatio (energies.size(), 0.0f);
+    for (std::size_t i = 0; i < energies.size(); ++i)
+    {
+        const float e1      = energies[i].e1;
+        const float e2Clean = std::max (0.0f, energies[i].e2 - e2Pre);
+        float ratio = 0.0f;
+
+        if (note1AllOverlapped && ! note2AllOverlapped)
+        {
+            // Descending octave (e.g. C4 -> C3): Note 1's harmonics are all
+            // overlapped by Note 2's even harmonics, while Note 2's odd
+            // harmonics are clean (~0 during Note 1, rising to e2Ref).
+            if (e2Ref > 1e-12f)
+                ratio = std::clamp (e2Clean / e2Ref, 0.0f, 1.0f);
+        }
+        else if (note2AllOverlapped && ! note1AllOverlapped)
+        {
+            // Ascending octave (e.g. C3 -> C4): Note 2's harmonics are all
+            // overlapped by Note 1's even harmonics, while Note 1's odd
+            // harmonics are clean (e1Ref during Note 1, falling to ~0).
+            if (e1Ref > 1e-12f)
+                ratio = std::clamp (1.0f - (e1 / e1Ref), 0.0f, 1.0f);
+        }
+        else if (! bothOverlapped)
+        {
+            const float e1Norm = (e1Ref > 1e-12f) ? (e1 / e1Ref) : 0.0f;
+            const float e2Norm = (e2Ref > 1e-12f && e2Ref > 1e-6f * e1Ref)
+                                     ? (e2Clean / e2Ref)
+                                     : 0.0f;
+            const float denom = e1Norm + e2Norm;
+            ratio = (denom > 1e-12f) ? (e2Norm / denom) : 0.0f;
+        }
+        else
+        {
+            const float denom = e1 + energies[i].e2;
+            ratio = (denom > 1e-12f) ? (energies[i].e2 / denom) : 0.0f;
+        }
+
+        rawRatio[i] = ratio;
     }
 
-    out.reserve (raw.size());
-    for (std::size_t i = 0; i < raw.size(); ++i)
+    out.reserve (energies.size());
+    for (std::size_t i = 0; i < energies.size(); ++i)
     {
         const std::size_t lo = (i > 0) ? (i - 1) : 0;
-        const std::size_t hi = std::min (raw.size() - 1, i + 1);
+        const std::size_t hi = std::min (energies.size() - 1, i + 1);
         float sum = 0.0f;
         for (std::size_t j = lo; j <= hi; ++j)
-            sum += raw[j].ratio;
+            sum += rawRatio[j];
         const float smoothed = sum / static_cast<float> (hi - lo + 1);
-        out.push_back ({ static_cast<double> (raw[i].sample) / sampleRate,
-                         raw[i].sample, smoothed });
+        out.push_back ({ static_cast<double> (energies[i].sample) / sampleRate,
+                         energies[i].sample, smoothed });
     }
     return out;
 }
