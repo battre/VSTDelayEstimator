@@ -16,6 +16,8 @@
  */
 #pragma once
 
+#include <vector>
+
 #include <juce_core/juce_core.h>
 
 #include "../../schemas/Articulation.h"
@@ -50,5 +52,25 @@ void save (const juce::File& path, const schemas::Articulation& art);
 void saveRenamed (const juce::File& sourceFile,
                   const juce::File& targetFile,
                   const schemas::Articulation& art);
+
+/** Outcome of `copyRangeAndResetCcsToAll`. */
+struct CopyRangeAndResetCcsResult
+{
+    int updated { 0 };
+    int failed  { 0 };
+};
+
+/** Copy @a range and @a resetCcs onto every articulation YAML in
+ *  @a targetFiles (skipping @a sourceFile if it appears in the list).
+ *  Each target is loaded via `load()`, updated with @a range and @a resetCcs,
+ *  and written back via `save()`, preserving its own name, type, prefix,
+ *  legato config, onset detectors, overrides, and all non-form fields
+ *  (`patch`, `round_robin`, `recommended_track_delay_ms`,
+ *  `recommended_track_delay_ms_by_velocity`, `chosen_track_delay_ms`). */
+CopyRangeAndResetCcsResult copyRangeAndResetCcsToAll (
+    const juce::File& sourceFile,
+    const std::vector<juce::File>& targetFiles,
+    const schemas::PlayableRange& range,
+    const std::vector<schemas::ResetCc>& resetCcs);
 
 }  // namespace vstdelayest::ui::pages::ArticulationFormIo

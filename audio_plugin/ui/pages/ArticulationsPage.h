@@ -76,10 +76,14 @@ private:
     void refreshList();
     void loadIntoForm (int rowIndex);
     void clearForm();
-    void persistFormToDisk();
+    bool persistFormToDisk();
+    void confirmDiscardIfDirty (const juce::String& promptMessage,
+                                std::function<void (bool)> onDecided);
+    void selectRowSilently (int row);
     void createNewArticulation();
     void duplicateSelected();
     void deleteSelected();
+    void copyRangeAndResetCcsToAll();
     void launchImportDialog();
     /** Copy the selected source YAMLs into this project's articulations
      *  directory, auto-renaming on filename collision (`-2`, `-3`, …)
@@ -99,12 +103,14 @@ private:
     void updateFormState();
 
     /** One row of the left list — pairs the on-disk YAML with the
-     *  human-readable `name` field read from inside it.  Cached so painting
-     *  doesn't re-parse YAMLs every frame; rebuilt on every refreshList(). */
+     *  human-readable `name` and `type` fields read from inside it.  Cached so
+     *  painting doesn't re-parse YAMLs every frame; rebuilt on every
+     *  refreshList(). */
     struct ListEntry
     {
-        juce::File   file;
-        juce::String displayName;
+        juce::File               file;
+        juce::String             displayName;
+        schemas::ArticulationType type { schemas::ArticulationType::Sustain };
     };
     std::vector<ListEntry> listEntries;
 
@@ -133,7 +139,8 @@ private:
     juce::Slider      settleSlider;
     widgets::RangeNotePicker     rangePicker;
     widgets::MidiEventListEditor prefixEditor   { "Prefix events" };
-    widgets::MidiEventListEditor resetCcsEditor { "Reset CCs" };  // CC-only events; non-CC entries are filtered on save
+    widgets::MidiEventListEditor resetCcsEditor { "Reset CCs", /*ccOnly*/ true };
+    juce::TextButton             copyRangeResetButton { "Copy Range & Reset CCs to All" };
     juce::Label       legatoHoldLabel;
     juce::Slider      legatoHoldSlider;
     juce::Label       legatoIntervalsLabel;
@@ -179,8 +186,9 @@ private:
      *  Owned by the page so its lifetime matches the page's components. */
     juce::TooltipWindow tooltipWindow { this, /*delayMs*/ 400 };
 
-    int              selectedRow      { -1 };
-    bool             formDirty        { false };
+    int              selectedRow            { -1 };
+    bool             formDirty              { false };
+    bool             suppressSelectionGuard { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ArticulationsPage)
 };

@@ -88,4 +88,35 @@ void saveRenamed (const juce::File& sourceFile,
     sourceFile.deleteFile();
 }
 
+CopyRangeAndResetCcsResult copyRangeAndResetCcsToAll (
+    const juce::File& sourceFile,
+    const std::vector<juce::File>& targetFiles,
+    const schemas::PlayableRange& range,
+    const std::vector<schemas::ResetCc>& resetCcs)
+{
+    CopyRangeAndResetCcsResult result;
+    const auto sourcePath = sourceFile.getFullPathName();
+
+    for (const auto& target : targetFiles)
+    {
+        if (target.getFullPathName() == sourcePath)
+            continue;
+
+        try
+        {
+            auto art = load (target);
+            art.range    = range;
+            art.resetCcs = resetCcs;
+            save (target, art);
+            ++result.updated;
+        }
+        catch (const std::exception&)
+        {
+            ++result.failed;
+        }
+    }
+
+    return result;
+}
+
 }  // namespace vstdelayest::ui::pages::ArticulationFormIo

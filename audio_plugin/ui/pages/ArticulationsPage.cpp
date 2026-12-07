@@ -18,6 +18,7 @@
 
 #include "ArticulationFormIo.h"
 
+#include "../../app/MidiLearn.h"
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
 #include "../../io/YamlIO.h"
@@ -37,6 +38,28 @@ using common::styleHeader;
 using common::styleField;
 using common::intsToCsv;
 using common::csvToInts;
+
+struct ArticulationBadgeSpec
+{
+    const char*  label;
+    juce::Colour colour;
+};
+
+ArticulationBadgeSpec articulationTypeBadge (schemas::ArticulationType t) noexcept
+{
+    switch (t)
+    {
+        case schemas::ArticulationType::Short:
+            return { "Short", juce::Colour (0xffe0a458) };
+        case schemas::ArticulationType::Sustain:
+            return { "Sus",   theme::accent() };
+        case schemas::ArticulationType::Legato:
+            return { "Leg",   theme::success() };
+        case schemas::ArticulationType::FromPrefix:
+            return { "Auto",  theme::textDim() };
+    }
+    return { "Sus", theme::accent() };
+}
 
 }  // namespace
 
@@ -136,8 +159,15 @@ ArticulationsPage::ArticulationsPage (project::Project& p)
     formContent.addAndMakeVisible (rangePicker);
     formContent.addAndMakeVisible (settleLabel);
     formContent.addAndMakeVisible (settleSlider);
+    prefixEditor.setMidiLearn (&app::MidiLearn::getInstance());
+    copyRangeResetButton.setTooltip (
+        "Copy this articulation's playable range and Reset CCs to every other "
+        "articulation in the project.");
+    copyRangeResetButton.onClick = [this] { copyRangeAndResetCcsToAll(); };
+
     formContent.addAndMakeVisible (prefixEditor);
     formContent.addAndMakeVisible (resetCcsEditor);
+    formContent.addAndMakeVisible (copyRangeResetButton);
     formContent.addAndMakeVisible (legatoHeader);
     formContent.addAndMakeVisible (legatoHoldLabel);
     formContent.addAndMakeVisible (legatoHoldSlider);
@@ -241,7 +271,8 @@ ArticulationsPage::ArticulationsPage (project::Project& p)
     updateFormState();
 }
 
-void ArticulationsPage::requestLeave (std::function<void (bool)> onDecided)
+void ArticulationsPage::confirmDiscardIfDirty (const juce::String& promptMessage,
+                                               std::function<void (bool)> onDecided)
 {
     if (! formDirty)
     {
@@ -258,9 +289,7 @@ void ArticulationsPage::requestLeave (std::function<void (bool)> onDecided)
         juce::MessageBoxOptions()
             .withIconType (juce::MessageBoxIconType::QuestionIcon)
             .withTitle ("Unsaved changes")
-            .withMessage (app::utf8 (
-                u8"This articulation has unsaved changes.  "
-                u8"Save them before leaving the tab?"))
+            .withMessage (promptMessage)
             .withButton (juce::MessageBoxButtonOptions ("Save", 1).withPreferredAction())
             .withButton ("Discard", 2)
             .withButton (juce::MessageBoxButtonOptions ("Cancel", 0)
@@ -272,9 +301,11 @@ void ArticulationsPage::requestLeave (std::function<void (bool)> onDecided)
             switch (result)
             {
                 case 1:  // Save
-                    self->persistFormToDisk();
-                    if (onDecided) onDecided (true);
+                {
+                    const bool saved = self->persistFormToDisk();
+                    if (onDecided) onDecided (saved);
                     break;
+                }
                 case 2:  // Discard
                     self->formDirty = false;
                     self->updateFormState();
@@ -282,11 +313,29 @@ void ArticulationsPage::requestLeave (std::function<void (bool)> onDecided)
                         self->list.repaintRow (self->selectedRow);
                     if (onDecided) onDecided (true);
                     break;
-                default: // 3 (Cancel) or 0 (Esc) → stay on the page
+                default: // Cancel or Esc → stay on the current articulation/page
                     if (onDecided) onDecided (false);
                     break;
             }
         });
+}
+
+void ArticulationsPage::selectRowSilently (int row)
+{
+    suppressSelectionGuard = true;
+    if (row >= 0 && row < getNumRows())
+        list.selectRow (row);
+    else
+        list.deselectAllRows();
+    suppressSelectionGuard = false;
+}
+
+void ArticulationsPage::requestLeave (std::function<void (bool)> onDecided)
+{
+    confirmDiscardIfDirty (
+        app::utf8 (u8"This articulation has unsaved changes.  "
+                   u8"Save them before leaving the tab?"),
+        std::move (onDecided));
 }
 
 void ArticulationsPage::updateFormState()
@@ -310,8 +359,11 @@ void ArticulationsPage::updateFormState()
         c->setEnabled (hasSelection);
     // Save mirrors Discard — only active when there's something to write.
     // Avoids the "Save" button looking inviting when nothing has changed.
-    saveButton   .setEnabled (hasSelection && formDirty);
-    discardButton.setEnabled (hasSelection && formDirty);
+    saveButton          .setEnabled (hasSelection && formDirty);
+    discardButton       .setEnabled (hasSelection && formDirty);
+    duplicateButton     .setEnabled (hasSelection);
+    deleteButton        .setEnabled (hasSelection);
+    copyRangeResetButton.setEnabled (hasSelection && listEntries.size() > 1);
 
     // The Legato block is only meaningful for type=legato.  Hide rather
     // than disable so users aren't tempted to fill it in for short / sustain.
@@ -433,7 +485,9 @@ void ArticulationsPage::resized()
     layoutSingle (prefixEditor,   prefixEditor  .getPreferredHeight());
     y += 12;
     layoutSingle (resetCcsEditor, resetCcsEditor.getPreferredHeight());
-    y += 12;
+    y += 4;
+    copyRangeResetButton.setBounds (innerPad, y, juce::jmin (240, contentW), 30);
+    y += 30 + 12;
 
     if (legatoHeader.isVisible())
     {
@@ -498,22 +552,103 @@ void ArticulationsPage::paintListBoxItem (int rowNumber, juce::Graphics& g,
     if (rowNumber < 0 || rowNumber >= static_cast<int> (listEntries.size()))
         return;
 
+    const auto& entry = listEntries[static_cast<std::size_t> (rowNumber)];
+
     g.fillAll (selected ? theme::surfaceHi() : theme::surface());
-    g.setColour (theme::text());
-    g.setFont (juce::FontOptions (13.0f));
+
+    // Compact type pill badge on the right ("Short" / "Sus" / "Leg").
+    constexpr int kBadgeW        = 40;
+    constexpr int kBadgeH        = 18;
+    constexpr int kBadgeRightPad = 8;
+    const auto badge = articulationTypeBadge (entry.type);
+    const auto badgeRect = juce::Rectangle<float> (
+        static_cast<float> (width - kBadgeW - kBadgeRightPad),
+        static_cast<float> ((height - kBadgeH) / 2),
+        static_cast<float> (kBadgeW),
+        static_cast<float> (kBadgeH));
+    g.setColour (badge.colour.withAlpha (0.18f));
+    g.fillRoundedRectangle (badgeRect, 4.0f);
+    g.setColour (badge.colour.withAlpha (0.45f));
+    g.drawRoundedRectangle (badgeRect, 4.0f, 1.0f);
+    g.setColour (badge.colour);
+    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+    g.drawText (badge.label, badgeRect.toNearestInt(),
+                juce::Justification::centred, false);
 
     // Prefix the row with "•" when the form has unsaved changes for it,
     // mirroring the convention used on the Plan page.
     const bool isDirtyRow = (rowNumber == selectedRow && formDirty);
     const auto prefix     = isDirtyRow ? juce::String (app::utf8 (u8"• ")) : juce::String();
+    const int  textRight  = width - kBadgeW - kBadgeRightPad - 6;
 
-    g.drawText (prefix + listEntries[static_cast<std::size_t> (rowNumber)].displayName,
-                  juce::Rectangle<int> (12, 0, width - 24, height),
-                  juce::Justification::centredLeft);
+    g.setColour (theme::text());
+    g.setFont (juce::FontOptions (13.0f));
+    g.drawText (prefix + entry.displayName,
+                juce::Rectangle<int> (12, 0, juce::jmax (0, textRight - 12), height),
+                juce::Justification::centredLeft,
+                /*useEllipsesIfTooBig*/ true);
 }
 
 void ArticulationsPage::selectedRowsChanged (int lastRowSelected)
 {
+    if (suppressSelectionGuard)
+        return;
+
+    if (lastRowSelected == selectedRow)
+        return;
+
+    if (formDirty)
+    {
+        const bool hasTarget = (lastRowSelected >= 0
+                                && lastRowSelected < static_cast<int> (listEntries.size()));
+        const juce::File targetFile = hasTarget
+            ? listEntries[static_cast<std::size_t> (lastRowSelected)].file
+            : juce::File();
+
+        // Keep the list highlight on the currently-edited row while the
+        // confirmation dialog is open so the list and form stay in sync.
+        selectRowSilently (selectedRow);
+
+        juce::Component::SafePointer<ArticulationsPage> self (this);
+        confirmDiscardIfDirty (
+            app::utf8 (u8"This articulation has unsaved changes.  "
+                       u8"Save them before switching articulations?"),
+            [self, hasTarget, targetFile] (bool proceed)
+            {
+                if (self == nullptr || ! proceed)
+                    return;
+
+                if (! hasTarget)
+                {
+                    self->selectedRow = -1;
+                    self->selectRowSilently (-1);
+                    self->clearForm();
+                    return;
+                }
+
+                // Re-locate targetFile in case Save renamed the previous
+                // articulation and reordered listEntries.
+                int targetIdx = -1;
+                for (std::size_t i = 0; i < self->listEntries.size(); ++i)
+                {
+                    if (self->listEntries[i].file.getFullPathName()
+                        == targetFile.getFullPathName())
+                    {
+                        targetIdx = static_cast<int> (i);
+                        break;
+                    }
+                }
+
+                self->selectedRow = targetIdx;
+                self->selectRowSilently (targetIdx);
+                if (targetIdx >= 0)
+                    self->loadIntoForm (targetIdx);
+                else
+                    self->clearForm();
+            });
+        return;
+    }
+
     if (lastRowSelected < 0 || lastRowSelected >= getNumRows())
     {
         selectedRow = -1;
@@ -770,10 +905,10 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
     return art;
 }
 
-void ArticulationsPage::persistFormToDisk()
+bool ArticulationsPage::persistFormToDisk()
 {
     if (selectedRow < 0 || selectedRow >= static_cast<int> (listEntries.size()))
-        return;
+        return false;
 
     const auto art         = collectFormValues();
     const auto currentFile = listEntries[static_cast<std::size_t> (selectedRow)].file;
@@ -798,7 +933,7 @@ void ArticulationsPage::persistFormToDisk()
                 juce::String ("Can't save: legato needs ")
                     + problems.joinIntoString (" and ") + ".",
                 juce::dontSendNotification);
-            return;
+            return false;
         }
     }
 
@@ -843,24 +978,26 @@ void ArticulationsPage::persistFormToDisk()
         updateFormState();
 
         // Refresh + reselect the (possibly renamed) row so the list shows
-        // the new display name immediately.
+        // the new display name and type badge immediately.
         refreshList();
         for (std::size_t i = 0; i < listEntries.size(); ++i)
         {
             if (listEntries[i].file.getFullPathName() == targetFile.getFullPathName())
             {
                 selectedRow = static_cast<int> (i);
-                list.selectRow (selectedRow);
+                selectRowSilently (selectedRow);
                 break;
             }
         }
 
         if (onProjectMutated) onProjectMutated();
+        return true;
     }
     catch (const std::exception& e)
     {
         statusLabel.setText (juce::String ("Save failed: ") + e.what(),
                               juce::dontSendNotification);
+        return false;
     }
 }
 
@@ -884,17 +1021,18 @@ void ArticulationsPage::refreshList()
     project.refresh();
 
     // Cache one ListEntry per articulation YAML.  Loading every YAML to read
-    // its `name` field is O(N file reads); for typical projects (N < 50)
-    // this is well under a frame and avoids re-parsing on every list paint.
+    // its `name` and `type` fields is O(N file reads); for typical projects
+    // (N < 50) this is well under a frame and avoids re-parsing on every paint.
     listEntries.clear();
     for (const auto& f : project.articulationFiles())
     {
-        ListEntry e { f, f.getFileNameWithoutExtension() };
+        ListEntry e { f, f.getFileNameWithoutExtension(), schemas::ArticulationType::Sustain };
         try
         {
             const auto art = ArticulationFormIo::load (f);
             if (! art.name.empty())
                 e.displayName = juce::String (art.name);
+            e.type = art.type;
         }
         catch (...) { /* keep filename fallback */ }
         listEntries.push_back (std::move (e));
@@ -902,13 +1040,15 @@ void ArticulationsPage::refreshList()
 
     list.updateContent();
     list.repaint();
-    if (selectedRow < getNumRows())
+    if (selectedRow >= 0 && selectedRow < getNumRows())
     {
-        list.selectRow (selectedRow);
+        selectRowSilently (selectedRow);
+        updateFormState();
     }
     else
     {
         selectedRow = -1;
+        selectRowSilently (-1);
         clearForm();
     }
 }
@@ -988,15 +1128,98 @@ void ArticulationsPage::duplicateSelected()
 
 void ArticulationsPage::deleteSelected()
 {
-    const auto files = project.articulationFiles();
-    if (selectedRow < 0 || selectedRow >= static_cast<int> (files.size()))
+    if (selectedRow < 0 || selectedRow >= static_cast<int> (listEntries.size()))
         return;
 
-    files[static_cast<std::size_t> (selectedRow)].deleteFile();
-    selectedRow = -1;
-    refreshList();
-    project::ProjectIO::save (project);
-    if (onProjectMutated) onProjectMutated();
+    const auto targetFile  = listEntries[static_cast<std::size_t> (selectedRow)].file;
+    const auto displayName = listEntries[static_cast<std::size_t> (selectedRow)].displayName;
+
+    juce::Component::SafePointer<ArticulationsPage> self (this);
+    juce::AlertWindow::showAsync (
+        juce::MessageBoxOptions()
+            .withIconType (juce::MessageBoxIconType::WarningIcon)
+            .withTitle ("Delete articulation")
+            .withMessage (juce::String ("Delete \"") + displayName + "\" ("
+                          + targetFile.getFileName() + ")?  This cannot be undone.")
+            .withButton (juce::MessageBoxButtonOptions ("Delete", 1))
+            .withButton (juce::MessageBoxButtonOptions ("Cancel", 0)
+                             .withRole (juce::MessageBoxButtonRole::cancel)),
+        [self, targetFile] (int result)
+        {
+            if (self == nullptr || result != 1)
+                return;
+
+            targetFile.deleteFile();
+            self->formDirty   = false;
+            self->selectedRow = -1;
+            self->refreshList();
+            project::ProjectIO::save (self->project);
+            self->statusLabel.setText ("Deleted " + targetFile.getFileName() + ".",
+                                       juce::dontSendNotification);
+            if (self->onProjectMutated)
+                self->onProjectMutated();
+        });
+}
+
+void ArticulationsPage::copyRangeAndResetCcsToAll()
+{
+    if (selectedRow < 0 || selectedRow >= static_cast<int> (listEntries.size()))
+        return;
+
+    const int otherCount = static_cast<int> (listEntries.size()) - 1;
+    if (otherCount <= 0)
+        return;
+
+    const auto sourceFile = listEntries[static_cast<std::size_t> (selectedRow)].file;
+    const auto current    = collectFormValues();
+    const auto range      = current.range;
+    const auto resetCcs   = current.resetCcs;
+
+    const auto rangeText = widgets::MidiEventListEditor::formatMidiNote (range.low)
+                         + app::utf8 (u8" – ")
+                         + widgets::MidiEventListEditor::formatMidiNote (range.high);
+    const auto ccCount = static_cast<int> (resetCcs.size());
+
+    juce::Component::SafePointer<ArticulationsPage> self (this);
+    juce::AlertWindow::showAsync (
+        juce::MessageBoxOptions()
+            .withIconType (juce::MessageBoxIconType::QuestionIcon)
+            .withTitle ("Copy Range & Reset CCs to All")
+            .withMessage (
+                juce::String ("Copy playable range (") + rangeText
+                + ", step " + juce::String (range.step) + " st) and "
+                + juce::String (ccCount) + " Reset CC" + (ccCount == 1 ? "" : "s")
+                + " to all " + juce::String (otherCount) + " other articulation"
+                + (otherCount == 1 ? "" : "s") + " in this project?")
+            .withButton (juce::MessageBoxButtonOptions ("Apply to All", 1).withPreferredAction())
+            .withButton (juce::MessageBoxButtonOptions ("Cancel", 0)
+                             .withRole (juce::MessageBoxButtonRole::cancel)),
+        [self, sourceFile, range, resetCcs] (int result)
+        {
+            if (self == nullptr || result != 1)
+                return;
+
+            std::vector<juce::File> allFiles;
+            allFiles.reserve (self->listEntries.size());
+            for (const auto& entry : self->listEntries)
+                allFiles.push_back (entry.file);
+
+            const auto outcome = ArticulationFormIo::copyRangeAndResetCcsToAll (
+                sourceFile, allFiles, range, resetCcs);
+
+            self->statusLabel.setText (
+                juce::String ("Copied range & Reset CCs to ")
+                    + juce::String (outcome.updated) + " articulation"
+                    + (outcome.updated == 1 ? "" : "s")
+                    + (outcome.failed > 0
+                           ? juce::String (" (") + juce::String (outcome.failed) + " failed)"
+                           : juce::String())
+                    + ".",
+                juce::dontSendNotification);
+
+            if (self->onProjectMutated)
+                self->onProjectMutated();
+        });
 }
 
 // ── Import ──────────────────────────────────────────────────────────────────
