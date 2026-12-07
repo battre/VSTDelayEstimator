@@ -274,19 +274,29 @@ void MidiEventListEditor::appendEvent (schemas::MidiPrefixEvent ev)
 
 void MidiEventListEditor::removeRow (EventRow* target)
 {
-    for (auto it = rows.begin(); it != rows.end(); ++it)
+    // Defer removal onto the next message-loop tick so clicking the row's
+    // own removeButton doesn't destroy the button / EventRow synchronously
+    // inside its onClick callback.
+    juce::Component::SafePointer<MidiEventListEditor> safeThis   (this);
+    juce::Component::SafePointer<EventRow>            safeTarget (target);
+    juce::MessageManager::callAsync ([safeThis, safeTarget]
     {
-        if (it->get() == target)
-        {
-            removeChildComponent (target);
-            rows.erase (it);
-            resized();
-            if (onSizeChanged)
-                onSizeChanged();
-            notifyChanged();
+        if (safeThis == nullptr || safeTarget == nullptr)
             return;
+        for (auto it = safeThis->rows.begin(); it != safeThis->rows.end(); ++it)
+        {
+            if (it->get() == safeTarget.getComponent())
+            {
+                safeThis->removeChildComponent (safeTarget.getComponent());
+                safeThis->rows.erase (it);
+                safeThis->resized();
+                if (safeThis->onSizeChanged)
+                    safeThis->onSizeChanged();
+                safeThis->notifyChanged();
+                return;
+            }
         }
-    }
+    });
 }
 
 void MidiEventListEditor::notifyChanged()

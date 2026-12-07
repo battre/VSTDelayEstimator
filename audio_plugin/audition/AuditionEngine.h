@@ -156,7 +156,7 @@ private:
                        int numSamples,
                        double sampleRate);
     void emitNote    (juce::MidiBuffer& midiOut, int sampleOffset, const PhraseEvent& e);
-    void emitPrefix  (juce::MidiBuffer& midiOut, int sampleOffset, const Snapshot& snap);
+    void emitPrefix  (juce::MidiBuffer& midiOut, int sampleOffset, int numSamples, const Snapshot& snap);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AuditionEngine)
 };

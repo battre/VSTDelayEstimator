@@ -717,7 +717,7 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
     {
         schemas::LegatoConfig l;
         l.holdFirstMs = juce::roundToInt (legatoHoldSlider.getValue());
-        l.intervals   = csvToInts (legatoIntervalsEditor.getText());
+        l.intervals   = common::csvToClampedInts (legatoIntervalsEditor.getText(), 1, 127);
         l.directions.clear();
         if (legatoUpToggle  .getToggleState()) l.directions.push_back (schemas::LegatoDirection::Up);
         if (legatoDownToggle.getToggleState()) l.directions.push_back (schemas::LegatoDirection::Down);
@@ -737,33 +737,35 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
     if (const auto velocitiesText = overrideVelocitiesEditor.getText().trim();
         velocitiesText.isNotEmpty())
     {
-        auto v = csvToInts (velocitiesText);
+        auto v = common::csvToClampedInts (velocitiesText, 1, 127);
         if (! v.empty())
             art.velocitiesOverride = std::move (v);
     }
     if (const auto cc1Text = overrideCc1Editor.getText().trim();
         cc1Text.isNotEmpty())
     {
-        auto v = csvToInts (cc1Text);
+        auto v = common::csvToClampedInts (cc1Text, 0, 127);
         if (! v.empty())
             art.cc1Override = std::move (v);
     }
     if (const auto cc11Text = overrideCc11Editor.getText().trim();
         cc11Text.isNotEmpty())
     {
-        auto v = csvToInts (cc11Text);
+        auto v = common::csvToClampedInts (cc11Text, 0, 127);
         if (! v.empty())
             art.cc11Override = std::move (v);
     }
     if (const auto repsText = overrideRepetitionsEditor.getText().trim();
         repsText.isNotEmpty())
     {
-        art.repetitionsOverride = repsText.getIntValue();
+        if (const auto v = common::parseStrictInt (repsText); v.has_value())
+            art.repetitionsOverride = std::max (1, *v);
     }
     if (const auto warmupText = overrideWarmupEditor.getText().trim();
         warmupText.isNotEmpty())
     {
-        art.warmupRepetitionsOverride = warmupText.getIntValue();
+        if (const auto v = common::parseStrictInt (warmupText); v.has_value())
+            art.warmupRepetitionsOverride = std::max (0, *v);
     }
     return art;
 }

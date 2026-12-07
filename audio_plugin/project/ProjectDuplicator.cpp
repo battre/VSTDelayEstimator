@@ -34,9 +34,9 @@ bool isExcludedDir (const juce::File& fileInsideSource,
 {
     if (opts.includeRunsAndChecks)
         return false;
-    const auto rel = fileInsideSource.getRelativePathFrom (source);
-    return rel.startsWith ("runs")  || rel.startsWith ("runs/")
-        || rel.startsWith ("checks") || rel.startsWith ("checks/");
+    const auto rel = fileInsideSource.getRelativePathFrom (source).replaceCharacter ('\\', '/');
+    return rel == "runs"   || rel.startsWith ("runs/")
+        || rel == "checks" || rel.startsWith ("checks/");
 }
 
 void collectFiles (const juce::File&      root,
@@ -106,6 +106,9 @@ void duplicate (const juce::File& source,
                                   + destination.getFullPathName().toStdString());
     if (source == destination)
         throw DuplicationError ("source and destination are the same directory");
+    if (destination.isAChildOf (source))
+        throw DuplicationError ("destination cannot be inside the source directory: "
+                                  + destination.getFullPathName().toStdString());
 
     const bool destPreExisted = destination.isDirectory();
     if (! destPreExisted)

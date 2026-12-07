@@ -228,12 +228,24 @@ void ConfigurePage::readDefaultsFromProject()
 void ConfigurePage::writeDefaultsToProject()
 {
     auto& d = project.data().measurementDefaults;
-    d.velocities        = common::csvToInts (velocitiesEditor.getText());
-    d.cc1Values         = common::csvToInts (cc1Editor       .getText());
-    d.cc11Values        = common::csvToInts (cc11Editor      .getText());
-    d.repetitions       = juce::roundToInt (repetitionsSlider.getValue());
-    d.warmupRepetitions = juce::roundToInt (warmupSlider     .getValue());
-    project::ProjectIO::save (project);
+    if (auto v = common::csvToClampedInts (velocitiesEditor.getText(), 1, 127); ! v.empty())
+        d.velocities = std::move (v);
+    if (auto v = common::csvToClampedInts (cc1Editor.getText(), 0, 127); ! v.empty())
+        d.cc1Values = std::move (v);
+    if (auto v = common::csvToClampedInts (cc11Editor.getText(), 0, 127); ! v.empty())
+        d.cc11Values = std::move (v);
+    d.repetitions       = std::max (1, juce::roundToInt (repetitionsSlider.getValue()));
+    d.warmupRepetitions = std::max (0, juce::roundToInt (warmupSlider     .getValue()));
+    try
+    {
+        project::ProjectIO::save (project);
+    }
+    catch (const std::exception& e)
+    {
+        juce::Logger::writeToLog (juce::String ("ConfigurePage::writeDefaultsToProject failed: ")
+                                    + e.what());
+        return;
+    }
     if (onProjectMutated)
         onProjectMutated();
 }
@@ -303,9 +315,13 @@ void ConfigurePage::saveCurrentPatch()
 
     try
     {
-        const auto patchName = currentDesc->name.replaceCharacter (' ', '-')
-                                                 .toLowerCase()
-                                                 .toStdString();
+        auto safeName = juce::File::createLegalFileName (
+            currentDesc->name.replaceCharacter (' ', '-')).trim().toLowerCase();
+        while (safeName.startsWithChar ('.'))
+            safeName = safeName.substring (1);
+        if (safeName.isEmpty())
+            safeName = "patch";
+        const auto patchName = safeName.toStdString();
         const auto patchYamlPath = project.root().getChildFile ("patches")
                                                    .getChildFile (juce::String (patchName) + ".yaml");
         const auto stateBinPath  = project.root().getChildFile ("patches/state")

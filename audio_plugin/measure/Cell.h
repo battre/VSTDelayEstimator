@@ -66,6 +66,12 @@ struct Cell
     bool isWarmup { false };
 };
 
+/** Sanitise an articulation display name into the filesystem-safe, lower-case
+ *  prefix token used by `cellId()`.  Consecutive underscores are collapsed to
+ *  a single `_` and trailing underscores are stripped so `"__"` (the field
+ *  delimiter in `cellId()`) can never appear inside or at the end of the key. */
+[[nodiscard]] std::string sanitiseArticulationKey (const std::string& s);
+
 /** Format a stable cell identifier suitable for filenames and manifest rows.
  *
  *  Examples:
@@ -76,5 +82,22 @@ struct Cell
  *  The articulation name is lower-cased and stripped of slashes / spaces so
  *  it is safe across all filesystems. */
 [[nodiscard]] std::string cellId (const Cell& c);
+
+/** Structured fields parsed back out of a `cellId()` string. */
+struct ParsedCellId
+{
+    std::string                articulationKey;  ///< sanitised articulation prefix
+    int                        note     { 0 };   ///< destination MIDI note
+    std::optional<int>         startNote;        ///< held (previous) note for legato
+    int                        velocity { 0 };
+    std::optional<int>         cc1;
+    std::optional<int>         cc11;
+    std::optional<std::string> direction;        ///< "up" / "down" for legato cells
+    bool                       warmup   { false };
+};
+
+/** Parse a `cellId()` string into its structured fields, or std::nullopt if
+ *  malformed. */
+[[nodiscard]] std::optional<ParsedCellId> parseCellId (const std::string& id);
 
 }  // namespace vstdelayest::measure

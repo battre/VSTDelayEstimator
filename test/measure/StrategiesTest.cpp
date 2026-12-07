@@ -168,6 +168,81 @@ TEST (Cell, IdSanitisesUnsafeCharacters)
     EXPECT_EQ (cellId (c), "stringsviolinlegato__n60__v80__c1_80__c11_127__r0");
 }
 
+TEST (Cell, SanitiseCollapsesDoubleAndTrailingUnderscoresAndRoundTripsParseCellId)
+{
+    using namespace vstdelayest::measure;
+    using vstdelayest::schemas::LegatoDirection;
+
+    EXPECT_EQ (sanitiseArticulationKey ("foo__bar"),    "foo_bar");
+    EXPECT_EQ (sanitiseArticulationKey ("foo___bar_"),  "foo_bar");
+    EXPECT_EQ (sanitiseArticulationKey ("___"),         "art");
+    EXPECT_EQ (sanitiseArticulationKey ("leg__up_"),    "leg_up");
+
+    Cell c;
+    c.articulationName = "Violins__Legato_";
+    c.midiNote         = 67;
+    c.previousNote     = 60;
+    c.direction        = LegatoDirection::Up;
+    c.velocity         = 96;
+    c.cc1              = 64;
+    c.cc11             = 120;
+    c.repetitionIndex  = 1;
+    c.isWarmup         = true;
+
+    const auto id     = cellId (c);
+    const auto parsed = parseCellId (id);
+    ASSERT_TRUE (parsed.has_value());
+    EXPECT_EQ (parsed->articulationKey, sanitiseArticulationKey (c.articulationName));
+    EXPECT_EQ (parsed->articulationKey, "violins_legato");
+    EXPECT_EQ (parsed->note,            67);
+    ASSERT_TRUE (parsed->startNote.has_value());
+    EXPECT_EQ (*parsed->startNote,      60);
+    ASSERT_TRUE (parsed->direction.has_value());
+    EXPECT_EQ (*parsed->direction,      "up");
+    EXPECT_EQ (parsed->velocity,        96);
+    ASSERT_TRUE (parsed->cc1.has_value());
+    EXPECT_EQ (*parsed->cc1,            64);
+    ASSERT_TRUE (parsed->cc11.has_value());
+    EXPECT_EQ (*parsed->cc11,           120);
+    EXPECT_TRUE (parsed->warmup);
+}
+
+TEST (ArticulationExpansion, ClampsOutOfRangeMidiAndSkipsNonPositiveIntervals)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    auto art = makeArticulation ("leg", schemas::ArticulationType::Legato);
+    art.range = { -5, 130, 64 };
+    schemas::LegatoConfig leg;
+    leg.intervals  = { -2, 0, 5 };
+    leg.directions = { schemas::LegatoDirection::Up };
+    art.legato     = leg;
+
+    schemas::MeasurementDefaults defaults;
+    defaults.velocities        = { 0, 200 };
+    defaults.cc1Values         = { -10 };
+    defaults.cc11Values        = { 300 };
+    defaults.repetitions       = 1;
+    defaults.warmupRepetitions = 0;
+
+    const auto cells = expandArticulations ({ art }, defaults);
+    // Clamped range [0, 127] with step 64 -> notes {0, 64}.
+    // Only interval 5 is positive (0+5 <= 127, 64+5 <= 127) -> 2 notes * 2 velocities = 4 cells.
+    ASSERT_EQ (cells.size(), 4u);
+    for (const auto& c : cells)
+    {
+        EXPECT_GE (c.midiNote, 0);
+        EXPECT_LE (c.midiNote, 127);
+        EXPECT_GE (c.velocity, 1);
+        EXPECT_LE (c.velocity, 127);
+        EXPECT_EQ (c.cc1, 0);
+        EXPECT_EQ (c.cc11, 127);
+        ASSERT_TRUE (c.previousNote.has_value());
+        EXPECT_EQ (c.midiNote - *c.previousNote, 5);
+    }
+}
+
 // ── Articulation expansion ──────────────────────────────────────────────────
 
 TEST (ArticulationExpansion, NonLegatoCrossProduct)

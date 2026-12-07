@@ -160,3 +160,51 @@ TEST (ProjectDuplicator, RefusesNonProjectSource)
     // Cleanup: destination directory should not be left behind.
     EXPECT_FALSE (dst.exists());
 }
+
+TEST (ProjectDuplicator, DefaultPreservesFilesStartingWithRunsOrChecks)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    const auto src = tmp.root().getChildFile ("source-project");
+    project::ProjectScaffold::create (src, "Source");
+    writeFakeRun   (src);
+    writeFakeCheck (src);
+
+    // Sibling files/dirs whose names merely start with "runs" or "checks"
+    // must NOT be over-excluded.
+    src.getChildFile ("runs_notes.txt").replaceWithText ("notes");
+    src.getChildFile ("checks_backup.yaml").replaceWithText ("backup: true\n");
+    src.getChildFile ("runs2").createDirectory();
+    src.getChildFile ("runs2/extra.txt").replaceWithText ("keep me");
+
+    const auto dst = tmp.root().getChildFile ("dup-exact");
+    project::ProjectDuplicator::Options opts;
+    opts.includeRunsAndChecks = false;
+
+    ASSERT_NO_THROW (project::ProjectDuplicator::duplicate (src, dst, opts));
+
+    EXPECT_FALSE (dst.getChildFile ("runs").exists());
+    EXPECT_FALSE (dst.getChildFile ("checks").exists());
+    EXPECT_TRUE  (dst.getChildFile ("runs_notes.txt").existsAsFile());
+    EXPECT_TRUE  (dst.getChildFile ("checks_backup.yaml").existsAsFile());
+    EXPECT_TRUE  (dst.getChildFile ("runs2/extra.txt").existsAsFile());
+}
+
+TEST (ProjectDuplicator, RefusesSameOrChildDestination)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    const auto src = tmp.root().getChildFile ("source-project");
+    project::ProjectScaffold::create (src, "Source");
+
+    EXPECT_THROW (project::ProjectDuplicator::duplicate (src, src),
+                   project::ProjectDuplicator::DuplicationError);
+    EXPECT_THROW (project::ProjectDuplicator::duplicate (src, src.getChildFile ("sub")),
+                   project::ProjectDuplicator::DuplicationError);
+    EXPECT_THROW (project::ProjectDuplicator::duplicate (src, src.getChildFile ("a/b/c")),
+                   project::ProjectDuplicator::DuplicationError);
+    EXPECT_FALSE (src.getChildFile ("sub").exists());
+    EXPECT_FALSE (src.getChildFile ("a").exists());
+}

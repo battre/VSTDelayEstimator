@@ -56,23 +56,29 @@ int appendPrefix (juce::MidiBuffer&            midi,
             if constexpr (std::is_same_v<T, schemas::CcEvent>)
             {
                 midi.addEvent (juce::MidiMessage::controllerEvent (
-                                  e.channel, e.controller, e.value),
+                                   juce::jlimit (1, 16, e.channel),
+                                   juce::jlimit (0, 127, e.controller),
+                                   juce::jlimit (0, 127, e.value)),
                                 sampleStart);
             }
             else if constexpr (std::is_same_v<T, schemas::NoteEvent>)
             {
+                const int ch         = juce::jlimit (1, 16, e.channel);
+                const int note       = juce::jlimit (0, 127, e.note);
                 const int durSamples = std::max (1, msToSamples (e.durationMs, sampleRate));
                 midi.addEvent (juce::MidiMessage::noteOn  (
-                                  e.channel, e.note,
-                                  juce::uint8 (juce::jlimit (1, 127, e.velocity))),
+                                   ch, note,
+                                   juce::uint8 (juce::jlimit (1, 127, e.velocity))),
                                 sampleStart);
-                midi.addEvent (juce::MidiMessage::noteOff (e.channel, e.note),
+                midi.addEvent (juce::MidiMessage::noteOff (ch, note),
                                 sampleStart + durSamples);
                 eventEnd = std::max (eventEnd, sampleStart + durSamples);
             }
             else if constexpr (std::is_same_v<T, schemas::ProgramChangeEvent>)
             {
-                midi.addEvent (juce::MidiMessage::programChange (e.channel, e.program),
+                midi.addEvent (juce::MidiMessage::programChange (
+                                   juce::jlimit (1, 16, e.channel),
+                                   juce::jlimit (0, 127, e.program)),
                                 sampleStart);
             }
         }, ev);

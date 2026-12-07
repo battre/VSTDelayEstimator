@@ -25,9 +25,6 @@ void writeWav (const juce::File&                path,
                 const juce::AudioBuffer<float>&  audio,
                 double                           sampleRate)
 {
-    if (path.exists())
-        path.deleteFile();
-
     if (auto parent = path.getParentDirectory(); ! parent.exists())
     {
         if (const auto r = parent.createDirectory(); ! r.wasOk())
@@ -35,10 +32,11 @@ void writeWav (const juce::File&                path,
                                        + r.getErrorMessage().toStdString());
     }
 
-    std::unique_ptr<juce::OutputStream> stream { path.createOutputStream() };
+    juce::TemporaryFile tmp (path);
+    std::unique_ptr<juce::OutputStream> stream { tmp.getFile().createOutputStream() };
     if (stream == nullptr)
         throw std::runtime_error ("AudioIO::writeWav: could not open output stream for "
-                                   + path.getFullPathName().toStdString());
+                                   + tmp.getFile().getFullPathName().toStdString());
 
     const auto opts = juce::AudioFormatWriterOptions{}
                           .withSampleRate    (sampleRate)
@@ -51,8 +49,22 @@ void writeWav (const juce::File&                path,
         throw std::runtime_error ("AudioIO::writeWav: createWriterFor failed for "
                                    + path.getFullPathName().toStdString());
 
-    writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
-    writer.reset();   // flush + close
+    const bool wrote = writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples());
+    writer.reset();   // flush + close before atomic rename
+
+    if (! wrote)
+    {
+        tmp.deleteTemporaryFile();
+        throw std::runtime_error ("AudioIO::writeWav: writeFromAudioSampleBuffer failed for "
+                                   + path.getFullPathName().toStdString());
+    }
+
+    if (! tmp.overwriteTargetFileWithTemporary())
+    {
+        tmp.deleteTemporaryFile();
+        throw std::runtime_error ("AudioIO::writeWav: could not atomically replace "
+                                   + path.getFullPathName().toStdString());
+    }
 }
 
 }  // namespace vstdelayest::io::AudioIO

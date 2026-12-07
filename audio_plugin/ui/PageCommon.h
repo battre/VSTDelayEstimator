@@ -16,6 +16,9 @@
  */
 #pragma once
 
+#include <charconv>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -49,6 +52,29 @@ inline juce::String intsToCsv (const std::vector<int>& ints)
     return parts.joinIntoString (", ");
 }
 
+/** Parse a single trimmed integer token strictly (optional leading +/-
+ *  followed by digits, no trailing garbage, no overflow).  Returns
+ *  std::nullopt on non-numeric text instead of silently turning it into 0. */
+inline std::optional<int> parseStrictInt (const juce::String& token)
+{
+    const auto trimmed = token.trim().toStdString();
+    if (trimmed.empty())
+        return std::nullopt;
+    const char* begin = trimmed.data();
+    const char* end   = begin + trimmed.size();
+    if (*begin == '+')
+    {
+        ++begin;
+        if (begin == end)
+            return std::nullopt;
+    }
+    int value = 0;
+    const auto [ptr, ec] = std::from_chars (begin, end, value);
+    if (ec != std::errc{} || ptr != end)
+        return std::nullopt;
+    return value;
+}
+
 inline std::vector<int> csvToInts (const juce::String& s)
 {
     std::vector<int> out;
@@ -56,7 +82,18 @@ inline std::vector<int> csvToInts (const juce::String& s)
     parts.addTokens (s, ", ", "");
     parts.removeEmptyStrings (true);
     for (const auto& p : parts)
-        out.push_back (p.getIntValue());
+    {
+        if (const auto v = parseStrictInt (p); v.has_value())
+            out.push_back (*v);
+    }
+    return out;
+}
+
+inline std::vector<int> csvToClampedInts (const juce::String& s, int minVal, int maxVal)
+{
+    auto out = csvToInts (s);
+    for (auto& v : out)
+        v = juce::jlimit (minVal, maxVal, v);
     return out;
 }
 

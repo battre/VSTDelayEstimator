@@ -2532,7 +2532,7 @@ private:
     {
         const int sr          = analysis.sampleRate;
         const int fadeSamples = juce::roundToInt (0.010 * static_cast<double> (sr));
-        if (fadeSamples <= 0) return;
+        if (fadeSamples < 2) return;
 
         const int loopStartSample = juce::roundToInt (region.first  * static_cast<double> (sr));
         const int loopEndSample   = juce::roundToInt (region.second * static_cast<double> (sr));
@@ -2547,7 +2547,8 @@ private:
             for (int i = 0; i < fadeSamples; ++i)
             {
                 const int idx = loopStartSample + i;
-                if (idx < 0 || idx >= numSamples) break;
+                if (idx < 0) continue;
+                if (idx >= numSamples) break;
                 data[idx] *= static_cast<float> (i) / static_cast<float> (fadeSamples);
             }
 
@@ -2568,7 +2569,8 @@ private:
             // to the end of the buffer.  This guarantees silence at the jump
             // regardless of timer jitter, and the content after loopEnd is
             // irrelevant during looped playback anyway.
-            for (int idx = loopEndSample; idx < numSamples; ++idx)
+            const int zeroStart = std::max (0, loopEndSample);
+            for (int idx = zeroStart; idx < numSamples; ++idx)
                 data[idx] = 0.0f;
         }
     }

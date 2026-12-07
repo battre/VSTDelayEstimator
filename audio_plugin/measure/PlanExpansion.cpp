@@ -31,9 +31,11 @@ namespace
 std::vector<int> noteGrid (const schemas::PlayableRange& r)
 {
     std::vector<int> out;
-    if (r.low > r.high || r.step <= 0)
+    const int low  = std::max (0, r.low);
+    const int high = std::min (127, r.high);
+    if (low > high || r.step <= 0)
         return out;
-    for (int n = r.low; n <= r.high; n += r.step)
+    for (int n = low; n <= high; n += r.step)
         out.push_back (n);
     return out;
 }
@@ -124,19 +126,26 @@ std::vector<Cell> expandArticulations (
         if (velocities.empty() || cc1Values.empty() || cc11Values.empty())
             continue;  // an empty axis would silently drop every cell
 
+        const int clampedRangeHigh = std::min (127, art.range.high);
         const auto notes = noteGrid (art.range);
 
         for (const int note : notes)
         {
-            for (const int velocity : velocities)
-            for (const int cc1Val  : cc1Values)
-            for (const int cc11Val : cc11Values)
+            for (const int rawVelocity : velocities)
+            for (const int rawCc1      : cc1Values)
+            for (const int rawCc11     : cc11Values)
             {
+                const int velocity = juce::jlimit (1, 127, rawVelocity);
+                const int cc1Val   = juce::jlimit (0, 127, rawCc1);
+                const int cc11Val  = juce::jlimit (0, 127, rawCc11);
+
                 if (art.type == schemas::ArticulationType::Legato
                     && art.legato.has_value())
                 {
                     for (const int interval : art.legato->intervals)
                     {
+                        if (interval <= 0)
+                            continue;
                         // The note grid produced by noteGrid (steps of
                         // range.step starting at range.low) defines the
                         // *lower* note of each slur pair, regardless of
@@ -146,7 +155,7 @@ std::vector<Cell> expandArticulations (
                         // would fall off the top of the playable range.
                         const int lowerNote  = note;
                         const int higherNote = note + interval;
-                        if (higherNote > art.range.high)
+                        if (higherNote > clampedRangeHigh)
                         {
                             juce::Logger::writeToLog (
                                 juce::String ("expandArticulations: skipping legato pair lower=")
@@ -154,7 +163,7 @@ std::vector<Cell> expandArticulations (
                                     + " interval=" + juce::String (interval)
                                     + " — upper " + juce::String (higherNote)
                                     + " is above range.high "
-                                    + juce::String (art.range.high));
+                                    + juce::String (clampedRangeHigh));
                             continue;
                         }
                         for (const auto dir : art.legato->directions)

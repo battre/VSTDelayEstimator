@@ -169,7 +169,7 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     // Emit any pending prefix events at the very start of the block.
     if (! prefixEmitted && (! snap.prefixEvents.empty() || ! snap.resetCcs.empty()))
     {
-        emitPrefix (midiOut, /*sampleOffset*/ 0, snap);
+        emitPrefix (midiOut, /*sampleOffset*/ 0, numSamples, snap);
         // Schedule a settle window before the phrase starts.
         settleSamplesRemaining = static_cast<std::int64_t> (
             (snap.settleMs / 1000.0) * sampleRate);
@@ -321,14 +321,19 @@ void AuditionEngine::emitNote (juce::MidiBuffer& midiOut,
 
 void AuditionEngine::emitPrefix (juce::MidiBuffer& midiOut,
                                     int sampleOffset,
+                                    int numSamples,
                                     const Snapshot& snap)
 {
-    int offset = sampleOffset;
+    const int maxOffset = std::max (0, numSamples - 1);
+    int offset = juce::jlimit (0, maxOffset, sampleOffset);
     for (const auto& r : snap.resetCcs)
     {
-        midiOut.addEvent (juce::MidiMessage::controllerEvent (1, r.controller, r.value),
+        midiOut.addEvent (juce::MidiMessage::controllerEvent (
+                               1,
+                               juce::jlimit (0, 127, r.controller),
+                               juce::jlimit (0, 127, r.value)),
                             offset);
-        ++offset;
+        offset = std::min (offset + 1, maxOffset);
     }
     for (const auto& ev : snap.prefixEvents)
     {
@@ -338,29 +343,35 @@ void AuditionEngine::emitPrefix (juce::MidiBuffer& midiOut,
             if constexpr (std::is_same_v<T, schemas::CcEvent>)
             {
                 midiOut.addEvent (juce::MidiMessage::controllerEvent (
-                                       e.channel, e.controller, e.value),
+                                       juce::jlimit (1, 16, e.channel),
+                                       juce::jlimit (0, 127, e.controller),
+                                       juce::jlimit (0, 127, e.value)),
                                     offset);
             }
             else if constexpr (std::is_same_v<T, schemas::NoteEvent>)
             {
+                const int ch   = juce::jlimit (1, 16, e.channel);
+                const int note = juce::jlimit (0, 127, e.note);
                 midiOut.addEvent (juce::MidiMessage::noteOn (
-                                       e.channel, e.note,
+                                       ch, note,
                                        static_cast<juce::uint8> (juce::jlimit (1, 127, e.velocity))),
                                     offset);
                 // Sample-rate-agnostic: place the note-off one block-internal
                 // sample after the note-on so this stays a tidy short
                 // keyswitch; settleSamplesRemaining absorbs the proper gap
                 // before the phrase begins.
-                midiOut.addEvent (juce::MidiMessage::noteOff (e.channel, e.note),
-                                    offset + 1);
+                midiOut.addEvent (juce::MidiMessage::noteOff (ch, note),
+                                    std::min (offset + 1, maxOffset));
             }
             else if constexpr (std::is_same_v<T, schemas::ProgramChangeEvent>)
             {
-                midiOut.addEvent (juce::MidiMessage::programChange (e.channel, e.program),
+                midiOut.addEvent (juce::MidiMessage::programChange (
+                                       juce::jlimit (1, 16, e.channel),
+                                       juce::jlimit (0, 127, e.program)),
                                     offset);
             }
         }, ev);
-        ++offset;
+        offset = std::min (offset + 1, maxOffset);
     }
 }
 

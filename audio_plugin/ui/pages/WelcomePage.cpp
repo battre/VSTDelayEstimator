@@ -219,7 +219,7 @@ void WelcomePage::launchDuplicateFlow()
                     "*");
 
                 safeThis->fileChooser->launchAsync (
-                    juce::FileBrowserComponent::saveMode
+                    juce::FileBrowserComponent::openMode
                         | juce::FileBrowserComponent::canSelectDirectories,
                     [safeThis, source, includeRuns] (const juce::FileChooser& fcDst)
                     {

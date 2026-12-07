@@ -462,7 +462,8 @@ void AuditionPage::refreshLegatoIntervalCombo()
     std::vector<int> candidates;
     if (art.legato.has_value() && ! art.legato->intervals.empty())
         for (const auto i : art.legato->intervals)
-            candidates.push_back (std::abs (i));
+            if (const int semi = std::abs (i); semi > 0)
+                candidates.push_back (semi);
     // 1 semitone is always offered — useful for auditioning neighbour
     // tones on Sustains and the smallest legato step on Legatos, even
     // when the articulation's LegatoConfig doesn't list it.

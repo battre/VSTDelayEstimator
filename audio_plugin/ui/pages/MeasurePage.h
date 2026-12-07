@@ -108,6 +108,7 @@ private:
     std::vector<Row> rows;
 
     std::unique_ptr<measure::Pipeline> pipeline;
+    juce::File                         activeOutDir;
     std::unique_ptr<juce::FileChooser> outDirChooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MeasurePage)

@@ -23,6 +23,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <audio_plugin/io/AudioIO.h>
 #include <audio_plugin/io/YamlIO.h>
 #include <audio_plugin/schemas/Articulation.h>
 
@@ -244,4 +245,44 @@ TEST (YamlIO, MutatePropagatesYamlIOErrorOnMissingFile)
         vstdelayest::io::YamlIO::mutate (tmp.file ("nope.yaml"),
             [] (YAML::Node&) {}),
         vstdelayest::io::YamlIOError);
+}
+
+// ── AudioIO::writeWav ────────────────────────────────────────────────────────
+
+TEST (AudioIO, WriteWavAtomicRoundTripAndPreservesExistingOnFailure)
+{
+    ScopedTempDir tmp;
+    const auto path = tmp.file ("nested/test.wav");
+
+    juce::AudioBuffer<float> buf (2, 128);
+    for (int i = 0; i < 128; ++i)
+    {
+        buf.setSample (0, i, 0.25f);
+        buf.setSample (1, i, -0.50f);
+    }
+
+    ASSERT_NO_THROW (vstdelayest::io::AudioIO::writeWav (path, buf, 48000.0));
+    ASSERT_TRUE (path.existsAsFile());
+
+    // Read back via JUCE WavAudioFormat and verify sample fidelity.
+    juce::WavAudioFormat fmt;
+    std::unique_ptr<juce::AudioFormatReader> reader (fmt.createReaderFor (path.createInputStream().release(), true));
+    ASSERT_NE (reader, nullptr);
+    EXPECT_EQ (reader->numChannels, 2u);
+    EXPECT_EQ (reader->lengthInSamples, 128);
+    EXPECT_DOUBLE_EQ (reader->sampleRate, 48000.0);
+
+    juce::AudioBuffer<float> readBack (2, 128);
+    reader->read (&readBack, 0, 128, 0, true, true);
+    EXPECT_NEAR (readBack.getSample (0, 64),  0.25f, 1e-4f);
+    EXPECT_NEAR (readBack.getSample (1, 64), -0.50f, 1e-4f);
+    reader.reset();
+
+    // Attempt an invalid write (0 channels) over the existing WAV: must throw
+    // AND preserve the previously written valid file intact.
+    juce::AudioBuffer<float> invalidBuf (0, 0);
+    EXPECT_THROW (vstdelayest::io::AudioIO::writeWav (path, invalidBuf, 48000.0),
+                   std::runtime_error);
+    EXPECT_TRUE (path.existsAsFile());
+    EXPECT_GT   (path.getSize(), 0);
 }

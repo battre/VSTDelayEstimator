@@ -294,3 +294,56 @@ TEST (AuditionEngine, ConcurrentConfigUpdatesWhileProcessingAreSafe)
     EXPECT_TRUE (sawResetCc);
     EXPECT_TRUE (sawNote72);
 }
+
+TEST (AuditionEngine, EmitPrefixClampsOutOfRangeMidiAndOffsets)
+{
+    AuditionEngine engine;
+    Articulation art = makeSilentArticulation();
+    art.prefix.settleMs = 0.0;
+    // Out-of-range reset CC, CC event, NoteEvent, and ProgramChangeEvent,
+    // plus more events than the 2-sample block size.
+    art.resetCcs.push_back (vstdelayest::schemas::ResetCc { .controller = 200, .value = -5, .comment = {} });
+    art.prefix.events.push_back (vstdelayest::schemas::CcEvent { .channel = 0, .controller = -1, .value = 300, .comment = {} });
+    art.prefix.events.push_back (vstdelayest::schemas::NoteEvent { .channel = 99, .note = 200, .velocity = 0, .durationMs = 10, .comment = {} });
+    art.prefix.events.push_back (vstdelayest::schemas::ProgramChangeEvent { .channel = -3, .program = 500, .comment = {} });
+    engine.setArticulation (art);
+
+    Phrase p;
+    p.lengthBeats = 4.0;
+    engine.setPhrase (p);
+    engine.play();
+
+    constexpr int kSmallBlock = 2;
+    juce::AudioBuffer<float> out (2, kSmallBlock);
+    out.clear();
+    juce::MidiBuffer midi;
+    engine.processBlock (out, midi, kSampleRate);
+
+    int eventCount = 0;
+    for (const auto meta : midi)
+    {
+        ++eventCount;
+        EXPECT_GE (meta.samplePosition, 0);
+        EXPECT_LT (meta.samplePosition, kSmallBlock);
+        const auto m = meta.getMessage();
+        EXPECT_GE (m.getChannel(), 1);
+        EXPECT_LE (m.getChannel(), 16);
+        if (m.isController())
+        {
+            EXPECT_GE (m.getControllerNumber(), 0);
+            EXPECT_LE (m.getControllerNumber(), 127);
+            EXPECT_GE (m.getControllerValue(), 0);
+            EXPECT_LE (m.getControllerValue(), 127);
+        }
+        else if (m.isNoteOn())
+        {
+            EXPECT_EQ (m.getNoteNumber(), 127);
+            EXPECT_EQ (m.getVelocity(), 1);
+        }
+        else if (m.isProgramChange())
+        {
+            EXPECT_EQ (m.getProgramChangeNumber(), 127);
+        }
+    }
+    EXPECT_GE (eventCount, 5);  // reset CC + CC + noteOn + noteOff + programChange
+}

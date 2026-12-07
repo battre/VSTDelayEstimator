@@ -25,6 +25,7 @@
 
 #include <audio_plugin/io/YamlIO.h>
 #include <audio_plugin/schemas/Articulation.h>
+#include <audio_plugin/ui/PageCommon.h>
 #include <audio_plugin/ui/pages/ArticulationFormIo.h>
 #include <audio_plugin/ui/widgets/LegatoOnsetDetectorPicker.h>
 #include <audio_plugin/ui/widgets/OnsetDetectorPicker.h>
@@ -341,5 +342,29 @@ TEST (SustainOnsetDetectorPicker, RoundTripPreservesUnexposedFields)
     EXPECT_EQ       (out.spectralFftSize,       in.spectralFftSize);
     EXPECT_EQ       (out.spectralHopSize,       in.spectralHopSize);
     EXPECT_FLOAT_EQ (out.fluxDtPeakFraction,    in.fluxDtPeakFraction);
+}
+
+// ── PageCommon CSV parsing & clamping ────────────────────────────────────────
+
+TEST (PageCommon, CsvToIntsSkipsNonNumericTokens)
+{
+    using namespace vstdelayest::ui::common;
+    EXPECT_EQ (csvToInts ("40, abc, 80, 12x, -5, +12, 99999999999999999999"),
+               (std::vector<int> { 40, 80, -5, 12 }));
+    EXPECT_TRUE (csvToInts ("abc, , ---, +").empty());
+}
+
+TEST (PageCommon, CsvToClampedIntsEnforcesBounds)
+{
+    using namespace vstdelayest::ui::common;
+    // Velocities: 1..127
+    EXPECT_EQ (csvToClampedInts ("0, 1, 64, 128, -10, nope", 1, 127),
+               (std::vector<int> { 1, 1, 64, 127, 1 }));
+    // CCs: 0..127
+    EXPECT_EQ (csvToClampedInts ("-5, 0, 80, 200", 0, 127),
+               (std::vector<int> { 0, 0, 80, 127 }));
+    // Legato intervals: 1..127
+    EXPECT_EQ (csvToClampedInts ("0, 2, 7, 200", 1, 127),
+               (std::vector<int> { 1, 2, 7, 127 }));
 }
 

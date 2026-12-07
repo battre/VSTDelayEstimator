@@ -396,6 +396,7 @@ void MeasurePage::start()
 
     const auto outDirText = outDirEditor.getText().trim();
     const juce::File outDir = outDirText.isEmpty() ? defaultOutDir() : juce::File (outDirText);
+    activeOutDir = outDir;
 
     auto arts = resolveSelectedArticulations();
     if (arts.empty())
@@ -526,7 +527,9 @@ void MeasurePage::onRunFinished()
         return;
 
     const auto p = pipeline->snapshotProgress();
-    const auto runDir = juce::File (outDirEditor.getText()).getFullPathName();
+    const auto runDir = activeOutDir.getFullPathName().isNotEmpty()
+                            ? activeOutDir
+                            : juce::File (outDirEditor.getText());
     log.appendLine (p.cancelled ? juce::String ("Cancelled.")
                                  : juce::String ("Finished."));
     statusLabel.setText (p.cancelled ? juce::String ("Cancelled. ")
@@ -539,9 +542,9 @@ void MeasurePage::onRunFinished()
     if (! p.cancelled || p.doneCells > 0)
     {
         // Mark this run dir as the project's last run for the analyze step.
-        project.data().lastRunDir = juce::File (runDir)
-                                          .getRelativePathFrom (project.root())
-                                          .toStdString();
+        project.data().lastRunDir = runDir
+                                        .getRelativePathFrom (project.root())
+                                        .toStdString();
         try { project::ProjectIO::save (project); }
         catch (...) { /* non-fatal — log already written to disk */ }
         if (onProjectMutated)
@@ -549,6 +552,7 @@ void MeasurePage::onRunFinished()
     }
 
     pipeline.reset();
+    activeOutDir = juce::File{};
     manager.setLiveOutputMuted (false);
     cancelButton.setEnabled (false);
     refreshState();
