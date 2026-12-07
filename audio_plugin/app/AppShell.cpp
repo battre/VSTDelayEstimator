@@ -316,7 +316,7 @@ AppShell::AppShell (hosting::HostedPluginManager& m,
     sidebar.onStepClicked              = [this] (Step s) { navigateTo (s); };
     sidebar.onCloneForNextPatchClicked = [this] { handleCloneForNextPatchClicked(); };
 
-    auto welcome = std::make_unique<ui::pages::WelcomePage> (recents);
+    auto welcome = std::make_unique<ui::pages::WelcomePage> (recents, &manager);
     welcome->onNewProjectChosen  = [this] (juce::File f) { createProject (f); };
     welcome->onOpenProjectChosen = [this] (juce::File f) { openProject  (f); };
     welcome->onDuplicateProjectChosen =

@@ -18,6 +18,7 @@ add_executable(VSTDelayEstimatorTest
   measure/FeaturesTest.cpp
   measure/StrategiesTest.cpp
   measure/PipelineTest.cpp
+  measure/BatchRunnerTest.cpp
   measure/OnsetDetectorTest.cpp
   measure/SustainOnsetDetectorTest.cpp
   measure/LegatoOnsetDetectorTest.cpp

@@ -16,6 +16,7 @@
  */
 #include "WelcomePage.h"
 
+#include "../widgets/BatchQueueDialog.h"
 #include "../../app/Theme.h"
 
 namespace vstdelayest::ui::pages
@@ -24,13 +25,14 @@ namespace vstdelayest::ui::pages
 namespace
 {
 constexpr int kButtonH     = 44;
-constexpr int kButtonW     = 220;
-constexpr int kButtonGap   = 16;
+constexpr int kButtonW     = 200;
+constexpr int kButtonGap   = 12;
 constexpr int kHeaderH     = 200;
 constexpr int kListPadding = 64;
 }
 
-WelcomePage::WelcomePage (app::Recents& r) : recents (r)
+WelcomePage::WelcomePage (app::Recents& r, hosting::HostedPluginManager* m)
+    : recents (r), manager (m)
 {
     titleLabel.setFont (juce::FontOptions (32.0f, juce::Font::bold));
     titleLabel.setColour (juce::Label::textColourId, theme::text());
@@ -42,12 +44,15 @@ WelcomePage::WelcomePage (app::Recents& r) : recents (r)
     subtitle.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (subtitle);
 
-    newButton.onClick      = [this] { launchNewProjectChooser(); };
-    openButton.onClick     = [this] { launchOpenProjectChooser(); };
+    newButton.onClick       = [this] { launchNewProjectChooser(); };
+    openButton.onClick      = [this] { launchOpenProjectChooser(); };
     duplicateButton.onClick = [this] { launchDuplicateFlow(); };
+    batchButton.onClick     = [this] { launchBatchDialog(); };
+    batchButton.setEnabled (manager != nullptr);
     addAndMakeVisible (newButton);
     addAndMakeVisible (openButton);
     addAndMakeVisible (duplicateButton);
+    addAndMakeVisible (batchButton);
 
     includeRunsToggle.setColour (juce::ToggleButton::textColourId, theme::textDim());
     addAndMakeVisible (includeRunsToggle);
@@ -87,14 +92,17 @@ void WelcomePage::resized()
 
     // Centred button row.
     const int row1Y = titleLabel.getBottom() + 60;
-    const int totalW = kButtonW * 3 + kButtonGap * 2;
-    const int leftX = (bounds.getWidth() - totalW) / 2;
-    newButton      .setBounds (leftX,                                          row1Y, kButtonW, kButtonH);
-    openButton     .setBounds (leftX + (kButtonW + kButtonGap),                row1Y, kButtonW, kButtonH);
-    duplicateButton.setBounds (leftX + (kButtonW + kButtonGap) * 2,            row1Y, kButtonW, kButtonH);
+    const int availW = juce::jmax (320, bounds.getWidth() - kListPadding * 2);
+    const int btnW   = juce::jmin (kButtonW, (availW - kButtonGap * 3) / 4);
+    const int totalW = btnW * 4 + kButtonGap * 3;
+    const int leftX  = (bounds.getWidth() - totalW) / 2;
+    newButton      .setBounds (leftX,                        row1Y, btnW, kButtonH);
+    openButton     .setBounds (leftX + (btnW + kButtonGap),     row1Y, btnW, kButtonH);
+    duplicateButton.setBounds (leftX + (btnW + kButtonGap) * 2, row1Y, btnW, kButtonH);
+    batchButton    .setBounds (leftX + (btnW + kButtonGap) * 3, row1Y, btnW, kButtonH);
 
     const int row2Y = row1Y + kButtonH + 8;
-    includeRunsToggle.setBounds (leftX + (kButtonW + kButtonGap) * 2, row2Y, kButtonW, 22);
+    includeRunsToggle.setBounds (leftX + (btnW + kButtonGap) * 2, row2Y, btnW, 22);
 
     bounds.removeFromTop (60 + 60 + kButtonH + 40);
     bounds.reduce (kListPadding, 0);
@@ -233,6 +241,24 @@ void WelcomePage::launchDuplicateFlow()
                     });
             });
         });
+}
+
+void WelcomePage::launchBatchDialog()
+{
+    if (manager == nullptr)
+        return;
+
+    auto* content = new widgets::BatchQueueDialog (*manager, recents.entries());
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle                  = "Batch Measure & Analyze";
+    opts.content.setOwned (content);
+    opts.componentToCentreAround       = this;
+    opts.escapeKeyTriggersCloseButton = false;
+    opts.useNativeTitleBar             = true;
+    opts.resizable                     = true;
+    opts.dialogBackgroundColour        = theme::bg();
+    opts.launchAsync();
 }
 
 }  // namespace vstdelayest::ui::pages

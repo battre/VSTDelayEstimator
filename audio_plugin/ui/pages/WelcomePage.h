@@ -23,6 +23,7 @@
 
 #include "../../app/Recents.h"
 #include "../../app/Utf8.h"
+#include "../../hosting/HostedPluginManager.h"
 
 namespace vstdelayest::ui::pages
 {
@@ -39,7 +40,8 @@ class WelcomePage final : public juce::Component,
                            public juce::ListBoxModel
 {
 public:
-    explicit WelcomePage (app::Recents& recents);
+    explicit WelcomePage (app::Recents&                  recents,
+                          hosting::HostedPluginManager*  manager = nullptr);
     ~WelcomePage() override;
 
     /** Fired when the user picks a directory from "New Project…".  AppShell
@@ -73,13 +75,16 @@ private:
     void launchNewProjectChooser();
     void launchOpenProjectChooser();
     void launchDuplicateFlow();
+    void launchBatchDialog();
 
     app::Recents&                       recents;
+    hosting::HostedPluginManager*       manager { nullptr };
     std::vector<juce::File>             cachedRecents;
 
-    juce::TextButton                    newButton       { app::utf8 (u8"New Project…")       };
-    juce::TextButton                    openButton      { app::utf8 (u8"Open Project…")      };
-    juce::TextButton                    duplicateButton { app::utf8 (u8"Duplicate Project…") };
+    juce::TextButton                    newButton       { app::utf8 (u8"New Project…")             };
+    juce::TextButton                    openButton      { app::utf8 (u8"Open Project…")            };
+    juce::TextButton                    duplicateButton { app::utf8 (u8"Duplicate Project…")       };
+    juce::TextButton                    batchButton     { app::utf8 (u8"Batch Measure & Analyze…") };
     juce::ToggleButton                  includeRunsToggle { "Include runs and checks" };
     juce::Label                         titleLabel { "title", "VST Delay Estimator" };
     juce::Label                         subtitle   { "subtitle", "Measure, recommend, audition." };

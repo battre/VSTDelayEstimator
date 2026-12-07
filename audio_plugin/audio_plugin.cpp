@@ -65,6 +65,7 @@
 #include "measure/PlanExpansion.cpp"
 
 #include "measure/Pipeline.cpp"
+#include "measure/BatchRunner.cpp"
 
 #include "check/PrefixCheck.cpp"
 #include "check/RoundRobinCheck.cpp"
@@ -79,6 +80,7 @@
 
 #include "app/Workflow.cpp"
 #include "ui/shell/SidebarComponent.cpp"
+#include "ui/widgets/BatchQueueDialog.cpp"
 #include "ui/pages/WelcomePage.cpp"
 
 #include "project/PatchIO.cpp"
