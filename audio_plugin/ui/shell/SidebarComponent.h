@@ -47,6 +47,10 @@ public:
     /** Invoked on the message thread when the user clicks a row. */
     std::function<void (app::Step)> onStepClicked;
 
+    /** Invoked on the message thread when the user clicks "Clone for Next Patch…"
+     *  in the sidebar footer. */
+    std::function<void()> onCloneForNextPatchClicked;
+
     void paint (juce::Graphics& g) override;
     void resized() override;
     void mouseUp (const juce::MouseEvent& e) override;
@@ -67,6 +71,7 @@ private:
     const project::Project* projectPtr { nullptr };
     app::Step               activeStep { app::Step::Configure };
     std::vector<Row>        rows;
+    juce::TextButton        cloneForNextPatchButton;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SidebarComponent)
 };

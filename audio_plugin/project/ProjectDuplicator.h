@@ -59,4 +59,29 @@ void duplicate (const juce::File& source,
                   const Options&    opts        = {},
                   std::function<void (double)> onProgress = {});
 
+/** Clone @a source into @a destination for measuring a new patch with the
+ *  same plugin and articulation definitions.
+ *
+ *  Copies `project.yaml`, `plugin.yaml`, and all YAML files in `articulations/`
+ *  (and any other non-excluded project files) while skipping `runs/`, `checks/`,
+ *  and `patches/`.  In the cloned project:
+ *  - `project.yaml` keeps `plugin_yaml` and `measurement_defaults`, updates
+ *    `name` (defaulting to @a destination's leaf name), and clears
+ *    `patch_yaml`, `last_run_dir`, and `last_report`.
+ *  - Every cloned articulation YAML under `articulations/` preserves all
+ *    authoring fields (`name`, `type`, `range`, `prefix`, `reset_ccs`,
+ *    `legato`, onset detector configs, and measurement overrides) while
+ *    clearing patch-specific state (`patch`, `round_robin`,
+ *    `recommended_track_delay_ms`, `recommended_track_delay_ms_by_velocity`,
+ *    `chosen_track_delay_ms`).
+ *
+ *  Applies the same source/destination safety checks as `duplicate` (refuses
+ *  non-project sources, destinations that already contain `project.yaml`,
+ *  and destinations equal to or inside @a source).  Throws `DuplicationError`
+ *  on any failure, cleaning up newly created directories. */
+void cloneForNextPatch (const juce::File&            source,
+                        const juce::File&            destination,
+                        const std::string&           newName    = {},
+                        std::function<void (double)> onProgress = {});
+
 }  // namespace vstdelayest::project::ProjectDuplicator

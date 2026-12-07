@@ -55,6 +55,12 @@ public:
      *  sidebar's status icons and persist the project. */
     std::function<void()> onProjectMutated;
 
+    /** Release ownership of the currently loaded plugin without unloading it
+     *  from `HostedPluginManager`.  Closes any open plugin editor window and
+     *  clears `loadedPluginId` so `~ConfigurePage()` leaves the live instance
+     *  running across a project switch (e.g. "Clone for Next Patch…"). */
+    void detachPlugin();
+
     void paint   (juce::Graphics& g) override;
     void resized() override;
 

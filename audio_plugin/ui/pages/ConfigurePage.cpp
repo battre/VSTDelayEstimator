@@ -171,6 +171,13 @@ ConfigurePage::~ConfigurePage()
         manager.unloadPlugin (loadedPluginId);
 }
 
+void ConfigurePage::detachPlugin()
+{
+    editorWindow.reset();
+    loadedPluginId = 0;
+    currentDesc.reset();
+}
+
 void ConfigurePage::paint (juce::Graphics& g)
 {
     g.fillAll (theme::bg());

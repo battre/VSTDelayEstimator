@@ -65,6 +65,22 @@ public:
      *  Returns true on success. */
     bool createProject (const juce::File& dir, const juce::String& name = {});
 
+    /** Clone the currently open project into @a destination for measuring a
+     *  new patch (copies `project.yaml`, `plugin.yaml`, and `articulations/`
+     *  while excluding `runs/`, `checks/`, and `patches/` and clearing patch-
+     *  specific state), then switch to the cloned project on the Configure
+     *  step.
+     *
+     *  When a plugin is already loaded in `manager` and matches the cloned
+     *  project's plugin (or the cloned project has no `plugin.yaml` yet), the
+     *  live plugin instance is kept loaded across the switch instead of being
+     *  unloaded and re-instantiated.  Otherwise falls back to `openProject`.
+     *
+     *  Returns true on success; on failure shows a warning alert and preserves
+     *  the current project. */
+    bool cloneProjectForNextPatch (const juce::File&   destination,
+                                   const juce::String& newName = {});
+
     /** Close the current project (if any) and return to the welcome view. */
     void closeProject();
 
@@ -87,6 +103,8 @@ public:
     void paint   (juce::Graphics& g) override;
 
 private:
+    void handleCloneForNextPatchClicked();
+    void showCloneForNextPatchDialog();
     void rebuildPagesForOpenProject();
     void clearPages();
     void showPage (juce::Component* page);

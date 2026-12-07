@@ -30,18 +30,23 @@ constexpr const char* kProjectYamlName = "project.yaml";
 
 bool isExcludedDir (const juce::File& fileInsideSource,
                     const juce::File& source,
-                    const Options&    opts)
+                    bool              excludeRunsAndChecks,
+                    bool              excludePatches)
 {
-    if (opts.includeRunsAndChecks)
-        return false;
     const auto rel = fileInsideSource.getRelativePathFrom (source).replaceCharacter ('\\', '/');
-    return rel == "runs"   || rel.startsWith ("runs/")
-        || rel == "checks" || rel.startsWith ("checks/");
+    if (excludeRunsAndChecks
+        && (rel == "runs"   || rel.startsWith ("runs/")
+            || rel == "checks" || rel.startsWith ("checks/")))
+        return true;
+    if (excludePatches && (rel == "patches" || rel.startsWith ("patches/")))
+        return true;
+    return false;
 }
 
-void collectFiles (const juce::File&      root,
-                    const juce::File&      source,
-                    const Options&         opts,
+void collectFiles (const juce::File&        root,
+                    const juce::File&        source,
+                    bool                     excludeRunsAndChecks,
+                    bool                     excludePatches,
                     juce::Array<juce::File>& outFiles,
                     juce::Array<juce::File>& outDirs)
 {
@@ -53,12 +58,12 @@ void collectFiles (const juce::File&      root,
              "*", juce::File::findFilesAndDirectories))
     {
         const auto f = entry.getFile();
-        if (isExcludedDir (f, source, opts))
+        if (isExcludedDir (f, source, excludeRunsAndChecks, excludePatches))
             continue;
         if (f.isDirectory())
         {
             outDirs.add (f);
-            collectFiles (f, source, opts, outFiles, outDirs);
+            collectFiles (f, source, excludeRunsAndChecks, excludePatches, outFiles, outDirs);
         }
         else
         {
@@ -67,33 +72,61 @@ void collectFiles (const juce::File&      root,
     }
 }
 
-void rewriteProjectYaml (const juce::File& dst, const Options& opts)
+void rewriteProjectYaml (const juce::File&  dst,
+                         const std::string& newName,
+                         bool               clearRunsAndChecks,
+                         bool               clearPatch)
 {
     const auto path = dst.getChildFile (kProjectYamlName);
     if (! path.existsAsFile())
         return;
 
-    const std::string newName = opts.newName.empty()
-                                     ? dst.getFileName().toStdString()
-                                     : opts.newName;
+    const std::string effectiveName = newName.empty()
+                                          ? dst.getFileName().toStdString()
+                                          : newName;
 
     io::YamlIO::mutate (path, [&] (YAML::Node& n)
     {
-        n["name"] = newName;
-        if (! opts.includeRunsAndChecks)
+        n["name"] = effectiveName;
+        if (clearRunsAndChecks)
         {
             n.remove ("last_run_dir");
             n.remove ("last_report");
         }
+        if (clearPatch)
+        {
+            n.remove ("patch_yaml");
+        }
     });
 }
 
-}  // namespace
+void sanitizeClonedArticulations (const juce::File& dst)
+{
+    const auto artDir = dst.getChildFile ("articulations");
+    if (! artDir.isDirectory())
+        return;
 
-void duplicate (const juce::File& source,
-                  const juce::File& destination,
-                  const Options&    opts,
-                  std::function<void (double)> onProgress)
+    for (const auto& entry : juce::RangedDirectoryIterator (
+             artDir, /*recursive*/ false, "*.yaml", juce::File::findFiles))
+    {
+        io::YamlIO::mutate (entry.getFile(), [] (YAML::Node& n)
+        {
+            n.remove ("patch");
+            n.remove ("round_robin");
+            n.remove ("recommended_track_delay_ms");
+            n.remove ("recommended_track_delay_ms_by_velocity");
+            n.remove ("chosen_track_delay_ms");
+        });
+    }
+}
+
+void copyProjectTree (const juce::File&            source,
+                      const juce::File&            destination,
+                      bool                         excludeRunsAndChecks,
+                      bool                         excludePatches,
+                      const std::string&           newName,
+                      bool                         clearPatchAndArticulationResults,
+                      std::function<void (double)> onProgress)
 {
     if (! source.isDirectory())
         throw DuplicationError ("source directory does not exist: "
@@ -120,7 +153,7 @@ void duplicate (const juce::File& source,
 
     juce::Array<juce::File> files;
     juce::Array<juce::File> dirs;
-    collectFiles (source, source, opts, files, dirs);
+    collectFiles (source, source, excludeRunsAndChecks, excludePatches, files, dirs);
 
     auto cleanupOnFailure = [&]
     {
@@ -155,13 +188,44 @@ void duplicate (const juce::File& source,
                 onProgress (static_cast<double> (i + 1) / total);
         }
 
-        rewriteProjectYaml (destination, opts);
+        rewriteProjectYaml (destination, newName, excludeRunsAndChecks,
+                            clearPatchAndArticulationResults);
+        if (clearPatchAndArticulationResults)
+            sanitizeClonedArticulations (destination);
     }
     catch (...)
     {
         cleanupOnFailure();
         throw;
     }
+}
+
+}  // namespace
+
+void duplicate (const juce::File& source,
+                  const juce::File& destination,
+                  const Options&    opts,
+                  std::function<void (double)> onProgress)
+{
+    copyProjectTree (source, destination,
+                     /*excludeRunsAndChecks*/ ! opts.includeRunsAndChecks,
+                     /*excludePatches*/ false,
+                     opts.newName,
+                     /*clearPatchAndArticulationResults*/ false,
+                     std::move (onProgress));
+}
+
+void cloneForNextPatch (const juce::File&            source,
+                        const juce::File&            destination,
+                        const std::string&           newName,
+                        std::function<void (double)> onProgress)
+{
+    copyProjectTree (source, destination,
+                     /*excludeRunsAndChecks*/ true,
+                     /*excludePatches*/ true,
+                     newName,
+                     /*clearPatchAndArticulationResults*/ true,
+                     std::move (onProgress));
 }
 
 }  // namespace vstdelayest::project::ProjectDuplicator

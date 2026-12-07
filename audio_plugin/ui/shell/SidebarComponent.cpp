@@ -17,6 +17,7 @@
 #include "SidebarComponent.h"
 
 #include "../../app/Theme.h"
+#include "../../app/Utf8.h"
 
 namespace vstdelayest::ui::shell
 {
@@ -28,16 +29,29 @@ constexpr int kRowPaddingX = 16;
 constexpr int kIconSize    = 14;
 constexpr int kIconGap     = 12;
 constexpr int kHeaderH     = 56;
+constexpr int kFooterH     = 64;
+constexpr int kFooterBtnH  = 34;
 }
 
 SidebarComponent::SidebarComponent()
 {
+    cloneForNextPatchButton.setButtonText (app::utf8 (u8"Clone for Next Patch…"));
+    cloneForNextPatchButton.setTooltip (
+        "Clone this project's plugin, defaults, and articulations for a new patch "
+        "while keeping the plugin loaded.");
+    cloneForNextPatchButton.onClick = [this]
+    {
+        if (onCloneForNextPatchClicked)
+            onCloneForNextPatchClicked();
+    };
+    addChildComponent (cloneForNextPatchButton);
     rebuildRows();
 }
 
 void SidebarComponent::setProject (const project::Project* p)
 {
     projectPtr = p;
+    cloneForNextPatchButton.setVisible (projectPtr != nullptr);
     repaint();
 }
 
@@ -50,6 +64,10 @@ void SidebarComponent::setActiveStep (app::Step s)
 void SidebarComponent::resized()
 {
     rebuildRows();
+    auto footer = getLocalBounds().removeFromBottom (kFooterH);
+    footer.removeFromRight (1);  // leave 1px right-edge separator clear
+    const int padY = (kFooterH - kFooterBtnH) / 2;
+    cloneForNextPatchButton.setBounds (footer.reduced (kRowPaddingX, padY));
 }
 
 void SidebarComponent::rebuildRows()
@@ -75,6 +93,12 @@ void SidebarComponent::paint (juce::Graphics& g)
 
     for (const auto& row : rows)
         paintRow (g, row);
+
+    if (projectPtr != nullptr && getHeight() > kFooterH)
+    {
+        g.setColour (theme::border());
+        g.fillRect (kRowPaddingX, getHeight() - kFooterH, getWidth() - kRowPaddingX * 2 - 1, 1);
+    }
 
     // Right-edge separator between sidebar and pages.
     g.setColour (theme::border());

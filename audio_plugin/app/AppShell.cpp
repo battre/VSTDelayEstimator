@@ -17,12 +17,14 @@
 #include "AppShell.h"
 
 #include "Theme.h"
+#include "Utf8.h"
 
 #include "../project/PluginLoader.h"
 #include "../project/ProjectDuplicator.h"
 #include "../project/ProjectIO.h"
 #include "../project/ProjectScaffold.h"
 #include "../io/YamlIO.h"
+#include "../schemas/Plugin.h"
 #include "../ui/pages/AnalyzePage.h"
 #include "../ui/pages/ArticulationsPage.h"
 #include "../ui/pages/AuditionPage.h"
@@ -40,14 +42,279 @@ std::size_t stepIndex (Step s) noexcept
 {
     return static_cast<std::size_t> (s);
 }
+
+bool loadedPluginMatchesProject (const hosting::HostedPluginManager& manager,
+                                 const project::Project&             project)
+{
+    const auto ids = manager.getPluginIds();
+    if (ids.empty())
+        return false;
+
+    const auto* data = manager.getPluginData (ids.front());
+    if (data == nullptr || data->hasCrashed)
+        return false;
+
+    // If the project has not written plugin.yaml yet, keep the live plugin
+    // that the user already loaded in ConfigurePage.
+    if (! project.hasPlugin())
+        return true;
+
+    try
+    {
+        const auto pluginSchema = io::YamlIO::load (project.pluginYamlFile())
+                                      .as<schemas::Plugin>();
+        if (! pluginSchema.descriptionXml.empty())
+        {
+            if (auto xml = juce::parseXML (juce::String (pluginSchema.descriptionXml)))
+            {
+                juce::PluginDescription expected;
+                if (expected.loadFromXml (*xml))
+                    return expected.createIdentifierString() == data->description.createIdentifierString()
+                        || (expected.fileOrIdentifier == data->description.fileOrIdentifier
+                            && expected.name == data->description.name);
+            }
+        }
+        return juce::String (pluginSchema.path) == data->description.fileOrIdentifier;
+    }
+    catch (const std::exception&)
+    {
+        return false;
+    }
 }
+
+/** Compact modal dialog for "Clone for Next Patch…": lets the user pick a
+ *  parent folder and type the new project's name with live target-path
+ *  preview and validation.  Lives until its DialogWindow closes. */
+class CloneForNextPatchDialog final : public juce::Component
+{
+public:
+    CloneForNextPatchDialog (juce::File sourceProjectRoot,
+                             std::function<void (juce::File, juce::String)> onConfirmCb)
+        : sourceRoot (std::move (sourceProjectRoot)),
+          parentDir (sourceRoot.getParentDirectory()),
+          onConfirm (std::move (onConfirmCb))
+    {
+        introLabel.setColour (juce::Label::textColourId, theme::textDim());
+        introLabel.setFont (juce::FontOptions (13.0f));
+        introLabel.setJustificationType (juce::Justification::topLeft);
+        introLabel.setText (
+            "Copies plugin settings, measurement defaults, and articulations "
+            "without runs, checks, or patch state. Keeps the loaded plugin open.",
+            juce::dontSendNotification);
+        addAndMakeVisible (introLabel);
+
+        auto styleHeader = [] (juce::Label& l, const juce::String& text)
+        {
+            l.setColour (juce::Label::textColourId, theme::text());
+            l.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+            l.setText (text, juce::dontSendNotification);
+        };
+        styleHeader (parentHeaderLabel, "Parent folder");
+        styleHeader (nameHeaderLabel,   "New project name");
+        addAndMakeVisible (parentHeaderLabel);
+        addAndMakeVisible (nameHeaderLabel);
+
+        parentPathLabel.setColour (juce::Label::backgroundColourId, theme::surface());
+        parentPathLabel.setColour (juce::Label::outlineColourId,    theme::border());
+        parentPathLabel.setColour (juce::Label::textColourId,       theme::textDim());
+        parentPathLabel.setFont (juce::FontOptions (13.0f));
+        parentPathLabel.setMinimumHorizontalScale (0.7f);
+        addAndMakeVisible (parentPathLabel);
+
+        browseButton.setButtonText (utf8 (u8"Browse…"));
+        browseButton.onClick = [this] { browseParentFolder(); };
+        addAndMakeVisible (browseButton);
+
+        nameEditor.setColour (juce::TextEditor::backgroundColourId, theme::surface());
+        nameEditor.setColour (juce::TextEditor::textColourId,       theme::text());
+        nameEditor.setColour (juce::TextEditor::outlineColourId,    theme::border());
+        nameEditor.setFont (juce::FontOptions (14.0f));
+        nameEditor.setTextToShowWhenEmpty ("e.g. Violins II", theme::textDim());
+        nameEditor.onTextChange = [this] { updateValidation(); };
+        nameEditor.onReturnKey  = [this] { tryConfirm(); };
+        nameEditor.onEscapeKey  = [this] { closeModal (0); };
+        addAndMakeVisible (nameEditor);
+
+        previewLabel.setFont (juce::FontOptions (12.0f));
+        previewLabel.setJustificationType (juce::Justification::topLeft);
+        addAndMakeVisible (previewLabel);
+
+        cancelButton.onClick = [this] { closeModal (0); };
+        cloneButton .onClick = [this] { tryConfirm(); };
+        addAndMakeVisible (cancelButton);
+        addAndMakeVisible (cloneButton);
+
+        updateValidation();
+        setSize (500, 260);
+
+        juce::Component::SafePointer<CloneForNextPatchDialog> safeSelf (this);
+        juce::MessageManager::callAsync ([safeSelf]
+        {
+            if (safeSelf != nullptr && safeSelf->isShowing())
+                safeSelf->nameEditor.grabKeyboardFocus();
+        });
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (theme::bg());
+    }
+
+    void resized() override
+    {
+        auto b = getLocalBounds().reduced (16);
+
+        introLabel.setBounds (b.removeFromTop (38));
+        b.removeFromTop (8);
+
+        parentHeaderLabel.setBounds (b.removeFromTop (20));
+        b.removeFromTop (4);
+        auto parentRow = b.removeFromTop (28);
+        browseButton.setBounds (parentRow.removeFromRight (92));
+        parentRow.removeFromRight (8);
+        parentPathLabel.setBounds (parentRow);
+        b.removeFromTop (12);
+
+        nameHeaderLabel.setBounds (b.removeFromTop (20));
+        b.removeFromTop (4);
+        nameEditor.setBounds (b.removeFromTop (28));
+        b.removeFromTop (8);
+
+        auto buttons = b.removeFromBottom (32);
+        cancelButton.setBounds (buttons.removeFromRight (90));
+        buttons.removeFromRight (8);
+        cloneButton .setBounds (buttons.removeFromRight (96));
+        b.removeFromBottom (8);
+
+        previewLabel.setBounds (b);
+    }
+
+private:
+    void browseParentFolder()
+    {
+        folderChooser = std::make_unique<juce::FileChooser> (
+            utf8 (u8"Choose a parent folder for the cloned project…"),
+            parentDir.isDirectory() ? parentDir
+                                    : juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+            "*");
+
+        juce::Component::SafePointer<CloneForNextPatchDialog> safeSelf (this);
+        folderChooser->launchAsync (
+            juce::FileBrowserComponent::openMode
+                | juce::FileBrowserComponent::canSelectDirectories,
+            [safeSelf] (const juce::FileChooser& fc)
+            {
+                if (safeSelf == nullptr)
+                    return;
+                const auto chosen = fc.getResult();
+                if (chosen.isDirectory())
+                {
+                    safeSelf->parentDir = chosen;
+                    safeSelf->updateValidation();
+                }
+            });
+    }
+
+    bool validate (juce::File& outTarget, juce::String& outTrimmedName, juce::String& outMessage) const
+    {
+        outTrimmedName = nameEditor.getText().trim();
+        if (outTrimmedName.isEmpty())
+        {
+            outMessage = "Enter a name for the cloned project.";
+            return false;
+        }
+        if (outTrimmedName.containsChar ('/')
+            || outTrimmedName.containsChar ('\\')
+            || outTrimmedName == "."
+            || outTrimmedName == "..")
+        {
+            outMessage = "Project name cannot contain path separators.";
+            return false;
+        }
+        if (! parentDir.isDirectory())
+        {
+            outMessage = "Choose an existing parent folder.";
+            return false;
+        }
+
+        outTarget = parentDir.getChildFile (outTrimmedName);
+        if (outTarget == sourceRoot || outTarget.isAChildOf (sourceRoot))
+        {
+            outMessage = "Destination cannot be inside the current project.";
+            return false;
+        }
+        if (outTarget.getChildFile ("project.yaml").existsAsFile())
+        {
+            outMessage = "That folder already contains a project.";
+            return false;
+        }
+
+        outMessage = "Destination: " + outTarget.getFullPathName();
+        return true;
+    }
+
+    void updateValidation()
+    {
+        parentPathLabel.setText (parentDir.getFullPathName(), juce::dontSendNotification);
+
+        juce::File   target;
+        juce::String trimmedName;
+        juce::String message;
+        const bool ok = validate (target, trimmedName, message);
+
+        previewLabel.setColour (juce::Label::textColourId,
+                                ok ? theme::textDim() : juce::Colour (0xfff08a75));
+        previewLabel.setText (message, juce::dontSendNotification);
+        cloneButton.setEnabled (ok);
+    }
+
+    void tryConfirm()
+    {
+        juce::File   target;
+        juce::String trimmedName;
+        juce::String message;
+        if (! validate (target, trimmedName, message))
+            return;
+
+        auto cb = std::move (onConfirm);
+        closeModal (1);
+        if (cb)
+            cb (target, trimmedName);
+    }
+
+    void closeModal (int result)
+    {
+        if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+            dw->exitModalState (result);
+    }
+
+    juce::File sourceRoot;
+    juce::File parentDir;
+    std::function<void (juce::File, juce::String)> onConfirm;
+
+    juce::Label      introLabel;
+    juce::Label      parentHeaderLabel;
+    juce::Label      parentPathLabel;
+    juce::TextButton browseButton;
+    juce::Label      nameHeaderLabel;
+    juce::TextEditor nameEditor;
+    juce::Label      previewLabel;
+    juce::TextButton cloneButton  { "Clone"  };
+    juce::TextButton cancelButton { "Cancel" };
+    std::unique_ptr<juce::FileChooser> folderChooser;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CloneForNextPatchDialog)
+};
+
+}  // namespace
 
 AppShell::AppShell (hosting::HostedPluginManager& m,
                        audition::AuditionEngine*    engine)
     : manager (m), auditionEngine (engine)
 {
     addChildComponent (sidebar);
-    sidebar.onStepClicked = [this] (Step s) { navigateTo (s); };
+    sidebar.onStepClicked              = [this] (Step s) { navigateTo (s); };
+    sidebar.onCloneForNextPatchClicked = [this] { handleCloneForNextPatchClicked(); };
 
     auto welcome = std::make_unique<ui::pages::WelcomePage> (recents);
     welcome->onNewProjectChosen  = [this] (juce::File f) { createProject (f); };
@@ -160,6 +427,132 @@ bool AppShell::createProject (const juce::File& dir, const juce::String& name)
         return false;
     }
     return openProject (dir);
+}
+
+bool AppShell::cloneProjectForNextPatch (const juce::File&   destination,
+                                         const juce::String& newName)
+{
+    if (! project.has_value())
+        return false;
+
+    try
+    {
+        project::ProjectDuplicator::cloneForNextPatch (
+            project->root(), destination, newName.toStdString());
+    }
+    catch (const std::exception& e)
+    {
+        juce::AlertWindow::showAsync (
+            juce::MessageBoxOptions{}
+                .withIconType (juce::MessageBoxIconType::WarningIcon)
+                .withTitle    ("Clone for Next Patch failed")
+                .withMessage  (juce::String (e.what()))
+                .withButton   ("OK", 1),
+            nullptr);
+        return false;
+    }
+
+    // Load the cloned project first so a failure leaves the current project intact.
+    std::optional<project::Project> loaded;
+    try
+    {
+        auto p = project::ProjectIO::load (destination);
+        p.refresh();
+        loaded = std::move (p);
+    }
+    catch (const std::exception& e)
+    {
+        juce::AlertWindow::showAsync (
+            juce::MessageBoxOptions{}
+                .withIconType (juce::MessageBoxIconType::WarningIcon)
+                .withTitle    ("Could not open cloned project")
+                .withMessage  (juce::String (e.what()))
+                .withButton   ("OK", 1),
+            nullptr);
+        return false;
+    }
+
+    // If no matching plugin is currently loaded, fall back to normal openProject
+    // which restores the plugin (if present) and lands on ConfigurePage.
+    if (! loadedPluginMatchesProject (manager, *loaded))
+        return openProject (destination);
+
+    // Keep the currently loaded plugin instance alive across the project switch:
+    // detach it from the outgoing ConfigurePage so ~ConfigurePage() does not
+    // unload it, then tear down all pages before replacing `project`.
+    if (auto* cfg = dynamic_cast<ui::pages::ConfigurePage*> (
+            stepPages[stepIndex (Step::Configure)].get()))
+    {
+        cfg->detachPlugin();
+    }
+
+    clearPages();
+    project = std::move (*loaded);
+    recents.add (destination);
+
+    rebuildPagesForOpenProject();
+    sidebar.setProject (&*project);
+    currentStep = Step::Configure;
+    sidebar.setActiveStep (currentStep);
+    sidebar.setVisible (true);
+
+    if (welcomePage != nullptr)
+        welcomePage->setVisible (false);
+
+    showPage (stepPages[stepIndex (currentStep)].get());
+    resized();
+    return true;
+}
+
+void AppShell::handleCloneForNextPatchClicked()
+{
+    if (! project.has_value())
+        return;
+
+    // Guard against unsaved edits on the current page before cloning so the
+    // user doesn't clone stale articulation YAMLs or lose in-progress edits.
+    auto* currentPage = stepPages[stepIndex (currentStep)].get();
+    if (auto* art = dynamic_cast<ui::pages::ArticulationsPage*> (currentPage);
+        art != nullptr && art->isDirty())
+    {
+        juce::Component::SafePointer<AppShell> safeShell (this);
+        art->requestLeave ([safeShell] (bool proceed)
+        {
+            if (safeShell != nullptr && proceed)
+                safeShell->showCloneForNextPatchDialog();
+        });
+        return;
+    }
+
+    showCloneForNextPatchDialog();
+}
+
+void AppShell::showCloneForNextPatchDialog()
+{
+    if (! project.has_value())
+        return;
+
+    juce::Component::SafePointer<AppShell> safeShell (this);
+    auto* content = new CloneForNextPatchDialog (
+        project->root(),
+        [safeShell] (juce::File destination, juce::String name)
+        {
+            juce::MessageManager::callAsync ([safeShell, destination, name]
+            {
+                if (safeShell != nullptr)
+                    safeShell->cloneProjectForNextPatch (destination, name);
+            });
+        });
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle                  = "Clone for Next Patch";
+    opts.content.setOwned (content);
+    opts.componentToCentreAround       = this;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar             = true;
+    opts.resizable                     = false;
+    opts.dialogBackgroundColour        = theme::bg();
+    opts.launchAsync();
 }
 
 void AppShell::closeProject()
