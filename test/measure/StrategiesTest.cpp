@@ -22,6 +22,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <functional>
 #include <numbers>
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -765,4 +766,150 @@ TEST (MidiBuilders, AppendPrefixWithOnlyResetCcsStillHonoursSettleMs)
         ++ccCount;
     }
     EXPECT_EQ (ccCount, 1);
+}
+
+// ── Proposal 3.5: Plateau-based dynamic sustain windowing ────────────────────
+
+namespace
+{
+
+juce::AudioBuffer<float> makeArchetypeBuffer (int totalSamples,
+                                              int noteOnSample,
+                                              int noteOffSample,
+                                              const std::function<float (double secSinceNoteOn)>& envFn)
+{
+    juce::AudioBuffer<float> b (1, totalSamples);
+    b.clear();
+    auto* d = b.getWritePointer (0);
+    double phase = 0.0;
+    for (int i = noteOnSample; i < noteOffSample && i < totalSamples; ++i)
+    {
+        const double sec = static_cast<double> (i - noteOnSample) / static_cast<double> (kSampleRate);
+        const float  env = envFn (sec);
+        // Use a 440 Hz sine scaled by sqrt(2) so RMS equals `env`.
+        phase += 2.0 * std::numbers::pi * 440.0 / static_cast<double> (kSampleRate);
+        d[i] = env * std::sqrt (2.0f) * static_cast<float> (std::sin (phase));
+    }
+    return b;
+}
+
+}  // namespace
+
+TEST (SustainPlateau, ClassicFlatSustainMatchesTargetLevel)
+{
+    using namespace vstdelayest::measure;
+    const int noteOn  = (kSampleRate * 100) / 1'000;
+    const int noteOff = noteOn + (kSampleRate * 2'700) / 1'000;
+    const int total   = noteOff + (kSampleRate * 300) / 1'000;
+    const float level = std::pow (10.0f, -12.0f / 20.0f);  // -12 dBFS RMS
+
+    // 200 ms linear attack -> flat -12 dBFS hold for 2.5 s.
+    const auto buf = makeArchetypeBuffer (total, noteOn, noteOff, [level] (double sec) -> float
+    {
+        if (sec < 0.200)
+            return level * static_cast<float> (sec / 0.200);
+        return level;
+    });
+
+    const float plateauDb = findSustainPlateauDbfs (buf, noteOn, noteOff, kSampleRate);
+    EXPECT_NEAR (plateauDb, -12.0f, 0.15f);
+}
+
+TEST (SustainPlateau, SlowSwellFindsPostSwellPlateau)
+{
+    using namespace vstdelayest::measure;
+    const int noteOn  = (kSampleRate * 100) / 1'000;
+    const int noteOff = noteOn + (kSampleRate * 2'800) / 1'000;
+    const int total   = noteOff + (kSampleRate * 300) / 1'000;
+    const float level = std::pow (10.0f, -12.0f / 20.0f);  // -12 dBFS RMS
+
+    // 1500 ms slow swell -> flat -12 dBFS from 1500..2800 ms.
+    const auto buf = makeArchetypeBuffer (total, noteOn, noteOff, [level] (double sec) -> float
+    {
+        if (sec < 1.500)
+            return level * static_cast<float> (sec / 1.500);
+        return level;
+    });
+
+    const auto plateau = findSustainPlateau (buf, noteOn, noteOff, kSampleRate);
+    EXPECT_NEAR (plateau.levelDbfs, -12.0f, 0.15f);
+    // Discovered plateau must start at or after the swell finishes (~1500 ms).
+    EXPECT_GE (plateau.startSample, noteOn + (kSampleRate * 1'400) / 1'000);
+}
+
+TEST (SustainPlateau, DecayingPianoSustainPicksPostAttackBodyNotLateTail)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("piano", vstdelayest::schemas::ArticulationType::Sustain);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "piano";
+    cell.midiNote         = 60;
+    cell.velocity         = 100;
+
+    auto strat          = makeStrategy (vstdelayest::schemas::ArticulationType::Sustain);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    // 20 ms attack -> exponential decay from -12 dBFS down to -30 dBFS over 2.5 s.
+    const float peakLin = std::pow (10.0f, -12.0f / 20.0f);
+    const auto buf = makeArchetypeBuffer (
+        prepared.totalSamples,
+        prepared.measurementNoteOnSample,
+        prepared.measurementNoteOffSample,
+        [peakLin] (double sec) -> float
+        {
+            if (sec < 0.020)
+                return peakLin * static_cast<float> (sec / 0.020);
+            const double decayDb = -18.0 * ((sec - 0.020) / 2.5);
+            return peakLin * std::pow (10.0f, static_cast<float> (decayDb) / 20.0f);
+        });
+
+    const float plateauDb = findSustainPlateauDbfs (
+        buf, prepared.measurementNoteOnSample, prepared.measurementNoteOffSample, kSampleRate);
+
+    // High-energy post-attack 500 ms window sits around -13..-14 dBFS
+    // (old hardcoded 1500..2500 ms window would have returned ~ -26 dBFS!).
+    EXPECT_GT (plateauDb, -15.5f);
+    EXPECT_LT (plateauDb, -12.0f);
+
+    // End-to-end SustainStrategy::extract + PercentOfSustain should fire promptly
+    // near the 20 ms attack (not at 0 ms noise and not missing).
+    const auto m = strat->extract (buf, prepared, cfg);
+    ASSERT_TRUE (m.sustainLevelDbfs.has_value());
+    EXPECT_NEAR (*m.sustainLevelDbfs, plateauDb, 0.05f);
+    ASSERT_TRUE (m.sustainOnsetMsByDetector.count ("percent_of_sustain") > 0);
+    const double pctOnsetMs = m.sustainOnsetMsByDetector.at ("percent_of_sustain");
+    EXPECT_GE (pctOnsetMs, 5.0);
+    EXPECT_LE (pctOnsetMs, 40.0);
+}
+
+TEST (SustainPlateau, ShortenedTrimmedBufferReturnsCleanLevel)
+{
+    using namespace vstdelayest::measure;
+    const float level = std::pow (10.0f, -12.0f / 20.0f);
+
+    // Case 1: 900 ms buffer (< 1500 ms old hardcoded start).
+    {
+        const int noteOn  = (kSampleRate * 100) / 1'000;
+        const int noteOff = noteOn + (kSampleRate * 800) / 1'000;
+        const auto buf = makeArchetypeBuffer (noteOff, noteOn, noteOff, [level] (double sec) -> float
+        {
+            return (sec < 0.050) ? level * static_cast<float> (sec / 0.050) : level;
+        });
+        const float db = findSustainPlateauDbfs (buf, noteOn, noteOff, kSampleRate);
+        EXPECT_NEAR (db, -12.0f, 0.2f);
+    }
+
+    // Case 2: Very short 300 ms buffer (< 500 ms plateau window).
+    {
+        const int noteOn  = (kSampleRate * 50) / 1'000;
+        const int noteOff = noteOn + (kSampleRate * 300) / 1'000;
+        const auto buf = makeArchetypeBuffer (noteOff, noteOn, noteOff, [level] (double) -> float
+        {
+            return level;
+        });
+        const float db = findSustainPlateauDbfs (buf, noteOn, noteOff, kSampleRate);
+        EXPECT_NEAR (db, -12.0f, 0.2f);
+    }
 }

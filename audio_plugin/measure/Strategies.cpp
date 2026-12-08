@@ -18,6 +18,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <vector>
 
 #include "Features.h"
 #include "LegatoOnsetDetector.h"
@@ -44,8 +46,6 @@ constexpr int    kShortTailMs   = 1'000;
 
 constexpr int    kSustainHoldMs       = 3'000;
 constexpr int    kSustainReleaseMs    = 600;
-constexpr int    kSustainWindowStartMs = 1'500;
-constexpr int    kSustainWindowDurMs   = 1'000;
 
 constexpr int    kLegatoSecondHoldMs = 2'000;
 constexpr int    kLegatoTailMs       = 500;
@@ -202,11 +202,15 @@ public:
 
         m.peakDbfs = wholeBufferPeakDbfs (audio);
 
-        // Sustain level: RMS over a stable window after attack settles.
-        const int sustainStart = reference + msToSamples (kSustainWindowStartMs, sr);
-        const int sustainLen   = msToSamples (kSustainWindowDurMs,   sr);
-        const auto sustainLin  = features::sustainLevel (audio, sustainStart, sustainLen);
-        m.sustainLevelDbfs = features::linearToDbfs (sustainLin);
+        // Sustain level: dynamically locate the steadiest 500 ms plateau
+        // between note-on and note-off (falls back to the highest-energy
+        // post-attack window on naturally decaying sustains like piano/harp).
+        const int noteOffRef   = prepared.measurementNoteOffSample + cfg.pdcSamples;
+        const auto plateau     = findSustainPlateau (audio, reference, noteOffRef, sr);
+        const float sustainLin = (plateau.levelDbfs > -199.0f)
+                                     ? features::dbfsToLinear (plateau.levelDbfs)
+                                     : 0.0f;
+        m.sustainLevelDbfs = plateau.levelDbfs;
 
         if (const auto t = features::firstSampleAbove (audio, kSustainThresholdDbfs,
                                                         reference,
@@ -225,11 +229,11 @@ public:
                 m.timeToNinetyPctSustainMs = sampleToMsAfterNoteOn (
                     *t90, prepared.measurementNoteOnSample, cfg.pdcSamples, sr);
 
-            m.sustainDriftSlope = features::sustainDriftSlope (audio, sustainStart, sustainLen, rmsWin);
+            m.sustainDriftSlope = features::sustainDriftSlope (
+                audio, plateau.startSample, plateau.numSamples, rmsWin);
         }
 
         // Release: time to silence after note-off (PDC-compensated reference).
-        const int noteOffRef = prepared.measurementNoteOffSample + cfg.pdcSamples;
         if (noteOffRef >= 0 && noteOffRef < audio.getNumSamples())
         {
             const auto silence = features::timeToSilence (
@@ -346,12 +350,14 @@ public:
 
         m.peakDbfs = wholeBufferPeakDbfs (audio);
 
-        // Attack metrics for note 2 (same logic as SustainStrategy but with
-        // the sustain window measured after note 2's onset).
-        const int sustainStart = reference + msToSamples (kSustainWindowStartMs, sr);
-        const int sustainLen   = msToSamples (kSustainWindowDurMs,   sr);
-        const auto sustainLin  = features::sustainLevel (audio, sustainStart, sustainLen);
-        m.sustainLevelDbfs = features::linearToDbfs (sustainLin);
+        // Attack metrics for note 2 (same plateau-based logic as SustainStrategy,
+        // measured between note 2's onset and note-off).
+        const int noteOffRef   = prepared.measurementNoteOffSample + cfg.pdcSamples;
+        const auto plateau     = findSustainPlateau (audio, reference, noteOffRef, sr);
+        const float sustainLin = (plateau.levelDbfs > -199.0f)
+                                     ? features::dbfsToLinear (plateau.levelDbfs)
+                                     : 0.0f;
+        m.sustainLevelDbfs = plateau.levelDbfs;
 
         if (sustainLin > 0.0f)
         {
@@ -428,6 +434,194 @@ public:
         return m;
     }
 };
+
+// ── Dynamic Sustain Plateau Finder ───────────────────────────────────────────
+
+SustainPlateau findSustainPlateau (const juce::AudioBuffer<float>& buf,
+                                   int                             searchStart,
+                                   int                             noteOffSample,
+                                   int                             sampleRate)
+{
+    SustainPlateau result;
+    const int bufLen = buf.getNumSamples();
+    if (bufLen <= 0 || buf.getNumChannels() <= 0 || sampleRate <= 0)
+        return result;
+
+    const int clampedStart = std::clamp (searchStart, 0, bufLen);
+    const int clampedEnd   = (noteOffSample > clampedStart)
+                                 ? std::min (noteOffSample, bufLen)
+                                 : bufLen;
+    const int avail        = clampedEnd - clampedStart;
+    if (avail <= 0)
+        return result;
+
+    // Skip the initial 50 ms transient when the buffer is long enough to hold
+    // a full 500 ms plateau afterwards; on short/trimmed buffers keep the
+    // entire available span.
+    constexpr int   kPlateauWindowMs           = 500;
+    constexpr int   kFrameWindowMs             = 100;
+    constexpr int   kFrameHopMs                = 50;
+    constexpr int   kBodySkipMs                = 50;
+    constexpr int   kMinAvailForSkipMs         = 600;
+    constexpr float kPeakGateDb                = 18.0f;
+    constexpr float kSilenceFloorDb            = -120.0f;
+    constexpr double kMaxFlatSlopeDbPerSec     = 3.0;
+    constexpr double kFlatSlopeTieToleranceDbS = 0.5;
+
+    const int skipSamples = (avail >= msToSamples (kMinAvailForSkipMs, sampleRate))
+                                ? msToSamples (kBodySkipMs, sampleRate)
+                                : 0;
+    const int bodyStart = clampedStart + skipSamples;
+    const int bodyLen   = clampedEnd - bodyStart;
+
+    const int plateauSamples = std::min (msToSamples (kPlateauWindowMs, sampleRate), bodyLen);
+    const int frameWin       = std::max (1, std::min (msToSamples (kFrameWindowMs, sampleRate), plateauSamples));
+    const int frameHop       = std::max (1, msToSamples (kFrameHopMs, sampleRate));
+
+    if (bodyLen <= plateauSamples || plateauSamples <= frameWin)
+    {
+        const float rmsLin = features::rms (buf, bodyStart, bodyLen);
+        result.startSample = bodyStart;
+        result.numSamples  = bodyLen;
+        result.levelDbfs   = features::linearToDbfs (rmsLin);
+        return result;
+    }
+
+    std::vector<int>   frameStarts;
+    std::vector<float> frameDb;
+    const int estFrames = (bodyLen - frameWin) / frameHop + 1;
+    frameStarts.reserve (static_cast<std::size_t> (std::max (0, estFrames)));
+    frameDb.reserve     (static_cast<std::size_t> (std::max (0, estFrames)));
+
+    float peakFrameDb = -200.0f;
+    for (int s = bodyStart; s + frameWin <= clampedEnd; s += frameHop)
+    {
+        const float db = features::linearToDbfs (features::rms (buf, s, frameWin));
+        frameStarts.push_back (s);
+        frameDb.push_back (db);
+        peakFrameDb = std::max (peakFrameDb, db);
+    }
+
+    if (peakFrameDb <= kSilenceFloorDb)
+    {
+        result.startSample = bodyStart;
+        result.numSamples  = plateauSamples;
+        result.levelDbfs   = -200.0f;
+        return result;
+    }
+
+    const int framesPerPlateau = std::max (2, (plateauSamples - frameWin) / frameHop + 1);
+    const int numFrames        = static_cast<int> (frameDb.size());
+    if (numFrames < framesPerPlateau)
+    {
+        const float rmsLin = features::rms (buf, bodyStart, bodyLen);
+        result.startSample = bodyStart;
+        result.numSamples  = bodyLen;
+        result.levelDbfs   = features::linearToDbfs (rmsLin);
+        return result;
+    }
+
+    const double hopSec = static_cast<double> (frameHop) / static_cast<double> (sampleRate);
+    const double meanX  = 0.5 * static_cast<double> (framesPerPlateau - 1) * hopSec;
+    double denX = 0.0;
+    for (int j = 0; j < framesPerPlateau; ++j)
+    {
+        const double dx = static_cast<double> (j) * hopSec - meanX;
+        denX += dx * dx;
+    }
+
+    struct Candidate
+    {
+        int    startSample { 0 };
+        int    numSamples  { 0 };
+        float  levelDbfs   { -200.0f };
+        double absSlopeDbS { 0.0 };
+    };
+
+    const float minAcceptableDb = peakFrameDb - kPeakGateDb;
+    std::vector<Candidate> candidates;
+    candidates.reserve (static_cast<std::size_t> (numFrames - framesPerPlateau + 1));
+
+    double minSlope = std::numeric_limits<double>::infinity();
+    for (int w = 0; w <= numFrames - framesPerPlateau; ++w)
+    {
+        const int   winStart = frameStarts[static_cast<std::size_t> (w)];
+        const int   winLen   = std::min (plateauSamples, clampedEnd - winStart);
+        const float winDb    = features::linearToDbfs (features::rms (buf, winStart, winLen));
+        if (winDb < minAcceptableDb)
+            continue;
+
+        double sumY = 0.0;
+        for (int j = 0; j < framesPerPlateau; ++j)
+            sumY += static_cast<double> (frameDb[static_cast<std::size_t> (w + j)]);
+        const double meanY = sumY / static_cast<double> (framesPerPlateau);
+
+        double numXY = 0.0;
+        for (int j = 0; j < framesPerPlateau; ++j)
+        {
+            const double dx = static_cast<double> (j) * hopSec - meanX;
+            const double dy = static_cast<double> (frameDb[static_cast<std::size_t> (w + j)]) - meanY;
+            numXY += dx * dy;
+        }
+        const double absSlope = (denX > 0.0) ? std::abs (numXY / denX) : 0.0;
+        minSlope = std::min (minSlope, absSlope);
+        candidates.push_back ({ winStart, winLen, winDb, absSlope });
+    }
+
+    if (candidates.empty())
+    {
+        const float rmsLin = features::rms (buf, bodyStart, bodyLen);
+        result.startSample = bodyStart;
+        result.numSamples  = bodyLen;
+        result.levelDbfs   = features::linearToDbfs (rmsLin);
+        return result;
+    }
+
+    const Candidate* best = nullptr;
+    if (minSlope <= kMaxFlatSlopeDbPerSec)
+    {
+        // A genuine flat plateau exists (classic sustain or slow swell that
+        // settles).  Among candidates within a small tolerance of the flattest
+        // slope, pick the highest-energy window (ties broken by earliest) so
+        // pre-swell shelves never beat the main sustain plateau.
+        const double slopeLimit = minSlope + kFlatSlopeTieToleranceDbS;
+        for (const auto& c : candidates)
+        {
+            if (c.absSlopeDbS > slopeLimit)
+                continue;
+            if (best == nullptr || c.levelDbfs > best->levelDbfs + 0.05f)
+                best = &c;
+        }
+    }
+    else
+    {
+        // No flat plateau (e.g. naturally decaying piano/harp sustain): pick
+        // the highest-energy 500 ms window (ties broken by earliest) so
+        // PercentOfSustain references the true post-attack level rather than
+        // a late decayed tail.
+        for (const auto& c : candidates)
+        {
+            if (best == nullptr || c.levelDbfs > best->levelDbfs + 0.05f)
+                best = &c;
+        }
+    }
+
+    if (best != nullptr)
+    {
+        result.startSample = best->startSample;
+        result.numSamples  = best->numSamples;
+        result.levelDbfs   = best->levelDbfs;
+    }
+    return result;
+}
+
+float findSustainPlateauDbfs (const juce::AudioBuffer<float>& buf,
+                              int                             searchStart,
+                              int                             noteOffSample,
+                              int                             sampleRate)
+{
+    return findSustainPlateau (buf, searchStart, noteOffSample, sampleRate).levelDbfs;
+}
 
 // ── Factory ──────────────────────────────────────────────────────────────────
 

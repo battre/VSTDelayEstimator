@@ -22,15 +22,15 @@
 namespace vstdelayest::measure
 {
 
-namespace
+namespace offline_renderer_detail
 {
 
 /** Copy MIDI events whose timestamp falls in [@a startSample, @a endSample)
  *  into @a out, with timestamps remapped to be relative to @a startSample. */
-void sliceMidi (const juce::MidiBuffer& src,
-                int                     startSample,
-                int                     endSample,
-                juce::MidiBuffer&       out)
+static void sliceMidi (const juce::MidiBuffer& src,
+                       int                     startSample,
+                       int                     endSample,
+                       juce::MidiBuffer&       out)
 {
     out.clear();
     for (const auto meta : src)
@@ -42,7 +42,58 @@ void sliceMidi (const juce::MidiBuffer& src,
     }
 }
 
-}  // namespace
+/** RAII guard declared after `processLock` so destruction restores both
+ *  realtime mode and live SR/BS while we still hold exclusive ownership
+ *  of the instance — even on early return or exception. */
+struct OfflineRenderGuard
+{
+    juce::AudioPluginInstance* inst;
+    double                     restoreSr;
+    int                        restoreBs;
+    bool                       restorePrepare { false };
+
+    ~OfflineRenderGuard() noexcept
+    {
+        if (inst == nullptr)
+            return;
+        try { inst->setNonRealtime (false); } catch (...) {}
+        if (restorePrepare && restoreSr > 0.0 && restoreBs > 0)
+        {
+            try { inst->prepareToPlay (restoreSr, restoreBs); } catch (...) {}
+        }
+    }
+};
+
+static double dbfsToLinearSq (float dbfs) noexcept
+{
+    if (dbfs <= -200.0f)
+        return 0.0;
+    const double lin = std::pow (10.0, static_cast<double> (dbfs) / 20.0);
+    return lin * lin;
+}
+
+static double blockMeanSquare (const juce::AudioBuffer<float>& buf,
+                               int                             numChannels,
+                               int                             startSample,
+                               int                             numSamples) noexcept
+{
+    if (numChannels <= 0 || numSamples <= 0)
+        return 0.0;
+    const int chCount = std::min (numChannels, buf.getNumChannels());
+    double sumSq = 0.0;
+    for (int ch = 0; ch < chCount; ++ch)
+    {
+        const float* data = buf.getReadPointer (ch, startSample);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const double s = static_cast<double> (data[i]);
+            sumSq += s * s;
+        }
+    }
+    return sumSq / (static_cast<double> (chCount) * static_cast<double> (numSamples));
+}
+
+}  // namespace offline_renderer_detail
 
 juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& manager,
                                                     std::uint32_t                  pluginId,
@@ -69,32 +120,10 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
     const auto previousSr = manager.getCurrentSampleRate();
     const auto previousBs = manager.getCurrentBlockSize();
 
-    // RAII guard declared *after* processLock so destruction restores both
-    // realtime mode and live SR/BS while we still hold exclusive ownership
-    // of the instance — even on early return or exception.
-    struct OfflineRenderGuard
-    {
-        juce::AudioPluginInstance* inst;
-        double                     restoreSr;
-        int                        restoreBs;
-        bool                       restorePrepare { false };
-
-        ~OfflineRenderGuard() noexcept
-        {
-            if (inst == nullptr)
-                return;
-            try { inst->setNonRealtime (false); } catch (...) {}
-            if (restorePrepare && restoreSr > 0.0 && restoreBs > 0)
-            {
-                try { inst->prepareToPlay (restoreSr, restoreBs); } catch (...) {}
-            }
-        }
-    };
-
     // setNonRealtime tells the plugin to skip any "I'm running live" optimisations
     // (background streaming throttles, etc.) and to render every sample we ask for.
     instance->setNonRealtime (true);
-    OfflineRenderGuard stateGuard { instance, previousSr, previousBs, false };
+    offline_renderer_detail::OfflineRenderGuard stateGuard { instance, previousSr, previousBs, false };
 
     // Only re-prepare if the requested SR/BS actually differ from what the
     // manager last set — some plugins (Kontakt notably) treat prepareToPlay
@@ -134,6 +163,13 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
 
     juce::MidiBuffer blockMidi;
 
+    const bool   earlyStopEnabled = options.earlyStopHoldSamples > 0;
+    const int    earlyStopMinBase = std::max (0, options.earlyStopMinSample);
+    const int    initialPdc       = std::max (0, instance->getLatencySamples());
+    const double thresholdSq      = offline_renderer_detail::dbfsToLinearSq (options.earlyStopThresholdDbfs);
+    int          quietSamples     = 0;
+    int          renderedSamples  = 0;
+
     for (int sampleStart = 0; sampleStart < totalSamples; sampleStart += options.blockSize)
     {
         const int n = std::min (options.blockSize, totalSamples - sampleStart);
@@ -143,7 +179,7 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
         // plugins (Kontakt etc.).  We always pass blockSize samples of scratch
         // and copy the leading `n` samples out, padding the input MIDI window
         // accordingly.  In the common case n == blockSize and there's no waste.
-        sliceMidi (midi, sampleStart, sampleStart + n, blockMidi);
+        offline_renderer_detail::sliceMidi (midi, sampleStart, sampleStart + n, blockMidi);
 
         try
         {
@@ -164,9 +200,150 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
             output.copyFrom (ch, sampleStart,
                              scratch, std::min (ch, scratch.getNumChannels() - 1),
                              0, n);
+
+        renderedSamples = sampleStart + n;
+
+        if (earlyStopEnabled)
+        {
+            // If a keyswitch increases PDC mid-render, push the minimum
+            // early-stop sample forward by the growth so delayed audio is
+            // never truncated.
+            const int pdcGrowth    = std::max (0, instance->getLatencySamples() - initialPdc);
+            const int effectiveMin = earlyStopMinBase + pdcGrowth;
+            if (renderedSamples > effectiveMin)
+            {
+                const int checkStart = std::max (0, effectiveMin - sampleStart);
+                const int checkLen   = n - checkStart;
+                const double meanSq  = offline_renderer_detail::blockMeanSquare (
+                    output, outChannels, sampleStart + checkStart, checkLen);
+                if (meanSq < thresholdSq)
+                {
+                    quietSamples += checkLen;
+                    if (quietSamples >= options.earlyStopHoldSamples)
+                        break;
+                }
+                else
+                {
+                    quietSamples = 0;
+                }
+            }
+            else
+            {
+                quietSamples = 0;
+            }
+        }
     }
 
+    if (renderedSamples < totalSamples)
+        output.setSize (outChannels, renderedSamples,
+                        /*keepExistingContent*/ true,
+                        /*clearExtraSpace*/     false,
+                        /*avoidReallocating*/   true);
+
     return output;
+}
+
+int OfflineRenderer::flushTail (hosting::HostedPluginManager& manager,
+                                std::uint32_t                  pluginId,
+                                const FlushOptions&            options)
+{
+    auto* instance = manager.getPluginInstance (pluginId);
+    if (instance == nullptr)
+        throw OfflineRenderError ("OfflineRenderer::flushTail: unknown plugin id "
+                                  + std::to_string (pluginId));
+
+    if (options.sampleRate <= 0.0)
+        throw OfflineRenderError ("OfflineRenderer::flushTail: sampleRate must be > 0");
+
+    if (options.blockSize <= 0)
+        throw OfflineRenderError ("OfflineRenderer::flushTail: blockSize must be > 0");
+
+    auto processLock = manager.acquireProcessLock();
+
+    const auto previousSr = manager.getCurrentSampleRate();
+    const auto previousBs = manager.getCurrentBlockSize();
+
+    instance->setNonRealtime (true);
+    offline_renderer_detail::OfflineRenderGuard stateGuard { instance, previousSr, previousBs, false };
+
+    const bool needsReprepare =
+           std::abs (options.sampleRate - previousSr) > 0.5
+        || options.blockSize != previousBs;
+
+    if (needsReprepare)
+    {
+        try
+        {
+            instance->prepareToPlay (options.sampleRate, options.blockSize);
+        }
+        catch (...)
+        {
+            manager.markCrashed (pluginId);
+            throw OfflineRenderError ("OfflineRenderer::flushTail: prepareToPlay threw");
+        }
+        stateGuard.restorePrepare = (previousSr > 0.0 && previousBs > 0);
+    }
+
+    const int outChannels  = std::max (1, options.numChannels);
+    const int instanceOuts = std::max (outChannels, instance->getTotalNumOutputChannels());
+    juce::AudioBuffer<float> scratch (instanceOuts, options.blockSize);
+
+    const int holdSamples = std::max (
+        1, static_cast<int> (std::lround (options.holdMs * options.sampleRate / 1000.0)));
+    const int maxSamples  = std::max (
+        options.blockSize,
+        static_cast<int> (std::lround (options.maxFlushMs * options.sampleRate / 1000.0)));
+    const double thresholdSq = offline_renderer_detail::dbfsToLinearSq (options.thresholdDbfs);
+
+    juce::MidiBuffer blockMidi;
+    for (int ch = 1; ch <= 16; ++ch)
+    {
+        blockMidi.addEvent (juce::MidiMessage::allNotesOff     (ch),       0);
+        blockMidi.addEvent (juce::MidiMessage::allSoundOff     (ch),       0);
+        blockMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+    }
+
+    int flushedSamples = 0;
+    int quietSamples   = 0;
+
+    while (flushedSamples < maxSamples)
+    {
+        scratch.clear();
+        if (flushedSamples > 0)
+            blockMidi.clear();
+
+        try
+        {
+            instance->processBlock (scratch, blockMidi);
+        }
+        catch (const std::exception& e)
+        {
+            manager.markCrashed (pluginId);
+            throw OfflineRenderError (std::string { "OfflineRenderer::flushTail: processBlock threw: " } + e.what());
+        }
+        catch (...)
+        {
+            manager.markCrashed (pluginId);
+            throw OfflineRenderError ("OfflineRenderer::flushTail: processBlock threw (unknown)");
+        }
+
+        flushedSamples += options.blockSize;
+
+        const double meanSq = offline_renderer_detail::blockMeanSquare (
+            scratch, outChannels, 0, options.blockSize);
+        if (meanSq < thresholdSq)
+        {
+            quietSamples += options.blockSize;
+            if (quietSamples >= holdSamples)
+                break;
+        }
+        else
+        {
+            quietSamples = 0;
+        }
+    }
+
+    return flushedSamples;
 }
 
 }  // namespace vstdelayest::measure

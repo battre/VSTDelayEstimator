@@ -23,6 +23,7 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include "Features.h"
 #include "MidiBuilders.h"
 #include "OfflineRenderer.h"
 #include "PlanExpansion.h"
@@ -46,7 +47,19 @@ constexpr int kPanicSettleMs = 5;
  *  articulation prefix.  Gives the patch a moment to apply the CC
  *  values so any keyswitch / layer-selection logic inside the prefix
  *  observes the new state. */
-constexpr int kCcSettleMs    = 5;
+constexpr int    kCcSettleMs             = 5;
+/** Adaptive early-stop silence detection parameters for measurement renders:
+ *  never stop until at least `kEarlyStopMinTailMs` after the last MIDI event
+ *  + PDC, and only once the main stereo output stays below
+ *  `kEarlyStopThresholdDbfs` for `kEarlyStopHoldMs` consecutive ms. */
+constexpr int    kEarlyStopMinTailMs     = 150;
+constexpr int    kEarlyStopHoldMs        = 150;
+constexpr float  kEarlyStopThresholdDbfs = -70.0f;
+/** Inter-cell reverb flush parameters when a cell ends with residual energy
+ *  above `kEarlyStopThresholdDbfs`.  Capped at `kFlushMaxMs` so droning or
+ *  noisy patches never hang the pipeline. */
+constexpr double kFlushHoldMs            = 50.0;
+constexpr double kFlushMaxMs             = 3000.0;
 
 /** Optional → YAML node helper: writes the value when present, otherwise
  *  leaves the key absent so the YAML stays compact. */
@@ -342,13 +355,47 @@ void Pipeline::runOneCell (const Cell& cell,
 
     const int totalSamples = measureStart + strategyOut.totalSamples;
 
+    const int lastMidiSample = std::max ({
+        measureStart + strategyOut.measurementNoteOnSample,
+        measureStart + strategyOut.measurementNoteOffSample,
+        fullMidi.isEmpty() ? 0 : fullMidi.getLastEventTime()
+    });
+
     OfflineRenderer::Options renderOpts;
-    renderOpts.sampleRate  = cfg.sampleRate;
-    renderOpts.blockSize   = settings.blockSize;
-    renderOpts.numChannels = 2;
+    renderOpts.sampleRate             = cfg.sampleRate;
+    renderOpts.blockSize              = settings.blockSize;
+    renderOpts.numChannels            = 2;
+    renderOpts.earlyStopMinSample     = lastMidiSample + std::max (0, cfg.pdcSamples)
+                                        + msToSamples (kEarlyStopMinTailMs, cfg.sampleRate);
+    renderOpts.earlyStopThresholdDbfs = kEarlyStopThresholdDbfs;
+    renderOpts.earlyStopHoldSamples   = msToSamples (kEarlyStopHoldMs, cfg.sampleRate);
 
     auto fullAudio = OfflineRenderer::render (manager, settings.pluginId,
                                                  fullMidi, totalSamples, renderOpts);
+
+    // If the cell did not early-stop on silence and ended with residual energy
+    // above -70 dBFS (e.g. a wet reverb tail), flush the plugin in-place before
+    // the next cell so reverb cannot bleed across cells.  Dry patches that
+    // already early-stopped skip this completely.
+    if (fullAudio.getNumSamples() >= totalSamples)
+    {
+        const int tailCheckSamples = std::min (fullAudio.getNumSamples(),
+                                               msToSamples (static_cast<int> (kFlushHoldMs), cfg.sampleRate));
+        const int tailCheckStart   = std::max (0, fullAudio.getNumSamples() - tailCheckSamples);
+        const float tailDbfs       = features::linearToDbfs (
+            features::rms (fullAudio, tailCheckStart, tailCheckSamples));
+        if (tailDbfs >= kEarlyStopThresholdDbfs)
+        {
+            OfflineRenderer::FlushOptions flushOpts;
+            flushOpts.sampleRate    = cfg.sampleRate;
+            flushOpts.blockSize     = settings.blockSize;
+            flushOpts.numChannels   = 2;
+            flushOpts.thresholdDbfs = kEarlyStopThresholdDbfs;
+            flushOpts.holdMs        = kFlushHoldMs;
+            flushOpts.maxFlushMs    = kFlushMaxMs;
+            OfflineRenderer::flushTail (manager, settings.pluginId, flushOpts);
+        }
+    }
 
     // Re-query plugin latency after render: some plugins only report their
     // real PDC after prepareToPlay() or change it when an articulation

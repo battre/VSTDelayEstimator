@@ -61,10 +61,47 @@ public:
          *  have their extra channels clamped to fit; plugins with fewer have
          *  the remainder zero-filled. */
         int    numChannels { 2 };
+
+        /** Adaptive early-stop silence detection (disabled by default when
+         *  `earlyStopHoldSamples <= 0`, keeping raw callers fixed-length and
+         *  deterministic).
+         *
+         *  Once at least `earlyStopMinSample` samples have been rendered
+         *  (adjusted upward automatically if the plugin increases its PDC
+         *  mid-render), rendering stops early as soon as consecutive rendered
+         *  blocks stay below `earlyStopThresholdDbfs` (RMS across the output
+         *  channels) for at least `earlyStopHoldSamples` samples, trimming
+         *  the returned buffer to the actual rendered sample count. */
+        int    earlyStopMinSample     { 0 };
+        float  earlyStopThresholdDbfs { -70.0f };
+        int    earlyStopHoldSamples   { 0 };
+    };
+
+    struct FlushOptions
+    {
+        /** Sample rate used for prepareToPlay; should match the plugin YAML. */
+        double sampleRate    { 48000.0 };
+
+        /** Block size used for prepareToPlay and the flush loop. */
+        int    blockSize     { 64 };
+
+        /** Number of main output channels inspected for residual energy. */
+        int    numChannels   { 2 };
+
+        /** RMS silence threshold in dBFS. */
+        float  thresholdDbfs { -70.0f };
+
+        /** Consecutive duration below `thresholdDbfs` (ms) required before
+         *  declaring the tail flushed. */
+        double holdMs        { 50.0 };
+
+        /** Hard upper bound (ms) so droning or noisy plugins never hang. */
+        double maxFlushMs    { 3000.0 };
     };
 
     /** Render @a midi through the plugin identified by @a pluginId for
-     *  @a totalSamples sample frames.  Returns the rendered audio.
+     *  up to @a totalSamples sample frames.  Returns the rendered audio
+     *  (trimmed to the actual rendered sample count if early-stop triggers).
      *
      *  PDC subtraction: callers should subtract `instance->getLatencySamples()`
      *  from any sample-index outputs they derive from the returned buffer.
@@ -80,6 +117,21 @@ public:
         const juce::MidiBuffer&        midi,
         int                            totalSamples,
         const Options&                 options);
+
+    /** Send All Notes Off (CC 123), All Sound Off (CC 120), and Sustain Pedal
+     *  Off (CC 64 = 0) on all 16 MIDI channels, then render silent blocks
+     *  in-place (reusing a single scratch block, zero large buffer allocation)
+     *  until the main output RMS stays below `options.thresholdDbfs` for at
+     *  least `options.holdMs` ms, capped at `options.maxFlushMs` ms.
+     *
+     *  Returns the total number of samples flushed.
+     *  On exception during prepareToPlay or processBlock, marks the plugin as
+     *  crashed via HostedPluginManager::markCrashed and throws
+     *  OfflineRenderError. */
+    static int flushTail (
+        hosting::HostedPluginManager& manager,
+        std::uint32_t                  pluginId,
+        const FlushOptions&            options);
 };
 
 }  // namespace vstdelayest::measure

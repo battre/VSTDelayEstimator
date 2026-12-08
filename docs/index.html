@@ -241,6 +241,30 @@
     <code>&lt;runDir&gt;/features/&lt;cellId&gt;.yaml</code>.  A
     <code>manifest.yaml</code> indexes every cell + its status.
   </p>
+  <h4>Adaptive tail trimming &amp; inter-cell reverb flush</h4>
+  <ul>
+    <li>
+      <strong>Adaptive tail trimming</strong> — each cell's offline render
+      never stops before all scheduled MIDI events, plugin latency (PDC,
+      including mid-render PDC increases from keyswitches), and a minimum
+      150&nbsp;ms post-note tail have completed.  Once past that point, if
+      the main stereo output stays below <code>−70&nbsp;dBFS</code> for
+      150&nbsp;ms, rendering stops early and trims the buffer — avoiding
+      wasted render time on dry short notes while letting wet tails ring
+      out naturally up to the cell's maximum duration.
+    </li>
+    <li>
+      <strong>Inter-cell reverb flush</strong> — if a cell reaches its
+      maximum duration with residual energy still above
+      <code>−70&nbsp;dBFS</code> (such as a long hall reverb), the pipeline
+      sends All Notes Off (CC&nbsp;123), All Sound Off (CC&nbsp;120), and
+      Sustain Pedal Off (CC&nbsp;64&nbsp;=&nbsp;0) across all channels and
+      renders silent blocks in-place until the output stays below
+      <code>−70&nbsp;dBFS</code> for 50&nbsp;ms — capped at 3000&nbsp;ms
+      so noisy or droning patches can never hang the run.  Dry patches that
+      already early-stopped skip the flush with zero overhead.
+    </li>
+  </ul>
   <div class="callout">
     <strong>Mute output</strong> is on by default so most sampler
     patches don't blast you with unexpected loudness during the run.
@@ -832,10 +856,17 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="PercentSustainChart" id="det-sustain-pct">
     <h3>Percent of sustain</h3>
     <p class="summary">
-      The app measures the patch's sustain level over a 1500–2500 ms
-      post-note-on window, then this detector fires when the RMS first
-      reaches <em>N</em>&nbsp;% of that level.  At 90 % it reproduces
-      the legacy "time-to-90 %-sustain" metric exactly.
+      The app dynamically finds the cell's sustain level by scanning the
+      post-attack sustain body (between note-on and note-off) with a
+      sliding <strong>500&nbsp;ms</strong> window (gated within 18&nbsp;dB
+      of the sustain peak) and picking the flattest plateau (lowest
+      <code>|d(dB)/dt|</code> slope) — falling back to the highest-energy
+      post-attack 500&nbsp;ms window on naturally decaying sustains such as
+      piano or harp.  This detector then fires when the RMS first reaches
+      <em>N</em>&nbsp;% of that level; at 90&nbsp;% it reproduces the
+      legacy "time-to-90&nbsp;%-sustain" metric while working cleanly on
+      flat sustains, slow swells, decaying instruments, and shorter
+      buffers alike.
     </p>
     <p>
       <strong>Use when</strong> you want to reproduce a previously-

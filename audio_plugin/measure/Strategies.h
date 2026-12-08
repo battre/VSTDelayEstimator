@@ -140,4 +140,35 @@ public:
  *  to Sustain when no `resolved_type` is present on the articulation. */
 [[nodiscard]] std::unique_ptr<Strategy> makeStrategy (schemas::ArticulationType type);
 
+/** Result of plateau-based dynamic sustain windowing. */
+struct SustainPlateau
+{
+    int   startSample { 0 };
+    int   numSamples  { 0 };
+    float levelDbfs   { -200.0f };
+};
+
+/** Dynamically locate a steady 500 ms sustain plateau inside
+ *  [@a searchStart, @a noteOffSample) of @a buf.
+ *
+ *  Slides a 500 ms window over overlapping short RMS frames (100 ms window,
+ *  50 ms hop) gated within 18 dB of the sustain peak, picking the window with
+ *  the lowest absolute dB slope (`|d(dB)/dt|`).  When no genuinely flat
+ *  plateau exists (e.g. a naturally decaying piano or harp note), falls back
+ *  to the highest-energy post-attack 500 ms window so `PercentOfSustain`
+ *  measures against the true post-attack level rather than a late decayed tail.
+ *  Short buffers (< 500 ms available) return the RMS of the available body. */
+[[nodiscard]] SustainPlateau findSustainPlateau (
+    const juce::AudioBuffer<float>& buf,
+    int                             searchStart,
+    int                             noteOffSample,
+    int                             sampleRate);
+
+/** Convenience wrapper returning only the discovered plateau level in dBFS. */
+[[nodiscard]] float findSustainPlateauDbfs (
+    const juce::AudioBuffer<float>& buf,
+    int                             searchStart,
+    int                             noteOffSample,
+    int                             sampleRate);
+
 }  // namespace vstdelayest::measure

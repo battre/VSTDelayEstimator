@@ -401,6 +401,256 @@ TEST (Pipeline, MultiOutPluginNotAttenuatedAndDynamicPdcCaptured)
     mgr.unloadPlugin (pluginId);
 }
 
+// ── Always-on: Proposal 3.5 (adaptive tail trim + inter-cell reverb flush) ───
+
+namespace
+{
+
+class MockReverbPlugin final : public juce::AudioPluginInstance
+{
+public:
+    explicit MockReverbPlugin (double decayTauSecIn)
+        : juce::AudioPluginInstance (
+              BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true)),
+          decayTauSec (decayTauSecIn)
+    {
+    }
+
+    const juce::String getName() const override { return "MockReverb"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name              = "MockReverb";
+        d.pluginFormatName  = "MockReverbFormat";
+        d.isInstrument      = true;
+        d.numOutputChannels = 2;
+    }
+
+    void prepareToPlay (double sampleRate, int) override
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 48'000.0;
+    }
+    void releaseResources() override {}
+
+    void processBlock (juce::AudioBuffer<float>& buffer,
+                       juce::MidiBuffer&         midi) override
+    {
+        buffer.clear();
+        const int numSamples = buffer.getNumSamples();
+        auto it = midi.cbegin();
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            while (it != midi.cend() && (*it).samplePosition <= i)
+            {
+                const auto msg = (*it).getMessage();
+                if (msg.isNoteOn())
+                {
+                    held = true;
+                    env  = 0.5;
+                }
+                else if (msg.isNoteOff() || msg.isAllNotesOff() || msg.isAllSoundOff())
+                {
+                    held = false;
+                    if (decayTauSec <= 0.0)
+                        env = 0.0;
+                }
+                ++it;
+            }
+
+            if (held)
+            {
+                env = 0.5;
+            }
+            else if (decayTauSec > 0.0 && env > 1e-9)
+            {
+                env *= std::exp (-1.0 / (decayTauSec * sr));
+            }
+
+            if (env > 1e-9)
+            {
+                const float s = static_cast<float> (env * std::sin (phase));
+                phase += 2.0 * juce::MathConstants<double>::pi * 440.0 / sr;
+                if (buffer.getNumChannels() > 0) buffer.setSample (0, i, s);
+                if (buffer.getNumChannels() > 1) buffer.setSample (1, i, s);
+            }
+        }
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+private:
+    double decayTauSec { 0.0 };
+    double sr          { 48'000.0 };
+    double phase       { 0.0 };
+    bool   held        { false };
+    double env         { 0.0 };
+};
+
+class MockReverbFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "MockReverbFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("mockrev://"); }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription& desc,
+                               double, int,
+                               PluginCreationCallback cb) override
+    {
+        if (desc.fileOrIdentifier == "mockrev://dry")
+            cb (std::make_unique<MockReverbPlugin> (0.0), {});
+        else if (desc.fileOrIdentifier == "mockrev://wet")
+            cb (std::make_unique<MockReverbPlugin> (0.25), {});
+        else
+            cb (nullptr, "unsupported");
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+};
+
+}  // namespace
+
+TEST (Pipeline, AdaptiveEarlyStopTrimsDryShortCellAndPreservesMetrics)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<MockReverbFormat>());
+    mgr.prepareToPlay (48'000.0, 64);
+
+    juce::PluginDescription desc;
+    desc.name              = "MockReverb";
+    desc.pluginFormatName  = "MockReverbFormat";
+    desc.fileOrIdentifier  = "mockrev://dry";
+    desc.isInstrument      = true;
+    desc.numOutputChannels = 2;
+
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    schemas::Articulation art;
+    art.name  = "stacc";
+    art.type  = schemas::ArticulationType::Short;
+    art.range = schemas::PlayableRange { 60, 60, 1 };
+
+    measure::Pipeline::Settings s;
+    s.outDir                                = tmp.root().getChildFile ("run-dry");
+    s.measurementDefaults.velocities        = { 100 };
+    s.measurementDefaults.repetitions       = 1;
+    s.measurementDefaults.warmupRepetitions = 0;
+    s.articulations                         = { art };
+    s.pluginId                              = pluginId;
+
+    measure::Pipeline pipe (s, mgr);
+    pipe.runSynchronously();
+
+    const auto p = pipe.snapshotProgress();
+    EXPECT_EQ (p.doneCells,   1);
+    EXPECT_EQ (p.failedCells, 0);
+
+    const auto m = io::YamlIO::load (s.outDir.getChildFile ("manifest.yaml")).as<schemas::Manifest>();
+    ASSERT_EQ (m.cells.size(), 1u);
+
+    juce::WavAudioFormat wavFormat;
+    const auto wavFile = s.outDir.getChildFile (juce::String (m.cells[0].audioPath));
+    std::unique_ptr<juce::AudioFormatReader> reader (
+        wavFormat.createReaderFor (wavFile.createInputStream().release(), true));
+    ASSERT_NE (reader, nullptr);
+
+    // Un-trimmed ShortStrategy totalSamples is 1100 ms (52,800 samples);
+    // dry early-stop should trim around ~500 ms (24,000 samples).
+    EXPECT_LT (reader->lengthInSamples, 35'000);
+    EXPECT_GT (reader->lengthInSamples, 20'000);
+
+    const auto feat = io::YamlIO::load (s.outDir.getChildFile (juce::String (m.cells[0].featuresPath)));
+    EXPECT_TRUE (feat["metrics"]["time_to_peak_ms"].IsDefined());
+    EXPECT_TRUE (feat["metrics"]["time_to_threshold_ms"].IsDefined());
+
+    mgr.unloadPlugin (pluginId);
+}
+
+TEST (Pipeline, FlushesReverbBetweenCellsToPreventBleed)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<MockReverbFormat>());
+    mgr.prepareToPlay (48'000.0, 64);
+
+    juce::PluginDescription desc;
+    desc.name              = "MockReverb";
+    desc.pluginFormatName  = "MockReverbFormat";
+    desc.fileOrIdentifier  = "mockrev://wet";
+    desc.isInstrument      = true;
+    desc.numOutputChannels = 2;
+
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    schemas::Articulation art;
+    art.name  = "stacc_wet";
+    art.type  = schemas::ArticulationType::Short;
+    art.range = schemas::PlayableRange { 60, 62, 2 };  // 2 cells
+
+    measure::Pipeline::Settings s;
+    s.outDir                                = tmp.root().getChildFile ("run-wet");
+    s.measurementDefaults.velocities        = { 100 };
+    s.measurementDefaults.repetitions       = 1;
+    s.measurementDefaults.warmupRepetitions = 0;
+    s.articulations                         = { art };
+    s.pluginId                              = pluginId;
+
+    measure::Pipeline pipe (s, mgr);
+    ASSERT_EQ (pipe.cells().size(), 2u);
+    pipe.runSynchronously();
+
+    const auto m = io::YamlIO::load (s.outDir.getChildFile ("manifest.yaml")).as<schemas::Manifest>();
+    ASSERT_EQ (m.cells.size(), 2u);
+
+    // Read cell 2's WAV and verify its pre-roll (first 90 ms before note-on at 100 ms)
+    // is silent (< -60 dBFS), proving cell 1's reverb tail was flushed before cell 2!
+    juce::WavAudioFormat wavFormat;
+    const auto wav2 = s.outDir.getChildFile (juce::String (m.cells[1].audioPath));
+    std::unique_ptr<juce::AudioFormatReader> reader (
+        wavFormat.createReaderFor (wav2.createInputStream().release(), true));
+    ASSERT_NE (reader, nullptr);
+
+    constexpr int preRollSamples = 48'000 * 90 / 1000;
+    juce::AudioBuffer<float> buf (static_cast<int> (reader->numChannels), preRollSamples);
+    reader->read (&buf, 0, preRollSamples, 0, true, true);
+
+    double sumSq = 0.0;
+    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+    {
+        const float* d = buf.getReadPointer (ch);
+        for (int i = 0; i < preRollSamples; ++i)
+            sumSq += static_cast<double> (d[i]) * static_cast<double> (d[i]);
+    }
+    const double rms = std::sqrt (sumSq / (static_cast<double> (buf.getNumChannels()) * preRollSamples));
+    const double db  = (rms > 0.0) ? (20.0 * std::log10 (rms)) : -200.0;
+    EXPECT_LT (db, -60.0) << "Cell 1 reverb bled into cell 2 pre-roll: " << db << " dBFS";
+
+    mgr.unloadPlugin (pluginId);
+}
+
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────
 
 TEST (Pipeline, IntegrationFourCellPlanThenResumeThenCancel)

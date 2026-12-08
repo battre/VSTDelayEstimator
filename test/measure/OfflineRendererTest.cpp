@@ -277,6 +277,331 @@ TEST (OfflineRenderer, SkipsReprepareWhenOfflineMatchesLiveSettings)
     mgr.unloadPlugin (id);
 }
 
+// ── Proposal 3.5: Adaptive early-stop & reverb flush ─────────────────────────
+
+namespace
+{
+
+enum class TailBehavior { DryNote, WetDecay, Drone };
+
+class TailSynthPlugin final : public juce::AudioPluginInstance
+{
+public:
+    TailSynthPlugin (TailBehavior modeIn, double decayTauSecIn = 0.08)
+        : juce::AudioPluginInstance (BusesProperties()
+                                         .withOutput ("Out", juce::AudioChannelSet::stereo(), true)),
+          mode (modeIn),
+          decayTauSec (decayTauSecIn)
+    {
+    }
+
+    const juce::String getName() const override { return "TailSynthPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name              = "TailSynthPlugin";
+        d.pluginFormatName  = "TailSynthFormat";
+        d.isInstrument      = true;
+        d.numInputChannels  = 0;
+        d.numOutputChannels = 2;
+    }
+
+    void prepareToPlay (double sampleRate, int) override
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+    }
+
+    void releaseResources() override {}
+
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
+    {
+        buffer.clear();
+        const int numSamples = buffer.getNumSamples();
+        auto it = midi.cbegin();
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            while (it != midi.cend() && (*it).samplePosition <= i)
+            {
+                const auto msg = (*it).getMessage();
+                if (msg.isAllNotesOff())
+                    sawAllNotesOff = true;
+                if (msg.isAllSoundOff())
+                    sawAllSoundOff = true;
+                if (msg.isController() && msg.getControllerNumber() == 64 && msg.getControllerValue() == 0)
+                    sawSustainPedalOff = true;
+
+                if (msg.isNoteOn())
+                {
+                    noteHeld = true;
+                    env      = 0.5;
+                }
+                else if (msg.isNoteOff() || msg.isAllNotesOff() || msg.isAllSoundOff())
+                {
+                    noteHeld = false;
+                    if (mode == TailBehavior::DryNote)
+                        env = 0.0;
+                }
+                ++it;
+            }
+
+            double amp = 0.0;
+            if (mode == TailBehavior::Drone)
+            {
+                amp = 0.1;  // continuous -20 dBFS drone that ignores panic
+            }
+            else if (noteHeld)
+            {
+                amp = 0.5;
+                env = 0.5;
+            }
+            else if (mode == TailBehavior::WetDecay && env > 1e-9)
+            {
+                env *= std::exp (-1.0 / (decayTauSec * sr));
+                amp  = env;
+            }
+
+            if (amp > 0.0)
+            {
+                const float s = static_cast<float> (amp * std::sin (phase));
+                phase += 2.0 * juce::MathConstants<double>::pi * 440.0 / sr;
+                if (buffer.getNumChannels() > 0) buffer.setSample (0, i, s);
+                if (buffer.getNumChannels() > 1) buffer.setSample (1, i, s);
+            }
+        }
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+    void triggerResidualTail (double initialAmp = 0.5)
+    {
+        noteHeld = false;
+        env      = initialAmp;
+    }
+
+    double currentEnvelope() const noexcept { return env; }
+
+    bool sawAllNotesOff     { false };
+    bool sawAllSoundOff     { false };
+    bool sawSustainPedalOff { false };
+
+private:
+    TailBehavior mode;
+    double       decayTauSec { 0.08 };
+    double       sr          { 48000.0 };
+    double       phase       { 0.0 };
+    bool         noteHeld    { false };
+    double       env         { 0.0 };
+};
+
+class TailSynthFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "TailSynthFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("tailsynth://"); }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription& desc,
+                               double, int,
+                               PluginCreationCallback cb) override
+    {
+        if (desc.fileOrIdentifier == "tailsynth://dry")
+            cb (std::make_unique<TailSynthPlugin> (TailBehavior::DryNote), {});
+        else if (desc.fileOrIdentifier == "tailsynth://wet")
+            cb (std::make_unique<TailSynthPlugin> (TailBehavior::WetDecay, 0.08), {});
+        else if (desc.fileOrIdentifier == "tailsynth://drone")
+            cb (std::make_unique<TailSynthPlugin> (TailBehavior::Drone), {});
+        else
+            cb (nullptr, "unsupported");
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+};
+
+juce::PluginDescription makeTailSynthDesc (const juce::String& uri)
+{
+    juce::PluginDescription d;
+    d.name              = "TailSynthPlugin";
+    d.pluginFormatName  = "TailSynthFormat";
+    d.fileOrIdentifier  = uri;
+    d.isInstrument      = true;
+    d.numInputChannels  = 0;
+    d.numOutputChannels = 2;
+    return d;
+}
+
+}  // namespace
+
+TEST (OfflineRenderer, EarlyStopTrimsDryNoteAndHonoursMinSample)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<TailSynthFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    const auto id = mgr.loadPlugin (makeTailSynthDesc ("tailsynth://dry"));
+    ASSERT_NE (id, 0u);
+
+    constexpr int sr           = 48000;
+    constexpr int noteOn       = sr / 10;        // 100 ms
+    constexpr int noteOff      = (sr * 2) / 10;  // 200 ms
+    constexpr int minStop      = (sr * 35) / 100; // 350 ms (noteOff + 150 ms)
+    constexpr int holdSamples  = (sr * 15) / 100; // 150 ms
+    constexpr int maxSamples   = sr * 2;          // 2.0 s
+
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn  (1, 60, juce::uint8 { 100 }), noteOn);
+    midi.addEvent (juce::MidiMessage::noteOff (1, 60),                       noteOff);
+
+    measure::OfflineRenderer::Options opts;
+    opts.sampleRate             = sr;
+    opts.blockSize              = 64;
+    opts.numChannels            = 2;
+    opts.earlyStopMinSample     = minStop;
+    opts.earlyStopThresholdDbfs = -70.0f;
+    opts.earlyStopHoldSamples   = holdSamples;
+
+    const auto audio = measure::OfflineRenderer::render (mgr, id, midi, maxSamples, opts);
+
+    // Must never stop before minStop + holdSamples, and must stop well before maxSamples.
+    EXPECT_GE (audio.getNumSamples(), minStop + holdSamples);
+    EXPECT_LT (audio.getNumSamples(), minStop + holdSamples + opts.blockSize * 2);
+    EXPECT_LT (audio.getNumSamples(), maxSamples / 2);
+
+    // The note itself was rendered cleanly.
+    EXPECT_GT (computeRmsDb (audio, noteOn, noteOff - noteOn), -15.0f);
+
+    // Completely silent render still respects earlyStopMinSample.
+    juce::MidiBuffer emptyMidi;
+    const auto silentAudio = measure::OfflineRenderer::render (mgr, id, emptyMidi, maxSamples, opts);
+    EXPECT_GE (silentAudio.getNumSamples(), minStop + holdSamples);
+    EXPECT_LT (silentAudio.getNumSamples(), minStop + holdSamples + opts.blockSize * 2);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (OfflineRenderer, EarlyStopWaitsForWetTailToDecayBelowThreshold)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<TailSynthFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    const auto id = mgr.loadPlugin (makeTailSynthDesc ("tailsynth://wet"));
+    ASSERT_NE (id, 0u);
+
+    constexpr int sr          = 48000;
+    constexpr int noteOn      = sr / 10;         // 100 ms
+    constexpr int noteOff     = (sr * 2) / 10;   // 200 ms
+    constexpr int minStop     = (sr * 35) / 100; // 350 ms
+    constexpr int holdSamples = (sr * 15) / 100; // 150 ms
+    constexpr int maxSamples  = sr * 2;          // 2.0 s
+
+    juce::MidiBuffer midi;
+    midi.addEvent (juce::MidiMessage::noteOn  (1, 60, juce::uint8 { 100 }), noteOn);
+    midi.addEvent (juce::MidiMessage::noteOff (1, 60),                       noteOff);
+
+    measure::OfflineRenderer::Options opts;
+    opts.sampleRate             = sr;
+    opts.blockSize              = 64;
+    opts.numChannels            = 2;
+    opts.earlyStopMinSample     = minStop;
+    opts.earlyStopThresholdDbfs = -70.0f;
+    opts.earlyStopHoldSamples   = holdSamples;
+
+    const auto audio = measure::OfflineRenderer::render (mgr, id, midi, maxSamples, opts);
+
+    // Decay tau = 80 ms from -9 dBFS RMS -> reaches -70 dBFS ~560 ms after noteOff
+    // (~760 ms), then holds 150 ms -> stops around ~910 ms, well past minStop+hold
+    // (500 ms) and well before maxSamples (2000 ms).
+    EXPECT_GT (audio.getNumSamples(), (sr * 7) / 10);
+    EXPECT_LT (audio.getNumSamples(), (sr * 15) / 10);
+
+    // Final 150 ms should be quiet (< -70 dBFS).
+    const float tailDb = computeRmsDb (audio, audio.getNumSamples() - holdSamples, holdSamples);
+    EXPECT_LT (tailDb, -70.0f);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (OfflineRenderer, FlushTailSilencesWetReverbAndSendsPanicCcs)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<TailSynthFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    const auto id = mgr.loadPlugin (makeTailSynthDesc ("tailsynth://wet"));
+    ASSERT_NE (id, 0u);
+    auto* synth = dynamic_cast<TailSynthPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (synth, nullptr);
+
+    // Prime a loud ringing reverb tail.
+    synth->triggerResidualTail (0.5);
+
+    measure::OfflineRenderer::FlushOptions fopts;
+    fopts.sampleRate    = 48000.0;
+    fopts.blockSize     = 64;
+    fopts.numChannels   = 2;
+    fopts.thresholdDbfs = -70.0f;
+    fopts.holdMs        = 50.0;
+    fopts.maxFlushMs    = 3000.0;
+
+    const int flushed = measure::OfflineRenderer::flushTail (mgr, id, fopts);
+
+    EXPECT_TRUE (synth->sawAllNotesOff);
+    EXPECT_TRUE (synth->sawAllSoundOff);
+    EXPECT_TRUE (synth->sawSustainPedalOff);
+    EXPECT_GT   (flushed, 48000 / 4);       // took real time to decay
+    EXPECT_LT   (flushed, 48000 * 2);       // finished well below 3000 ms cap
+    EXPECT_LT   (synth->currentEnvelope(), 1e-3);  // below -60 dBFS (actually < -70 dBFS)
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (OfflineRenderer, FlushTailRespectsMaxFlushCapOnContinuousDrone)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<TailSynthFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    const auto id = mgr.loadPlugin (makeTailSynthDesc ("tailsynth://drone"));
+    ASSERT_NE (id, 0u);
+
+    measure::OfflineRenderer::FlushOptions fopts;
+    fopts.sampleRate    = 48000.0;
+    fopts.blockSize     = 64;
+    fopts.numChannels   = 2;
+    fopts.thresholdDbfs = -70.0f;
+    fopts.holdMs        = 50.0;
+    fopts.maxFlushMs    = 250.0;  // 12,000 samples
+
+    const int flushed = measure::OfflineRenderer::flushTail (mgr, id, fopts);
+    const int expectedMax = 12000;
+    EXPECT_GE (flushed, expectedMax);
+    EXPECT_LT (flushed, expectedMax + fopts.blockSize);
+
+    mgr.unloadPlugin (id);
+}
+
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────
 
 TEST (OfflineRenderer, IntegrationRendersNoteAboveSilenceFloor)
