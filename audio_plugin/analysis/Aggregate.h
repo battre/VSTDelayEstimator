@@ -35,6 +35,8 @@ struct ArticulationSample
     std::optional<int> legatoInterval;  ///< signed semitone delta (dest - start); inferred from midiNote - startMidiNote if unset
     std::optional<int> cc1;             ///< mod wheel (0..127)
     std::optional<int> cc11;            ///< expression (0..127)
+    std::optional<double> postAttackPitchConfidence; ///< median post-attack YIN pitch confidence in [0, 1]
+    std::optional<double> timeToSilenceMs;           ///< post-note-off release duration in ms
 };
 
 /** Diagnostic emitted when a non-velocity axis shows > threshold ms spread
@@ -99,6 +101,16 @@ struct ArticulationAggregate
     /** Warnings for non-velocity axes whose group medians differ by more than
      *  the axis spread threshold (default 10 ms). */
     std::vector<AxisSpreadWarning> axisSpreadWarnings;
+
+    /** Median post-attack YIN pitch confidence across cells that reported it. */
+    std::optional<double> medianPitchConfidence;
+    /** True when `medianPitchConfidence` is present and < 0.65 (e.g. detuned
+     *  ensemble patches where YIN struggles). */
+    bool                  lowPitchConfidence { false };
+
+    /** Robust median post-note-off release duration (ms) across cells that
+     *  reported `timeToSilenceMs`.  Informational only. */
+    std::optional<double> medianTimeToSilenceMs;
 
     [[nodiscard]] double overallIqrMs()       const noexcept { return overallQ3Ms - overallQ1Ms; }
     [[nodiscard]] double overallCi95WidthMs() const noexcept { return overallCi95HighMs - overallCi95LowMs; }

@@ -17,6 +17,8 @@
 #include "Recommend.h"
 
 #include <cmath>
+#include <iomanip>
+#include <sstream>
 
 #include "../io/YamlIO.h"
 
@@ -33,8 +35,9 @@ int negateAndRoundToMs (double ms) noexcept
 
 }  // namespace
 
-Recommendation computeRecommendation (const ArticulationAggregate& agg,
-                                        const Thresholds&            t)
+Recommendation computeRecommendation (const ArticulationAggregate&             agg,
+                                        const Thresholds&                        t,
+                                        std::optional<schemas::ArticulationType> articulationType)
 {
     Recommendation rec;
     if (agg.totalN == 0)
@@ -54,6 +57,9 @@ Recommendation computeRecommendation (const ArticulationAggregate& agg,
     rec.outlierCount           = agg.overallOutlierCount;
     rec.lowSampleCount         = agg.lowSampleCount;
     rec.wideConfidenceInterval = agg.wideConfidenceInterval;
+    rec.medianPitchConfidence  = agg.medianPitchConfidence;
+    rec.lowPitchConfidence     = agg.lowPitchConfidence;
+    rec.medianTimeToSilenceMs  = agg.medianTimeToSilenceMs;
 
     if (agg.lowSampleCount)
         rec.warnings.push_back ("low n (" + std::to_string (agg.overallInlierCount) + ")");
@@ -69,6 +75,18 @@ Recommendation computeRecommendation (const ArticulationAggregate& agg,
         rec.warnings.push_back (
             std::to_string (agg.overallOutlierCount)
             + (agg.overallOutlierCount == 1 ? " outlier filtered" : " outliers filtered"));
+    }
+
+    if (agg.lowPitchConfidence && agg.medianPitchConfidence.has_value())
+    {
+        std::ostringstream os;
+        os << std::fixed << std::setprecision (2) << *agg.medianPitchConfidence;
+        const bool isLegato = articulationType.has_value()
+                                  && *articulationType == schemas::ArticulationType::Legato;
+        rec.warnings.push_back (
+            "Low YIN pitch confidence (" + os.str() + ") \xe2\x80\x94 try "
+            + (isLegato ? "HarmonicEnergyBalance or TargetedSpectralFlux"
+                        : "PerceptualAttackTime or SpectralFluxPeak"));
     }
 
     for (const auto& w : agg.axisSpreadWarnings)

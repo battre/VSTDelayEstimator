@@ -378,6 +378,31 @@ bool convert<LegatoConfig>::decode (const Node& node, LegatoConfig& rhs)
     return true;
 }
 
+// ── CcRampConfig ─────────────────────────────────────────────────────────────
+
+Node convert<CcRampConfig>::encode (const CcRampConfig& rhs)
+{
+    Node node;
+    node["cc_number"]    = rhs.ccNumber;
+    node["start_value"]  = rhs.startValue;
+    node["peak_value"]   = rhs.peakValue;
+    node["ramp_up_ms"]   = rhs.rampUpMs;
+    node["ramp_down_ms"] = rhs.rampDownMs;
+    return node;
+}
+
+bool convert<CcRampConfig>::decode (const Node& node, CcRampConfig& rhs)
+{
+    if (! node.IsMap())
+        return false;
+    if (node["cc_number"])    rhs.ccNumber   = node["cc_number"].as<int>();
+    if (node["start_value"])  rhs.startValue = node["start_value"].as<int>();
+    if (node["peak_value"])   rhs.peakValue  = node["peak_value"].as<int>();
+    if (node["ramp_up_ms"])   rhs.rampUpMs   = node["ramp_up_ms"].as<int>();
+    if (node["ramp_down_ms"]) rhs.rampDownMs = node["ramp_down_ms"].as<int>();
+    return true;
+}
+
 // ── RoundRobinReport ────────────────────────────────────────────────────────
 
 Node convert<RoundRobinReport>::encode (const RoundRobinReport& rhs)
@@ -431,6 +456,8 @@ Node convert<Articulation>::encode (const Articulation& rhs)
         node["legato_onset"] = *rhs.legatoOnset;
     if (rhs.sustainOnset.has_value())
         node["sustain_onset"] = *rhs.sustainOnset;
+    if (rhs.ccRamp.has_value())
+        node["cc_ramp"] = *rhs.ccRamp;
 
     if (rhs.velocitiesOverride.has_value())
     {
@@ -506,6 +533,7 @@ bool convert<Articulation>::decode (const Node& node, Articulation& rhs)
     if (node["short_onset"])   rhs.shortOnset   = node["short_onset"].as<ShortOnsetConfig>();
     if (node["legato_onset"])  rhs.legatoOnset  = node["legato_onset"].as<LegatoOnsetConfig>();
     if (node["sustain_onset"]) rhs.sustainOnset = node["sustain_onset"].as<SustainOnsetConfig>();
+    if (node["cc_ramp"])       rhs.ccRamp       = node["cc_ramp"].as<CcRampConfig>();
 
     if (const auto vels = node["velocities"]; vels && vels.IsSequence())
     {

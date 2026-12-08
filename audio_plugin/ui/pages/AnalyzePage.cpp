@@ -40,6 +40,7 @@
 #include "../../measure/Cell.h"
 #include "../../measure/LegatoOnsetDetector.h"
 #include "../../measure/OnsetDetector.h"
+#include "../../measure/Strategies.h"
 #include "../../schemas/Manifest.h"
 
 namespace vstdelayest::ui::pages
@@ -165,6 +166,8 @@ struct CellMetricsRead
      *  low (silent / out-of-range), the cell is dropped from medians
      *  so empty recordings can't skew the recommendation. */
     std::optional<double> peakDbfs;
+    std::optional<double> timeToSilenceMs;
+    std::optional<double> postAttackPitchConfidence;
 
     /** Snapshot of the detector config that produced this cell's
      *  `*_onset_ms` map.  Run analysis compares this against the
@@ -215,6 +218,10 @@ std::optional<CellMetricsRead> readFeatures (const juce::File& f)
             r.sustainLevelDbfs = m["sustain_level_dbfs"].as<double>();
         if (m["peak_dbfs"])
             r.peakDbfs = m["peak_dbfs"].as<double>();
+        if (m["time_to_silence_ms"])
+            r.timeToSilenceMs = m["time_to_silence_ms"].as<double>();
+        if (m["post_attack_pitch_confidence"])
+            r.postAttackPitchConfidence = m["post_attack_pitch_confidence"].as<double>();
         if (m["short_onset_config"])
             r.shortOnsetConfigSnapshot
                 = m["short_onset_config"].as<schemas::ShortOnsetConfig>();
@@ -900,6 +907,8 @@ public:
             double        articleMetric { 0.0 };
             bool          hasArticleMetric { false };
             std::optional<double> manualAnchorMs;
+            std::optional<double> postAttackPitchConfidence;
+            std::optional<double> timeToSilenceMs;
             std::string   articulationKey;
             int           velocity { 0 };
             int           cellNote { 0 };
@@ -1033,6 +1042,43 @@ public:
                     cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
                 };
 
+                auto computePostAttackConfidence = [&] (const std::shared_ptr<CachedCell>& cc,
+                                                        const schemas::Articulation&       art)
+                    -> std::optional<double>
+                {
+                    if (cc == nullptr || cc->pitchFrames.empty() || cc->sampleRate <= 0)
+                        return std::nullopt;
+                    constexpr int kPreRollMs = 100;
+                    if (art.type == schemas::ArticulationType::Legato)
+                    {
+                        const int holdFirstMs   = art.legato.has_value() ? art.legato->holdFirstMs : 1'000;
+                        const int note2OnSample = ((kPreRollMs + holdFirstMs) * cc->sampleRate) / 1'000;
+                        const int reference     = note2OnSample + cc->pdcSamples;
+                        const int note2OffRef   = reference + (2'000 * cc->sampleRate) / 1'000;
+                        const double startSec   = static_cast<double> (reference) / cc->sampleRate + 0.150;
+                        const double endSec     = static_cast<double> (std::min (note2OffRef, cc->audio.getNumSamples()))
+                                                  / cc->sampleRate;
+                        return measure::medianPitchConfidenceInWindow (cc->pitchFrames, startSec, endSec);
+                    }
+                    if (art.type == schemas::ArticulationType::Sustain
+                        || art.type == schemas::ArticulationType::FromPrefix)
+                    {
+                        const int noteOnSample = (kPreRollMs * cc->sampleRate) / 1'000;
+                        const int reference    = noteOnSample + cc->pdcSamples;
+                        int holdMs             = 3'000;
+                        if (art.ccRamp.has_value())
+                            holdMs = std::max (holdMs,
+                                               std::max (0, art.ccRamp->rampUpMs)
+                                                   + std::max (0, art.ccRamp->rampDownMs));
+                        const int noteOffRef   = reference + (holdMs * cc->sampleRate) / 1'000;
+                        const double startSec  = static_cast<double> (reference) / cc->sampleRate + 0.150;
+                        const double endSec    = static_cast<double> (std::min (noteOffRef, cc->audio.getNumSamples()))
+                                                 / cc->sampleRate;
+                        return measure::medianPitchConfidenceInWindow (cc->pitchFrames, startSec, endSec);
+                    }
+                    return std::nullopt;
+                };
+
                 // ── Staleness path: re-run all detectors of the cell's
                 //    type when the snapshot stored at measure / last-analysis
                 //    time differs from the articulation's current YAML
@@ -1089,6 +1135,7 @@ public:
                                 cc != nullptr && cc->audio.getNumSamples() > 0)
                             {
                                 ensurePitchFrames (cc);
+                                const auto freshConf = computePostAttackConfidence (cc, art);
                                 const auto mcfg = toSustainCfg (cur);
                                 std::map<std::string, double> fresh;
                                 for (auto kind : measure::allSustainOnsetDetectorKinds())
@@ -1107,9 +1154,13 @@ public:
                                         for (const auto& [k, v] : fresh) sus[k] = v;
                                         n["metrics"]["sustain_onset_ms"]    = sus;
                                         n["metrics"]["sustain_onset_config"] = cur;
+                                        if (freshConf.has_value())
+                                            n["metrics"]["post_attack_pitch_confidence"] = *freshConf;
                                     });
                                     m->sustainOnsetByDetector       = std::move (fresh);
                                     m->sustainOnsetConfigSnapshot   = cur;
+                                    if (freshConf.has_value())
+                                        m->postAttackPitchConfidence = freshConf;
                                 }
                                 catch (...) {}
                             }
@@ -1124,6 +1175,7 @@ public:
                                 cc != nullptr && cc->audio.getNumSamples() > 0)
                             {
                                 ensurePitchFrames (cc);
+                                const auto freshConf = computePostAttackConfidence (cc, art);
                                 const auto mcfg = toLegatoCfg (cur);
                                 std::map<std::string, double> fresh;
                                 for (auto kind : measure::allLegatoOnsetDetectorKinds())
@@ -1141,9 +1193,13 @@ public:
                                         for (const auto& [k, v] : fresh) leg[k] = v;
                                         n["metrics"]["legato_onset_ms"]     = leg;
                                         n["metrics"]["legato_onset_config"] = cur;
+                                        if (freshConf.has_value())
+                                            n["metrics"]["post_attack_pitch_confidence"] = *freshConf;
                                     });
                                     m->legatoOnsetByDetector         = std::move (fresh);
                                     m->legatoOnsetConfigSnapshot     = cur;
+                                    if (freshConf.has_value())
+                                        m->postAttackPitchConfidence = freshConf;
                                 }
                                 catch (...) {}
                             }
@@ -1192,6 +1248,8 @@ public:
                         {
                             ensurePitchFrames (cc);
                         }
+                        if (! m->postAttackPitchConfidence.has_value() && ! cc->pitchFrames.empty())
+                            m->postAttackPitchConfidence = computePostAttackConfidence (cc, artIt->second.art);
                         if (shouldExit()) return;
                         if (const auto ms = AnalyzePage::recomputeSustainOnsetMs (
                                 *cc, *parent.input.sustainKind, parent.input.sustainCfg,
@@ -1217,6 +1275,8 @@ public:
                             // no lock needed.
                             ensurePitchFrames (cc);
                         }
+                        if (! m->postAttackPitchConfidence.has_value() && ! cc->pitchFrames.empty())
+                            m->postAttackPitchConfidence = computePostAttackConfidence (cc, artIt->second.art);
                         if (shouldExit()) return;
                         if (const auto ms = AnalyzePage::recomputeLegatoOnsetMs (
                                 *cc, *parent.input.legatoKind, parent.input.legatoCfg,
@@ -1243,8 +1303,10 @@ public:
                                            parent.input.byDir ? parsed->direction.value_or (std::string{})
                                                               : std::string{},
                                            keyCc1, keyCc11 };
-                result.metric          = *val;
-                result.manualAnchorMs  = m->manualAnchorMs;
+                result.metric                    = *val;
+                result.manualAnchorMs            = m->manualAnchorMs;
+                result.postAttackPitchConfidence = m->postAttackPitchConfidence;
+                result.timeToSilenceMs           = m->timeToSilenceMs;
                 result.articulationKey = parsed->articulationKey;
                 result.velocity        = parsed->velocity;
                 result.cellNote        = parsed->note;
@@ -1310,8 +1372,10 @@ public:
             sample.ms            = r.metric;
             sample.midiNote      = r.cellNote;
             sample.startMidiNote = r.cellStartNote;
-            sample.cc1           = r.cellCc1;
-            sample.cc11          = r.cellCc11;
+            sample.cc1                       = r.cellCc1;
+            sample.cc11                      = r.cellCc11;
+            sample.postAttackPitchConfidence = r.postAttackPitchConfidence;
+            sample.timeToSilenceMs           = r.timeToSilenceMs;
             g.samples.push_back (sample);
             if (r.manualAnchorMs.has_value())
                 g.manualAnchorMs.push_back (*r.manualAnchorMs);
@@ -1344,7 +1408,7 @@ public:
             {
                 const auto agg = analysis::aggregateArticulationSamples (it->second);
                 ar.totalN = agg.totalN;
-                ar.rec    = analysis::computeRecommendation (agg);
+                ar.rec    = analysis::computeRecommendation (agg, {}, entry.art.type);
             }
             out.perArticulation.push_back (std::move (ar));
 
@@ -1356,7 +1420,7 @@ public:
             {
                 const auto agg = analysis::aggregateArticulationSamples (itA->second);
                 arArt.totalN = agg.totalN;
-                arArt.rec    = analysis::computeRecommendation (agg);
+                arArt.rec    = analysis::computeRecommendation (agg, {}, entry.art.type);
             }
             out.perArticulationArticle.push_back (std::move (arArt));
         }
@@ -1385,16 +1449,18 @@ public:
             r.direction        = g.direction;
 
             const auto agg = analysis::aggregateArticulationSamples (g.samples);
-            const auto rec = analysis::computeRecommendation (agg);
+            const auto rec = analysis::computeRecommendation (agg, {}, entry.art.type);
             r.totalN             = agg.totalN;
             r.medianMs           = agg.overallMedianMs;
             r.iqrMs              = agg.overallIqrMs();
             r.ci95LowMs          = agg.overallCi95LowMs;
             r.ci95HighMs         = agg.overallCi95HighMs;
             r.recommendedDelayMs = rec.recommendedTrackDelayMs;
-            if (! rec.warnings.empty())
+            r.hasWarnings        = ! rec.warnings.empty();
             {
                 juce::StringArray parts;
+                if (rec.medianTimeToSilenceMs.has_value())
+                    parts.add ("Release: ~" + juce::String (std::lround (*rec.medianTimeToSilenceMs)) + " ms");
                 for (const auto& w : rec.warnings)
                     parts.add (juce::String::fromUTF8 (w.c_str()));
                 r.notes = parts.joinIntoString ("; ");
@@ -1857,9 +1923,11 @@ void AnalyzePage::writeRecommendations()
                                 + app::utf8 (u8" — articulation config: recommended_track_delay_ms = ")
                                 + juce::String (arArt.rec.recommendedTrackDelayMs)
                                 + " (written to YAML)");
-            if (! arArt.rec.warnings.empty())
+            if (! arArt.rec.warnings.empty() || arArt.rec.medianTimeToSilenceMs.has_value())
             {
                 juce::StringArray parts;
+                if (arArt.rec.medianTimeToSilenceMs.has_value())
+                    parts.add ("Release: ~" + juce::String (std::lround (*arArt.rec.medianTimeToSilenceMs)) + " ms");
                 for (const auto& w : arArt.rec.warnings)
                     parts.add (juce::String::fromUTF8 (w.c_str()));
                 log.appendLine ("  notes: " + parts.joinIntoString ("; "));
@@ -2026,7 +2094,7 @@ void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
         case kColNotes:
             text = r.notes;
             if (text.isNotEmpty())
-                g.setColour (theme::accent());
+                g.setColour (r.hasWarnings ? theme::accent() : theme::textDim());
             break;
         default: break;
     }

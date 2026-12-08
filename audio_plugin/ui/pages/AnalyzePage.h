@@ -105,8 +105,10 @@ private:
         std::optional<double>   manualAvgMs;
         int                     manualN          { 0 };
         /** Joined diagnostic warnings (low n, wide CI, filtered outliers,
-         *  multi-axis spread > 10 ms). */
+         *  low YIN pitch confidence, multi-axis spread > 10 ms) and
+         *  informational metrics (median release tail duration). */
         juce::String            notes;
+        bool                    hasWarnings      { false };
     };
 
     // ── TableListBoxModel ────────────────────────────────────────────────────

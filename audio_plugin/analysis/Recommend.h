@@ -25,6 +25,7 @@
 
 #include "Aggregate.h"
 #include "Thresholds.h"
+#include "../schemas/Articulation.h"
 
 namespace vstdelayest::analysis
 {
@@ -46,6 +47,9 @@ struct Recommendation
     int                      outlierCount           { 0 };
     bool                     lowSampleCount         { false };
     bool                     wideConfidenceInterval { false };
+    std::optional<double>    medianPitchConfidence;
+    bool                     lowPitchConfidence     { false };
+    std::optional<double>    medianTimeToSilenceMs;
 
     /** Concise human-readable diagnostic warnings (low n, wide CI, outliers
      *  filtered, multi-axis spread > 10 ms).  Purely informational — not
@@ -66,8 +70,9 @@ struct Recommendation
  *  delay and no per-velocity table — the caller is expected to skip
  *  write-back in that case. */
 [[nodiscard]] Recommendation computeRecommendation (
-    const ArticulationAggregate& agg,
-    const Thresholds&            t = {});
+    const ArticulationAggregate&             agg,
+    const Thresholds&                        t = {},
+    std::optional<schemas::ArticulationType> articulationType = std::nullopt);
 
 /** Write @a rec back into the articulation YAML at @a path.
  *

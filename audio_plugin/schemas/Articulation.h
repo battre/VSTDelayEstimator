@@ -84,6 +84,23 @@ struct LegatoConfig
     friend bool operator== (const LegatoConfig&, const LegatoConfig&) = default;
 };
 
+/** Optional dynamic CC1/CC11 hairpin ramp for Sustain measurements.
+ *  When present on an articulation, SustainStrategy::prepare emits smooth
+ *  linear CC ramp events starting at note-on from @c startValue up to
+ *  @c peakValue over @c rampUpMs (and optionally back down to @c startValue
+ *  over @c rampDownMs when > 0).  Omitted from YAML when absent so existing
+ *  articulation YAMLs remain unchanged. */
+struct CcRampConfig
+{
+    int ccNumber   { 1 };     ///< MIDI CC number (typically 1 = Mod Wheel or 11 = Expression)
+    int startValue { 20 };    ///< starting CC value (0..127)
+    int peakValue  { 127 };   ///< peak CC value (0..127)
+    int rampUpMs   { 1000 };  ///< upward ramp duration in ms (> 0)
+    int rampDownMs { 0 };     ///< optional hairpin-down ramp duration in ms (>= 0)
+
+    friend bool operator== (const CcRampConfig&, const CcRampConfig&) = default;
+};
+
 /** Short-articulation onset-detector preferences.  Stored on the
  *  articulation so the analyze tab knows which detector's value to use as
  *  the headline recommendation, and so the cell inspector can render the
@@ -218,6 +235,9 @@ struct Articulation
     std::optional<LegatoOnsetConfig> legatoOnset {};
     /** Sustain-articulation only.  When absent, defaults are used. */
     std::optional<SustainOnsetConfig> sustainOnset {};
+    /** Optional dynamic CC1/CC11 hairpin ramp for Sustain measurements.
+     *  When absent, static per-cell CC1/CC11 values are used. */
+    std::optional<CcRampConfig> ccRamp {};
 
     /** Per-articulation overrides for measurement parameters.  When absent
      *  the articulation inherits the project's @ref MeasurementDefaults.
@@ -304,6 +324,13 @@ struct convert<vstdelayest::schemas::LegatoConfig>
 {
     static Node encode (const vstdelayest::schemas::LegatoConfig& rhs);
     static bool decode (const Node& node, vstdelayest::schemas::LegatoConfig& rhs);
+};
+
+template<>
+struct convert<vstdelayest::schemas::CcRampConfig>
+{
+    static Node encode (const vstdelayest::schemas::CcRampConfig& rhs);
+    static bool decode (const Node& node, vstdelayest::schemas::CcRampConfig& rhs);
 };
 
 template<>

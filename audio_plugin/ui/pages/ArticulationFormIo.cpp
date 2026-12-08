@@ -25,8 +25,9 @@ namespace
 {
 
 /** Replace the form-editable keys of @a node with values from @a art.
- *  Leaves non-form keys (`patch`, `round_robin`, `recommended_track_delay_ms`,
- *  `recommended_track_delay_ms_by_velocity`, `chosen_track_delay_ms`) untouched. */
+ *  Leaves non-form keys (`patch`, `cc_ramp`, `round_robin`,
+ *  `recommended_track_delay_ms`, `recommended_track_delay_ms_by_velocity`,
+ *  `chosen_track_delay_ms`) untouched. */
 void overwriteFormFields (YAML::Node& node, const schemas::Articulation& art)
 {
     auto fresh = YAML::convert<schemas::Articulation>::encode (art);

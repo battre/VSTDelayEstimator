@@ -221,6 +221,49 @@ TEST (ArticulationFormIo, SaveDropsLegatoBlockWhenFormSwitchesAwayFromLegato)
     EXPECT_FALSE (reloaded.legato.has_value());
 }
 
+TEST (ArticulationFormIo, SaveAndSaveRenamedPreserveCcRamp)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    const auto oldPath = tmp.file ("swell.yaml");
+    const auto newPath = tmp.file ("swell-renamed.yaml");
+
+    schemas::CcRampConfig ramp;
+    ramp.ccNumber   = 1;
+    ramp.startValue = 25;
+    ramp.peakValue  = 125;
+    ramp.rampUpMs   = 900;
+    ramp.rampDownMs = 600;
+
+    {
+        schemas::Articulation seed;
+        seed.name   = "swell";
+        seed.type   = schemas::ArticulationType::Sustain;
+        seed.ccRamp = ramp;
+        io::YamlIO::saveAtomic (oldPath, YAML::convert<schemas::Articulation>::encode (seed));
+    }
+
+    // Form save without ccRamp populated must preserve cc_ramp on disk.
+    schemas::Articulation formView;
+    formView.name            = "swell";
+    formView.type            = schemas::ArticulationType::Sustain;
+    formView.prefix.settleMs = 300;
+    ui::pages::ArticulationFormIo::save (oldPath, formView);
+
+    const auto afterSave = ui::pages::ArticulationFormIo::load (oldPath);
+    ASSERT_TRUE (afterSave.ccRamp.has_value());
+    EXPECT_EQ (*afterSave.ccRamp, ramp);
+    EXPECT_EQ (afterSave.prefix.settleMs, 300);
+
+    // saveRenamed must also preserve cc_ramp on the new file.
+    formView.name = "swell-renamed";
+    ui::pages::ArticulationFormIo::saveRenamed (oldPath, newPath, formView);
+    EXPECT_FALSE (oldPath.existsAsFile());
+    const auto afterRename = ui::pages::ArticulationFormIo::load (newPath);
+    ASSERT_TRUE (afterRename.ccRamp.has_value());
+    EXPECT_EQ (*afterRename.ccRamp, ramp);
+}
+
 // ── OnsetDetectorPicker round-trip preservation ──────────────────────────────
 
 TEST (LegatoOnsetDetectorPicker, RoundTripPreservesUnexposedFieldsAndBalanceThreshold)

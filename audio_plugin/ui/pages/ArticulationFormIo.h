@@ -32,6 +32,7 @@ namespace vstdelayest::ui::pages::ArticulationFormIo
 /** Save @a art to @a path, preserving any non-form fields that may already
  *  exist on disk:
  *    - `patch` (project / Configure page)
+ *    - `cc_ramp` (optional dynamic CC1/CC11 hairpin ramp config)
  *    - `round_robin` (Sanity Checks RR-probe report)
  *    - `recommended_track_delay_ms` (Analyze)
  *    - `recommended_track_delay_ms_by_velocity` (Analyze)

@@ -553,3 +553,108 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
         EXPECT_TRUE (agg.axisSpreadWarnings.empty());
     }
 }
+
+// ── Proposal 3.8: Pitch confidence health check & timeToSilenceMs ────────────
+
+TEST (AggregateAndRecommend, PitchConfidenceHealthCheckWarnsBelowThreshold)
+{
+    using namespace vstdelayest::analysis;
+    using AT = vstdelayest::schemas::ArticulationType;
+
+    // 1. Clean harmonic cells (> 0.85) -> no lowPitchConfidence warning.
+    {
+        std::vector<ArticulationSample> clean;
+        for (double conf : { 0.91, 0.93, 0.95, 0.92, 0.94 })
+        {
+            ArticulationSample s;
+            s.velocity                  = 80;
+            s.ms                        = 45.0;
+            s.postAttackPitchConfidence = conf;
+            clean.push_back (s);
+        }
+        const auto agg = aggregateArticulationSamples (clean);
+        ASSERT_TRUE (agg.medianPitchConfidence.has_value());
+        EXPECT_NEAR (*agg.medianPitchConfidence, 0.93, 1e-9);
+        EXPECT_FALSE (agg.lowPitchConfidence);
+
+        const auto rec = computeRecommendation (agg, {}, AT::Sustain);
+        EXPECT_FALSE (rec.lowPitchConfidence);
+        for (const auto& w : rec.warnings)
+            EXPECT_EQ (w.find ("Low YIN pitch confidence"), std::string::npos);
+    }
+
+    // 2. Detuned ensemble cells (< 0.65) -> lowPitchConfidence == true and
+    //    type-specific spectral detector recommendation in warnings.
+    {
+        std::vector<ArticulationSample> detuned;
+        for (double conf : { 0.42, 0.48, 0.51, 0.45, 0.49 })
+        {
+            ArticulationSample s;
+            s.velocity                  = 80;
+            s.ms                        = 60.0;
+            s.postAttackPitchConfidence = conf;
+            detuned.push_back (s);
+        }
+        const auto agg = aggregateArticulationSamples (detuned);
+        ASSERT_TRUE (agg.medianPitchConfidence.has_value());
+        EXPECT_NEAR (*agg.medianPitchConfidence, 0.48, 1e-9);
+        EXPECT_TRUE (agg.lowPitchConfidence);
+
+        const auto recLegato = computeRecommendation (agg, {}, AT::Legato);
+        EXPECT_TRUE (recLegato.lowPitchConfidence);
+        bool foundLegatoHint = false;
+        for (const auto& w : recLegato.warnings)
+            if (w.find ("Low YIN pitch confidence (0.48)") != std::string::npos
+                && w.find ("HarmonicEnergyBalance") != std::string::npos
+                && w.find ("TargetedSpectralFlux") != std::string::npos)
+                foundLegatoHint = true;
+        EXPECT_TRUE (foundLegatoHint);
+
+        const auto recSustain = computeRecommendation (agg, {}, AT::Sustain);
+        EXPECT_TRUE (recSustain.lowPitchConfidence);
+        bool foundSustainHint = false;
+        for (const auto& w : recSustain.warnings)
+            if (w.find ("Low YIN pitch confidence (0.48)") != std::string::npos
+                && w.find ("PerceptualAttackTime") != std::string::npos
+                && w.find ("SpectralFluxPeak") != std::string::npos)
+                foundSustainHint = true;
+        EXPECT_TRUE (foundSustainHint);
+    }
+}
+
+TEST (AggregateAndRecommend, TimeToSilenceMsAggregatesRobustMedianAndNulloptWhenAbsent)
+{
+    using namespace vstdelayest::analysis;
+
+    // 1. Absent -> std::nullopt on both aggregate and recommendation.
+    {
+        std::vector<ArticulationSample> noRelease {
+            { 80, 40.0, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+            { 80, 42.0, 62, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        };
+        const auto agg = aggregateArticulationSamples (noRelease);
+        EXPECT_FALSE (agg.medianTimeToSilenceMs.has_value());
+        const auto rec = computeRecommendation (agg);
+        EXPECT_FALSE (rec.medianTimeToSilenceMs.has_value());
+    }
+
+    // 2. Present with an extreme outlier -> robust median ignores the outlier.
+    {
+        std::vector<ArticulationSample> withRelease;
+        for (double rel : { 410.0, 420.0, 418.0, 422.0, 415.0, 2900.0 })
+        {
+            ArticulationSample s;
+            s.velocity        = 80;
+            s.ms              = 50.0;
+            s.timeToSilenceMs = rel;
+            withRelease.push_back (s);
+        }
+        const auto agg = aggregateArticulationSamples (withRelease);
+        ASSERT_TRUE (agg.medianTimeToSilenceMs.has_value());
+        EXPECT_NEAR (*agg.medianTimeToSilenceMs, 418.0, 2.0);
+
+        const auto rec = computeRecommendation (agg);
+        ASSERT_TRUE (rec.medianTimeToSilenceMs.has_value());
+        EXPECT_NEAR (*rec.medianTimeToSilenceMs, 418.0, 2.0);
+    }
+}

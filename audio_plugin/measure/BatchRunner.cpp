@@ -50,6 +50,8 @@ struct FeatureMetrics
     std::map<std::string, double> legatoOnsetByDetector;
     std::map<std::string, double> sustainOnsetByDetector;
     std::optional<double>         peakDbfs;
+    std::optional<double>         timeToSilenceMs;
+    std::optional<double>         postAttackPitchConfidence;
 };
 
 std::optional<FeatureMetrics> readCellFeatures (const juce::File& f)
@@ -84,6 +86,10 @@ std::optional<FeatureMetrics> readCellFeatures (const juce::File& f)
         }
         if (m["peak_dbfs"])
             r.peakDbfs = m["peak_dbfs"].as<double>();
+        if (m["time_to_silence_ms"])
+            r.timeToSilenceMs = m["time_to_silence_ms"].as<double>();
+        if (m["post_attack_pitch_confidence"])
+            r.postAttackPitchConfidence = m["post_attack_pitch_confidence"].as<double>();
 
         return r;
     }
@@ -501,8 +507,10 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
         sample.ms            = *val;
         sample.midiNote      = parsed->note;
         sample.startMidiNote = parsed->startNote;
-        sample.cc1           = parsed->cc1;
-        sample.cc11          = parsed->cc11;
+        sample.cc1                       = parsed->cc1;
+        sample.cc11                      = parsed->cc11;
+        sample.postAttackPitchConfidence = metrics->postAttackPitchConfidence;
+        sample.timeToSilenceMs           = metrics->timeToSilenceMs;
         samplesByKey[parsed->articulationKey].push_back (sample);
     }
 
@@ -518,7 +526,7 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
         if (it != samplesByKey.end() && ! it->second.empty())
         {
             const auto agg = analysis::aggregateArticulationSamples (it->second);
-            const auto rec = analysis::computeRecommendation (agg);
+            const auto rec = analysis::computeRecommendation (agg, {}, entry.art.type);
             ar.nCells                = agg.totalN;
             ar.recommendedDelayMs    = rec.recommendedTrackDelayMs;
             ar.recommendedByVelocity = rec.recommendedTrackDelayMsByVelocity;

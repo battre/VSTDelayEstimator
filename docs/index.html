@@ -175,13 +175,25 @@
     <li><strong>Intervals</strong> — semitone gaps from note 1 to note 2 (CSV, e.g. <code>2, 5, 7, 12</code>).</li>
     <li><strong>Up / Down</strong> toggles — whether to measure ascending or descending pairs.</li>
   </ul>
-  <h4>Measurement overrides</h4>
+  <h4>Measurement overrides &amp; optional CC hairpin swells</h4>
   <p>
     Per-articulation overrides for velocities / CC1 / CC11 / repetitions
     / warmup.  Leave any field empty to inherit from the project
     defaults set on Configure; the placeholder text shows what value
     will apply if you do.
   </p>
+  <p>
+    For <strong>Sustain</strong> articulations you can also add an
+    optional <code>cc_ramp</code> block directly in the articulation
+    YAML (preserved across form saves) to drive smooth linear CC1 or
+    CC11 hairpin swells starting at note-on instead of a static CC value:
+  </p>
+  <pre><code>cc_ramp:
+  cc_number: 1       # 1 (Mod Wheel) or 11 (Expression)
+  start_value: 20    # 0–127 starting level at note-on
+  peak_value: 127    # 0–127 swell peak
+  ramp_up_ms: 1000   # upward ramp duration (&gt; 0)
+  ramp_down_ms: 800  # optional hairpin-down duration (0 = hold at peak)</code></pre>
   <h4>Onset detector blocks</h4>
   <p>
     Three pickers — Short, Sustain, Legato — let you choose the
@@ -332,6 +344,28 @@
       such as <em>Pitch register spread: 18 ms (Low 92 ms vs High
       74 ms)</em> is surfaced in <strong>Notes</strong> and the
       analysis log so you know to split or inspect that axis.
+    </li>
+    <li>
+      <strong>Ensemble / detuned pitch health check</strong> —
+      Sustain and Legato feature extraction records each cell's median
+      post-attack YIN pitch confidence (<code>post_attack_pitch_confidence</code>,
+      measured from 150&nbsp;ms after note-on to note-off).  When the
+      articulation's median confidence falls below <code>0.65</code>
+      (common on detuned ensemble strings, choirs, or rich unison
+      patches where monophonic YIN pitch tracking struggles),
+      <strong>Notes</strong> and the analysis log surface a warning
+      recommending spectral or perceptual alternatives
+      (<em>HarmonicEnergyBalance</em> / <em>TargetedSpectralFlux</em>
+      for Legato; <em>PerceptualAttackTime</em> /
+      <em>SpectralFluxPeak</em> for Sustain).
+    </li>
+    <li>
+      <strong>Aggregated release tail (<code>time_to_silence_ms</code>)</strong> —
+      for Sustain articulations whose cells report post-note-off release
+      time, the aggregator computes a robust median across cells and
+      displays it in <strong>Notes</strong> and the analysis log as an
+      informational metric (e.g. <em>Release: ~420 ms</em>) to help
+      judge note-off spacing and overlap.
     </li>
   </ul>
   <h4>Detector pickers</h4>

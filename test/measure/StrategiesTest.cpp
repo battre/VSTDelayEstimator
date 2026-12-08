@@ -913,3 +913,175 @@ TEST (SustainPlateau, ShortenedTrimmedBufferReturnsCleanLevel)
         EXPECT_NEAR (db, -12.0f, 0.2f);
     }
 }
+
+// ── Proposal 3.8: Pitch health check & dynamic CC1/CC11 hairpin ramps ────────
+
+TEST (SustainStrategy, PostAttackPitchConfidenceHighOnCleanToneAndLowOnDetunedEnsemble)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("sus-pitch", vstdelayest::schemas::ArticulationType::Sustain);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "sus-pitch";
+    cell.midiNote         = 69;  // A4 (440 Hz)
+    cell.velocity         = 100;
+
+    auto strat          = makeStrategy (vstdelayest::schemas::ArticulationType::Sustain);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    // 1. Clean harmonic 440 Hz tone -> YIN confidence well above 0.85.
+    const auto cleanBuf = makeArchetypeBuffer (
+        prepared.totalSamples,
+        prepared.measurementNoteOnSample,
+        prepared.measurementNoteOffSample,
+        [] (double) -> float { return 0.35f; });
+    const auto cleanMetrics = strat->extract (cleanBuf, prepared, cfg);
+    ASSERT_TRUE (cleanMetrics.postAttackPitchConfidence.has_value());
+    EXPECT_GT (*cleanMetrics.postAttackPitchConfidence, 0.85);
+
+    // 2. Detuned / noisy ensemble patch (inharmonic cluster + broadband noise) -> YIN confidence < 0.65.
+    juce::AudioBuffer<float> noisyBuf (1, prepared.totalSamples);
+    noisyBuf.clear();
+    auto* d = noisyBuf.getWritePointer (0);
+    std::uint32_t rng = 0x12345678u;
+    for (int i = prepared.measurementNoteOnSample;
+         i < prepared.measurementNoteOffSample && i < prepared.totalSamples; ++i)
+    {
+        // Xorshift32 deterministic noise mixed with detuned cluster.
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        const float white = (static_cast<float> (rng & 0xFFFFu) / 32768.0f) - 1.0f;
+        const double t = static_cast<double> (i) / static_cast<double> (kSampleRate);
+        const float cluster = 0.08f * static_cast<float> (std::sin (2.0 * std::numbers::pi * 412.0 * t))
+                            + 0.08f * static_cast<float> (std::sin (2.0 * std::numbers::pi * 440.0 * t))
+                            + 0.08f * static_cast<float> (std::sin (2.0 * std::numbers::pi * 471.0 * t));
+        d[i] = cluster + 0.35f * white;
+    }
+    const auto noisyMetrics = strat->extract (noisyBuf, prepared, cfg);
+    ASSERT_TRUE (noisyMetrics.postAttackPitchConfidence.has_value());
+    EXPECT_LT (*noisyMetrics.postAttackPitchConfidence, 0.65);
+}
+
+TEST (LegatoStrategy, PostAttackPitchConfidenceHighOnCleanToneAndLowOnDetunedEnsemble)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("leg-pitch", vstdelayest::schemas::ArticulationType::Legato);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "leg-pitch";
+    cell.midiNote         = 69;  // A4
+    cell.previousNote     = 60;  // C4
+    cell.direction        = vstdelayest::schemas::LegatoDirection::Up;
+    cell.velocity         = 100;
+
+    auto strat          = makeStrategy (vstdelayest::schemas::ArticulationType::Legato);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    const auto cleanBuf = makePitchSwitch (
+        prepared.totalSamples, prepared.measurementNoteOnSample + 480, 261.6256, 440.0);
+    const auto cleanMetrics = strat->extract (cleanBuf, prepared, cfg);
+    ASSERT_TRUE (cleanMetrics.postAttackPitchConfidence.has_value());
+    EXPECT_GT (*cleanMetrics.postAttackPitchConfidence, 0.85);
+
+    // Noisy/detuned note 2 -> low confidence.
+    juce::AudioBuffer<float> noisyBuf (1, prepared.totalSamples);
+    noisyBuf.clear();
+    auto* d = noisyBuf.getWritePointer (0);
+    std::uint32_t rng = 0x87654321u;
+    for (int i = prepared.measurementNoteOnSample;
+         i < prepared.measurementNoteOffSample && i < prepared.totalSamples; ++i)
+    {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        const float white = (static_cast<float> (rng & 0xFFFFu) / 32768.0f) - 1.0f;
+        d[i] = 0.4f * white;
+    }
+    const auto noisyMetrics = strat->extract (noisyBuf, prepared, cfg);
+    ASSERT_TRUE (noisyMetrics.postAttackPitchConfidence.has_value());
+    EXPECT_LT (*noisyMetrics.postAttackPitchConfidence, 0.65);
+}
+
+TEST (SustainStrategy, CcRampEmitsMonotonicUpAndHairpinDownClamped)
+{
+    using namespace vstdelayest::measure;
+
+    Cell cell;
+    cell.articulationName = "sus-ramp";
+    cell.midiNote         = 60;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Sustain);
+
+    // 1. Without ccRamp: zero CC events emitted by SustainStrategy::prepare.
+    {
+        auto art = makeArticulation ("sus-static", vstdelayest::schemas::ArticulationType::Sustain);
+        StrategyConfig cfg { art, kSampleRate, 0 };
+        const auto prepared = strat->prepare (cell, cfg);
+        int ccCount = 0;
+        for (const auto ev : prepared.midi)
+            if (ev.getMessage().isController())
+                ++ccCount;
+        EXPECT_EQ (ccCount, 0);
+    }
+
+    // 2. Ramp-up + hairpin-down with out-of-range values clamped to [0, 127].
+    {
+        auto art = makeArticulation ("sus-ramp", vstdelayest::schemas::ArticulationType::Sustain);
+        vstdelayest::schemas::CcRampConfig ramp;
+        ramp.ccNumber   = 11;
+        ramp.startValue = -10;   // clamps to 0
+        ramp.peakValue  = 150;   // clamps to 127
+        ramp.rampUpMs   = 500;
+        ramp.rampDownMs = 400;
+        art.ccRamp      = ramp;
+
+        StrategyConfig cfg { art, kSampleRate, 0 };
+        const auto prepared = strat->prepare (cell, cfg);
+
+        const int peakSample = prepared.measurementNoteOnSample + (kSampleRate * 500) / 1'000;
+        const int endSample  = prepared.measurementNoteOnSample + (kSampleRate * 900) / 1'000;
+
+        std::vector<std::pair<int, int>> ccEvents;
+        for (const auto ev : prepared.midi)
+        {
+            const auto msg = ev.getMessage();
+            if (msg.isController())
+            {
+                EXPECT_EQ (msg.getControllerNumber(), 11);
+                EXPECT_GE (msg.getControllerValue(), 0);
+                EXPECT_LE (msg.getControllerValue(), 127);
+                ccEvents.emplace_back (ev.samplePosition, msg.getControllerValue());
+            }
+        }
+
+        ASSERT_GE (ccEvents.size(), 10u);
+        EXPECT_EQ (ccEvents.front().first,  prepared.measurementNoteOnSample);
+        EXPECT_EQ (ccEvents.front().second, 0);
+        EXPECT_EQ (ccEvents.back().first,   endSample);
+        EXPECT_EQ (ccEvents.back().second,  0);
+
+        // Verify monotonic rise up to peakSample and monotonic fall after peakSample.
+        bool reachedPeak = false;
+        int prevVal = -1;
+        for (const auto& [sample, val] : ccEvents)
+        {
+            if (sample <= peakSample)
+            {
+                if (prevVal >= 0)
+                    EXPECT_GE (val, prevVal);
+                if (val == 127)
+                    reachedPeak = true;
+            }
+            else
+            {
+                EXPECT_LE (val, prevVal);
+            }
+            prevVal = val;
+        }
+        EXPECT_TRUE (reachedPeak);
+    }
+}

@@ -36,6 +36,7 @@ constexpr double kMinOutlierDeviationMs   = 5.0;
 constexpr int    kLowSampleCountThreshold = 5;
 constexpr double kWideCiThresholdMs       = 15.0;
 constexpr int    kExactBinomialMaxN       = 60;
+constexpr double kLowPitchConfidenceThreshold = 0.65;
 
 /** Linear-interpolated percentile of @a sorted at quantile @a q in [0, 1].
  *  Returns 0 for an empty input. */
@@ -442,6 +443,36 @@ ArticulationAggregate aggregateArticulationSamples (
     out.wideConfidenceInterval = overall.wideConfidenceInterval;
 
     aggregate_detail::detectMultiAxisSpread (finiteSamples, axisSpreadThresholdMs, out.axisSpreadWarnings);
+
+    // Aggregate post-attack YIN pitch confidence across cells that reported it.
+    std::vector<double> pitchConfs;
+    std::vector<double> releaseTimes;
+    pitchConfs.reserve (finiteSamples.size());
+    releaseTimes.reserve (finiteSamples.size());
+    for (const auto& s : finiteSamples)
+    {
+        if (s.postAttackPitchConfidence.has_value()
+            && std::isfinite (*s.postAttackPitchConfidence))
+            pitchConfs.push_back (*s.postAttackPitchConfidence);
+        if (s.timeToSilenceMs.has_value()
+            && std::isfinite (*s.timeToSilenceMs))
+            releaseTimes.push_back (*s.timeToSilenceMs);
+    }
+
+    if (! pitchConfs.empty())
+    {
+        std::sort (pitchConfs.begin(), pitchConfs.end());
+        out.medianPitchConfidence = aggregate_detail::percentile (pitchConfs, 0.5);
+        out.lowPitchConfidence    = (*out.medianPitchConfidence < aggregate_detail::kLowPitchConfidenceThreshold);
+    }
+
+    if (! releaseTimes.empty())
+    {
+        const auto relStats = aggregate_detail::computeRobustStats (std::move (releaseTimes));
+        if (relStats.inlierCount > 0)
+            out.medianTimeToSilenceMs = relStats.medianMs;
+    }
+
     return out;
 }
 

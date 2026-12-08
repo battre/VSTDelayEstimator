@@ -185,6 +185,42 @@ TEST (ArticulationSchema, LegatoOnsetConfigRoundTripsBalanceThreshold)
     EXPECT_FLOAT_EQ (decoded.balanceThreshold, 0.5f);
 }
 
+TEST (ArticulationSchema, CcRampRoundTripsAndIsOmittedWhenAbsent)
+{
+    using namespace vstdelayest::schemas;
+
+    // Absent ccRamp -> cc_ramp key must not be emitted (100% backward compatible).
+    Articulation plain;
+    plain.name = "sustain-static";
+    plain.type = ArticulationType::Sustain;
+    const auto plainNode = YAML::convert<Articulation>::encode (plain);
+    EXPECT_FALSE (plainNode["cc_ramp"]);
+    EXPECT_FALSE (roundTrip (plain).ccRamp.has_value());
+
+    // Present ccRamp -> round-trips all fields cleanly.
+    Articulation swell = plain;
+    swell.name = "sustain-hairpin";
+    CcRampConfig ramp;
+    ramp.ccNumber   = 11;
+    ramp.startValue = 15;
+    ramp.peakValue  = 120;
+    ramp.rampUpMs   = 1200;
+    ramp.rampDownMs = 800;
+    swell.ccRamp    = ramp;
+
+    const auto swellNode = YAML::convert<Articulation>::encode (swell);
+    ASSERT_TRUE (swellNode["cc_ramp"]);
+    EXPECT_EQ (swellNode["cc_ramp"]["cc_number"].as<int>(), 11);
+    EXPECT_EQ (swellNode["cc_ramp"]["start_value"].as<int>(), 15);
+    EXPECT_EQ (swellNode["cc_ramp"]["peak_value"].as<int>(), 120);
+    EXPECT_EQ (swellNode["cc_ramp"]["ramp_up_ms"].as<int>(), 1200);
+    EXPECT_EQ (swellNode["cc_ramp"]["ramp_down_ms"].as<int>(), 800);
+
+    const auto reloaded = roundTrip (swell);
+    ASSERT_TRUE (reloaded.ccRamp.has_value());
+    EXPECT_EQ (*reloaded.ccRamp, ramp);
+}
+
 // ── Manifest ─────────────────────────────────────────────────────────────────
 
 TEST (ManifestSchema, RoundTripWithCells)

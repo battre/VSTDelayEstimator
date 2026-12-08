@@ -89,6 +89,7 @@ YAML::Node metricsToYaml (const CellMetrics&            m,
     writeOpt (metrics, "time_to_silence_ms",         m.timeToSilenceMs);
     writeOpt (metrics, "sustain_level_dbfs",         m.sustainLevelDbfs);
     writeOpt (metrics, "peak_dbfs",                  m.peakDbfs);
+    writeOpt (metrics, "post_attack_pitch_confidence", m.postAttackPitchConfidence);
     if (! m.onsetMsByDetector.empty())
     {
         YAML::Node onset (YAML::NodeType::Map);
@@ -344,7 +345,17 @@ void Pipeline::runOneCell (const Cell& cell,
     appendPanic (fullMidi, /*sampleStart*/ 0);
 
     const int ccStart       = msToSamples (kPanicSettleMs, cfg.sampleRate);
-    appendCellCcs (fullMidi, cell, ccStart);
+    Cell effectiveCell      = cell;
+    if (cfg.articulation.ccRamp.has_value()
+        && (cfg.articulation.type == schemas::ArticulationType::Sustain
+            || cfg.articulation.type == schemas::ArticulationType::FromPrefix))
+    {
+        const int rampCc  = cfg.articulation.ccRamp->ccNumber;
+        const int initVal = juce::jlimit (0, 127, cfg.articulation.ccRamp->startValue);
+        if (rampCc == 1)       effectiveCell.cc1  = initVal;
+        else if (rampCc == 11) effectiveCell.cc11 = initVal;
+    }
+    appendCellCcs (fullMidi, effectiveCell, ccStart);
 
     const int prefixStart   = ccStart + msToSamples (kCcSettleMs, cfg.sampleRate);
     const int measureStart  = appendPrefix (fullMidi, cfg.articulation,

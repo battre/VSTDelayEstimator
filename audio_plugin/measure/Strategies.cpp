@@ -87,6 +87,67 @@ void appendNote (juce::MidiBuffer& midi,
                     onSample);
     midi.addEvent (juce::MidiMessage::noteOff (channel, note), offSample);
 }
+
+void appendCcRamp (juce::MidiBuffer&            midi,
+                   int                          channel,
+                   const schemas::CcRampConfig& ramp,
+                   int                          noteOnSample,
+                   int                          sampleRate)
+{
+    constexpr int kCcRampStepMs = 10;
+    const int ccNum      = juce::jlimit (0, 127, ramp.ccNumber);
+    const int startVal   = juce::jlimit (0, 127, ramp.startValue);
+    const int peakVal    = juce::jlimit (0, 127, ramp.peakValue);
+    const int rampUpMs   = ramp.rampUpMs;
+    const int rampDownMs = std::max (0, ramp.rampDownMs);
+
+    midi.addEvent (juce::MidiMessage::controllerEvent (channel, ccNum, startVal),
+                   noteOnSample);
+    int lastVal = startVal;
+
+    if (rampUpMs > 0)
+    {
+        for (int t = kCcRampStepMs; ; t += kCcRampStepMs)
+        {
+            const int clampedT = std::min (t, rampUpMs);
+            const double frac  = static_cast<double> (clampedT) / static_cast<double> (rampUpMs);
+            const int val = juce::jlimit (
+                0, 127,
+                static_cast<int> (std::lround (static_cast<double> (startVal)
+                                               + frac * static_cast<double> (peakVal - startVal))));
+            if (val != lastVal)
+            {
+                midi.addEvent (juce::MidiMessage::controllerEvent (channel, ccNum, val),
+                               noteOnSample + msToSamples (clampedT, sampleRate));
+                lastVal = val;
+            }
+            if (clampedT >= rampUpMs)
+                break;
+        }
+    }
+
+    if (rampDownMs > 0)
+    {
+        const int downStartMs = std::max (0, rampUpMs);
+        for (int dt = kCcRampStepMs; ; dt += kCcRampStepMs)
+        {
+            const int clampedDt = std::min (dt, rampDownMs);
+            const double frac   = static_cast<double> (clampedDt) / static_cast<double> (rampDownMs);
+            const int val = juce::jlimit (
+                0, 127,
+                static_cast<int> (std::lround (static_cast<double> (peakVal)
+                                               + frac * static_cast<double> (startVal - peakVal))));
+            if (val != lastVal)
+            {
+                midi.addEvent (juce::MidiMessage::controllerEvent (channel, ccNum, val),
+                               noteOnSample + msToSamples (downStartMs + clampedDt, sampleRate));
+                lastVal = val;
+            }
+            if (clampedDt >= rampDownMs)
+                break;
+        }
+    }
+}
 // Per-cell CC1/CC11 emission lives in Pipeline / MidiBuilders so the
 // values land BEFORE the articulation prefix's keyswitch — patches that
 // use CC1 to select a dynamic layer would otherwise see the layer pick
@@ -180,7 +241,15 @@ public:
         StrategyOutput out;
         const int sr   = cfg.sampleRate;
         const int onS  = msToSamples (kPreRollMs, sr);
-        const int offS = onS + msToSamples (kSustainHoldMs, sr);
+        int holdMs     = kSustainHoldMs;
+        if (cfg.articulation.ccRamp.has_value())
+        {
+            const auto& r = *cfg.articulation.ccRamp;
+            holdMs = std::max (holdMs, std::max (0, r.rampUpMs) + std::max (0, r.rampDownMs));
+        }
+        const int offS = onS + msToSamples (holdMs, sr);
+        if (cfg.articulation.ccRamp.has_value())
+            appendCcRamp (out.midi, 1, *cfg.articulation.ccRamp, onS, sr);
         appendNote (out.midi, 1, cell.midiNote, cell.velocity, onS, offS);
 
         out.measurementNoteOnSample  = onS;
@@ -281,6 +350,15 @@ public:
                 prepared.targetMidiNote, sr);
             analysis::YinPitchDetector det (yinWindow);
             pitchFrames = det.analyse (mono, sr, msToSamples (10, sr));
+        }
+
+        if (! pitchFrames.empty() && sr > 0)
+        {
+            const double startSec = static_cast<double> (reference) / static_cast<double> (sr) + 0.150;
+            const double endSec   = (noteOffRef > reference)
+                                        ? static_cast<double> (noteOffRef) / static_cast<double> (sr)
+                                        : -1.0;
+            m.postAttackPitchConfidence = medianPitchConfidenceInWindow (pitchFrames, startSec, endSec);
         }
 
         for (const auto kind : allSustainOnsetDetectorKinds())
@@ -387,6 +465,15 @@ public:
             analysis::YinPitchDetector det (yinWindow);
             const auto frames = det.analyse (mono, sr, msToSamples (10, sr));
             const double noteOnTimeS = static_cast<double> (reference) / sr;
+
+            if (! frames.empty() && sr > 0)
+            {
+                const double startSec = noteOnTimeS + 0.150;
+                const double endSec   = (noteOffRef > reference)
+                                            ? static_cast<double> (noteOffRef) / static_cast<double> (sr)
+                                            : -1.0;
+                m.postAttackPitchConfidence = medianPitchConfidenceInWindow (frames, startSec, endSec);
+            }
 
             analysis::ArrivalDetector::Options opts;
             const auto arrival = analysis::ArrivalDetector::firstArrivalTime (
@@ -621,6 +708,31 @@ float findSustainPlateauDbfs (const juce::AudioBuffer<float>& buf,
                               int                             sampleRate)
 {
     return findSustainPlateau (buf, searchStart, noteOffSample, sampleRate).levelDbfs;
+}
+
+std::optional<double> medianPitchConfidenceInWindow (
+    const std::vector<analysis::PitchFrame>& frames,
+    double                                   startTimeSec,
+    double                                   endTimeSec)
+{
+    std::vector<double> confs;
+    confs.reserve (frames.size());
+    for (const auto& f : frames)
+    {
+        if (f.timeSeconds < startTimeSec)
+            continue;
+        if (endTimeSec > 0.0 && f.timeSeconds > endTimeSec)
+            continue;
+        if (std::isfinite (f.confidence))
+            confs.push_back (static_cast<double> (f.confidence));
+    }
+    if (confs.empty())
+        return std::nullopt;
+    std::sort (confs.begin(), confs.end());
+    const std::size_t n = confs.size();
+    if ((n % 2u) == 1u)
+        return confs[n / 2u];
+    return 0.5 * (confs[n / 2u - 1u] + confs[n / 2u]);
 }
 
 // ── Factory ──────────────────────────────────────────────────────────────────

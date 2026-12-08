@@ -24,6 +24,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include "Cell.h"
+#include "../analysis/PitchDetector.h"
 #include "../schemas/Articulation.h"
 
 namespace vstdelayest::measure
@@ -49,6 +50,13 @@ struct CellMetrics
      *  note was out of the patch's playable range), this stays well below
      *  the noise floor and the cell is excluded. */
     std::optional<float>  peakDbfs;
+
+    /** Median YIN pitch confidence in [0, 1] over the post-attack sustain
+     *  window (note-on + 150 ms to note-off for Sustain, note-2-on + 150 ms
+     *  to note-2-off for Legato).  Used by Aggregate / Recommend to warn on
+     *  detuned ensemble patches (e.g. section strings, choirs) where YIN
+     *  pitch trackers struggle (< 0.65). */
+    std::optional<double> postAttackPitchConfidence;
 
     /** Short-articulation onset estimates from every registered detector,
      *  keyed by `measure::toString(OnsetDetectorKind)` so the analyze
@@ -170,5 +178,14 @@ struct SustainPlateau
     int                             searchStart,
     int                             noteOffSample,
     int                             sampleRate);
+
+/** Compute the median YIN pitch confidence across frames whose centre time
+ *  falls in [@a startTimeSec, @a endTimeSec] (or `>= startTimeSec` when
+ *  @a endTimeSec <= 0).  Returns std::nullopt if no finite frames fall in
+ *  the window. */
+[[nodiscard]] std::optional<double> medianPitchConfidenceInWindow (
+    const std::vector<analysis::PitchFrame>& frames,
+    double                                   startTimeSec,
+    double                                   endTimeSec = -1.0);
 
 }  // namespace vstdelayest::measure
