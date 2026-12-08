@@ -18,6 +18,8 @@
 
 #include <map>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include <juce_core/juce_core.h>
 
@@ -30,12 +32,27 @@ namespace vstdelayest::analysis
 /** Headline output of analysis: the negative track delay (in milliseconds)
  *  the user should dial into their DAW for one articulation, plus an
  *  optional per-velocity table when the per-velocity spread is large
- *  enough to matter.  Always integer-millisecond — that's the resolution
- *  at which DAWs let users dial track delays. */
+ *  enough to matter, and diagnostic quality flags / warnings.
+ *  Always integer-millisecond — that's the resolution at which DAWs let
+ *  users dial track delays. */
 struct Recommendation
 {
     int                recommendedTrackDelayMs { 0 };
     std::map<int, int> recommendedTrackDelayMsByVelocity;
+
+    /** Distribution-free 95% confidence interval for the overall median (ms). */
+    double                   ci95LowMs              { 0.0 };
+    double                   ci95HighMs             { 0.0 };
+    int                      outlierCount           { 0 };
+    bool                     lowSampleCount         { false };
+    bool                     wideConfidenceInterval { false };
+
+    /** Concise human-readable diagnostic warnings (low n, wide CI, outliers
+     *  filtered, multi-axis spread > 10 ms).  Purely informational — not
+     *  written to articulation YAML. */
+    std::vector<std::string> warnings;
+
+    [[nodiscard]] double ci95WidthMs() const noexcept { return ci95HighMs - ci95LowMs; }
 };
 
 /** Derive a Recommendation from an articulation's aggregate.

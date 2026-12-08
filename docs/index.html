@@ -253,8 +253,50 @@
     recommended <code>track_delay_ms</code> back into each
     articulation's YAML.  The table at the bottom of the tab shows
     one row per articulation (or per articulation × split key); each
-    row has count, median delay, IQR, and the recommended track delay.
+    row has count, median delay, IQR, a distribution-free 95&nbsp;%
+    confidence interval for the median, the recommended track delay,
+    manual-anchor stats, and diagnostic <strong>Notes</strong>.
   </p>
+  <h4>Robust aggregation, confidence intervals &amp; multi-axis spread</h4>
+  <ul>
+    <li>
+      <strong>Outlier filtering</strong> — when a bucket has at least
+      4 samples, extreme glitches (more than 5&nbsp;ms from the raw
+      median) are flagged via MAD-based Modified Z-score
+      (<code>|0.6745 × (x − median) / MAD| &gt; 3.5</code>), falling
+      back to Tukey <code>1.5 × IQR</code> fences when
+      <code>MAD = 0</code> (or <code>|x − median| &gt; 5 ms</code>
+      when <code>IQR = 0</code> too).  Buckets with fewer than 4
+      samples or tight clusters within ±5&nbsp;ms are never
+      over-filtered.  The median, IQR, and 95&nbsp;% CI are computed
+      from the inliers, and any filtered count appears in
+      <strong>Notes</strong> (e.g. <em>2 outliers filtered</em>).
+    </li>
+    <li>
+      <strong>95&nbsp;% median confidence interval &amp; quality flags</strong> —
+      each bucket computes an exact distribution-free binomial
+      order-statistic 95&nbsp;% CI for the median (switching to the
+      normal approximation above <code>n = 60</code>).  Buckets with
+      fewer than 5 inliers emit a <em>low n</em> warning, and CIs
+      wider than 15&nbsp;ms emit a <em>wide CI (±X&nbsp;ms)</em>
+      warning in <strong>Notes</strong>.
+    </li>
+    <li>
+      <strong>Multi-axis spread alerts (&gt;&nbsp;10&nbsp;ms)</strong> —
+      in addition to per-velocity recommendations, the aggregator
+      checks group medians across <strong>pitch register</strong>
+      (Low <code>&lt; C3</code>, Mid <code>C3–B4</code>, High
+      <code>≥ C5</code>, or low vs high half when a single band spans
+      at least an octave), <strong>legato direction</strong>
+      (ascending vs descending), <strong>legato interval size</strong>
+      (small 1–2&nbsp;st, medium 3–7&nbsp;st, wide 8+&nbsp;st),
+      <strong>CC1</strong>, and <strong>CC11</strong>.  Whenever any
+      axis differs by more than 10&nbsp;ms between groups, a warning
+      such as <em>Pitch register spread: 18 ms (Low 92 ms vs High
+      74 ms)</em> is surfaced in <strong>Notes</strong> and the
+      analysis log so you know to split or inspect that axis.
+    </li>
+  </ul>
   <h4>Detector pickers</h4>
   <p>
     Three pickers at the top — Short, Sustain, Legato — show

@@ -469,7 +469,7 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
         }
     }
 
-    std::unordered_map<std::string, std::vector<std::pair<int, double>>> samplesByKey;
+    std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> samplesByKey;
 
     for (const auto& cell : manifest.cells)
     {
@@ -496,7 +496,14 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
         if (! val.has_value())
             continue;
 
-        samplesByKey[parsed->articulationKey].emplace_back (parsed->velocity, *val);
+        analysis::ArticulationSample sample;
+        sample.velocity      = parsed->velocity;
+        sample.ms            = *val;
+        sample.midiNote      = parsed->note;
+        sample.startMidiNote = parsed->startNote;
+        sample.cc1           = parsed->cc1;
+        sample.cc11          = parsed->cc11;
+        samplesByKey[parsed->articulationKey].push_back (sample);
     }
 
     for (const auto& key : orderedKeys)
@@ -510,7 +517,7 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
 
         if (it != samplesByKey.end() && ! it->second.empty())
         {
-            const auto agg = analysis::aggregateArticulation (it->second);
+            const auto agg = analysis::aggregateArticulationSamples (it->second);
             const auto rec = analysis::computeRecommendation (agg);
             ar.nCells                = agg.totalN;
             ar.recommendedDelayMs    = rec.recommendedTrackDelayMs;

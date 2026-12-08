@@ -218,3 +218,338 @@ TEST (Recommend, WriteBackClearsStalePerVelocityWhenSpreadDrops)
     EXPECT_TRUE (reloaded.recommendedTrackDelayMsByVelocity.empty())
         << "Stale per-velocity entries should be cleared on re-analysis";
 }
+
+// ── Outlier filtering (MAD Modified Z-score & Tukey IQR fallback) ────────────
+
+TEST (Aggregate, MadOutlierFilterExcludesSingleGlitchFromMedian)
+{
+    using namespace vstdelayest::analysis;
+    // 7 clean samples around 38 ms + 1 stray +200 ms glitch.
+    const std::vector<std::pair<int, double>> samples {
+        { 80, 36.0 }, { 80, 37.0 }, { 80, 38.0 }, { 80, 38.0 },
+        { 80, 39.0 }, { 80, 39.0 }, { 80, 40.0 }, { 80, 238.0 }
+    };
+    const auto agg = aggregateArticulation (samples);
+    ASSERT_EQ (agg.perVelocity.size(), 1u);
+
+    const auto& b = agg.perVelocity[0];
+    EXPECT_EQ   (b.n,            8);
+    EXPECT_EQ   (b.inlierCount,  7);
+    EXPECT_EQ   (b.outlierCount, 1);
+    ASSERT_EQ   (b.outlierValues.size(), 1u);
+    EXPECT_NEAR (b.outlierValues[0], 238.0, 1e-9);
+    // Median of the 7 inliers {36, 37, 38, 38, 39, 39, 40} is exactly 38.0.
+    EXPECT_NEAR (b.medianMs, 38.0, 1e-9);
+
+    EXPECT_EQ   (agg.totalN,              8);
+    EXPECT_EQ   (agg.overallInlierCount,  7);
+    EXPECT_EQ   (agg.overallOutlierCount, 1);
+    EXPECT_NEAR (agg.overallMedianMs,     38.0, 1e-9);
+
+    const auto rec = computeRecommendation (agg);
+    EXPECT_EQ (rec.recommendedTrackDelayMs, -38);
+    EXPECT_EQ (rec.outlierCount, 1);
+    ASSERT_FALSE (rec.warnings.empty());
+    EXPECT_NE (rec.warnings.front().find ("1 outlier filtered"), std::string::npos);
+}
+
+TEST (Aggregate, TukeyAndZeroIqrFallbackHandleZeroMadWithoutOverFiltering)
+{
+    using namespace vstdelayest::analysis;
+
+    // MAD == 0, IQR > 0: 5 identical values at 38, two near 40, plus one 180 ms glitch.
+    // Raw median = 38, absDevs = {0,0,0,0,0,2,2,142} -> MAD = 0, Q1 = 38, Q3 = 40, IQR = 2.
+    // 40 is within +/-5 ms and inside [35, 43]; 180 is outside fence and > 5 ms -> flagged.
+    {
+        const std::vector<std::pair<int, double>> samples {
+            { 80, 38.0 }, { 80, 38.0 }, { 80, 38.0 }, { 80, 38.0 },
+            { 80, 38.0 }, { 80, 40.0 }, { 80, 40.0 }, { 80, 180.0 }
+        };
+        const auto agg = aggregateArticulation (samples);
+        EXPECT_EQ   (agg.overallOutlierCount, 1);
+        EXPECT_EQ   (agg.overallInlierCount,  7);
+        EXPECT_NEAR (agg.overallMedianMs,     38.0, 1e-9);
+    }
+
+    // MAD == 0 and IQR == 0 with a genuine extreme glitch (> 5 ms): only the glitch is flagged.
+    {
+        const std::vector<std::pair<int, double>> samples {
+            { 80, 38.0 }, { 80, 38.0 }, { 80, 38.0 },
+            { 80, 38.0 }, { 80, 38.0 }, { 80, 238.0 }
+        };
+        const auto agg = aggregateArticulation (samples);
+        EXPECT_EQ   (agg.overallOutlierCount, 1);
+        EXPECT_EQ   (agg.overallInlierCount,  5);
+        EXPECT_NEAR (agg.overallMedianMs,     38.0, 1e-9);
+    }
+
+    // MAD == 0 and IQR == 0 with a tiny 3 ms jitter (<= 5 ms): zero points flagged.
+    {
+        const std::vector<std::pair<int, double>> samples {
+            { 80, 38.0 }, { 80, 38.0 }, { 80, 38.0 },
+            { 80, 38.0 }, { 80, 38.0 }, { 80, 41.0 }
+        };
+        const auto agg = aggregateArticulation (samples);
+        EXPECT_EQ (agg.overallOutlierCount, 0);
+        EXPECT_EQ (agg.overallInlierCount,  6);
+    }
+}
+
+TEST (Aggregate, TightClustersSmallNAndBimodalDataAreNotOverFiltered)
+{
+    using namespace vstdelayest::analysis;
+
+    // Tight cluster with tiny MAD (0.1 ms) and one point 1.4 ms away (within +/-5 ms).
+    {
+        const std::vector<std::pair<int, double>> tight {
+            { 80, 38.0 }, { 80, 38.1 }, { 80, 38.2 }, { 80, 38.1 },
+            { 80, 38.0 }, { 80, 38.1 }, { 80, 38.2 }, { 80, 39.5 }
+        };
+        const auto agg = aggregateArticulation (tight);
+        EXPECT_EQ (agg.overallOutlierCount, 0);
+        EXPECT_EQ (agg.overallInlierCount,  8);
+    }
+
+    // Small bucket (n = 3 < 4): never rejects outliers.
+    {
+        const std::vector<std::pair<int, double>> smallN {
+            { 80, 38.0 }, { 80, 39.0 }, { 80, 200.0 }
+        };
+        const auto agg = aggregateArticulation (smallN);
+        EXPECT_EQ (agg.overallOutlierCount, 0);
+        EXPECT_EQ (agg.overallInlierCount,  3);
+    }
+
+    // Legitimate bimodal data (two velocity layers pooled): zero points flagged.
+    {
+        const std::vector<std::pair<int, double>> bimodal {
+            { 40,  55.0 }, { 40,  55.0 }, { 40,  55.0 }, { 40,  55.0 },
+            { 110, 25.0 }, { 110, 25.0 }, { 110, 25.0 }, { 110, 25.0 }
+        };
+        const auto agg = aggregateArticulation (bimodal);
+        EXPECT_EQ (agg.overallOutlierCount, 0);
+        EXPECT_EQ (agg.overallInlierCount,  8);
+    }
+}
+
+// ── Distribution-free 95% median CI & quality flags ──────────────────────────
+
+TEST (Aggregate, Exact95PercentMedianCiAndFlagsAcrossSampleSizes)
+{
+    using namespace vstdelayest::analysis;
+
+    auto makeSeq = [] (int count, double step = 1.0, double base = 10.0)
+    {
+        std::vector<std::pair<int, double>> v;
+        v.reserve (static_cast<std::size_t> (count));
+        for (int i = 0; i < count; ++i)
+            v.emplace_back (80, base + static_cast<double> (i) * step);
+        return v;
+    };
+
+    // n = 3: [sorted[0], sorted[2]], lowSampleCount = true
+    {
+        const auto agg = aggregateArticulation (makeSeq (3, 1.0, 30.0));
+        EXPECT_NEAR (agg.overallCi95LowMs,  30.0, 1e-9);
+        EXPECT_NEAR (agg.overallCi95HighMs, 32.0, 1e-9);
+        EXPECT_TRUE  (agg.lowSampleCount);
+        EXPECT_FALSE (agg.wideConfidenceInterval);
+
+        const auto rec = computeRecommendation (agg);
+        EXPECT_TRUE (rec.lowSampleCount);
+        ASSERT_FALSE (rec.warnings.empty());
+        EXPECT_EQ (rec.warnings.front(), "low n (3)");
+    }
+
+    // n = 5: [sorted[0], sorted[4]], lowSampleCount = false
+    {
+        const auto agg = aggregateArticulation (makeSeq (5, 1.0, 30.0));
+        EXPECT_NEAR  (agg.overallCi95LowMs,  30.0, 1e-9);
+        EXPECT_NEAR  (agg.overallCi95HighMs, 34.0, 1e-9);
+        EXPECT_FALSE (agg.lowSampleCount);
+        EXPECT_FALSE (agg.wideConfidenceInterval);
+    }
+
+    // n = 6: P(Bin(6,0.5) <= 0) = 1/64 <= 0.025 -> [sorted[0], sorted[5]]
+    {
+        const auto agg = aggregateArticulation (makeSeq (6, 1.0, 30.0));
+        EXPECT_NEAR  (agg.overallCi95LowMs,  30.0, 1e-9);
+        EXPECT_NEAR  (agg.overallCi95HighMs, 35.0, 1e-9);
+        EXPECT_FALSE (agg.lowSampleCount);
+    }
+
+    // n = 10: P(Bin(10,0.5) <= 1) = 11/1024 <= 0.025 -> [sorted[1], sorted[8]]
+    {
+        const auto agg = aggregateArticulation (makeSeq (10, 1.0, 30.0));
+        EXPECT_NEAR (agg.overallCi95LowMs,  31.0, 1e-9);
+        EXPECT_NEAR (agg.overallCi95HighMs, 38.0, 1e-9);
+    }
+
+    // n = 30: P(Bin(30,0.5) <= 9) = 0.0214 <= 0.025 -> [sorted[9], sorted[20]]
+    {
+        const auto agg = aggregateArticulation (makeSeq (30, 0.5, 20.0));
+        EXPECT_NEAR (agg.overallCi95LowMs,  20.0 + 9 * 0.5,  1e-9);
+        EXPECT_NEAR (agg.overallCi95HighMs, 20.0 + 20 * 0.5, 1e-9);
+        EXPECT_NEAR (agg.overallCi95WidthMs(), 5.5, 1e-9);
+        EXPECT_FALSE (agg.wideConfidenceInterval);
+    }
+
+    // n = 100 (continuity-corrected normal approximation):
+    // floor(49.5 - 1.96 * 10 / 2) = floor(39.7) = 39 -> [sorted[39], sorted[60]]
+    {
+        const auto agg = aggregateArticulation (makeSeq (100, 0.25, 10.0));
+        EXPECT_NEAR (agg.overallCi95LowMs,  10.0 + 39 * 0.25, 1e-9);
+        EXPECT_NEAR (agg.overallCi95HighMs, 10.0 + 60 * 0.25, 1e-9);
+    }
+
+    // Wide CI (> 15 ms): n = 6 spanning 20..44 ms -> CI width = 24 ms -> flagged
+    {
+        const auto agg = aggregateArticulation (makeSeq (6, 4.8, 20.0));
+        EXPECT_NEAR (agg.overallCi95WidthMs(), 24.0, 1e-9);
+        EXPECT_TRUE (agg.wideConfidenceInterval);
+
+        const auto rec = computeRecommendation (agg);
+        EXPECT_TRUE (rec.wideConfidenceInterval);
+        ASSERT_FALSE (rec.warnings.empty());
+        EXPECT_NE (rec.warnings.front().find ("wide CI"), std::string::npos);
+        EXPECT_NE (rec.warnings.front().find ("12 ms"),   std::string::npos);
+    }
+}
+
+TEST (Aggregate, SkipsNonFiniteSamplesSafely)
+{
+    using namespace vstdelayest::analysis;
+    const double nanVal = std::numeric_limits<double>::quiet_NaN();
+    const double infVal = std::numeric_limits<double>::infinity();
+
+    const std::vector<std::pair<int, double>> samples {
+        { 80, 40.0 }, { 80, nanVal }, { 80, 42.0 }, { 80, infVal },
+        { 80, 41.0 }, { 80, -infVal }, { 80, 43.0 }, { 80, 44.0 }
+    };
+    const auto agg = aggregateArticulation (samples);
+    EXPECT_EQ (agg.totalN, 5);
+    EXPECT_EQ (agg.overallInlierCount, 5);
+    EXPECT_NEAR (agg.overallMedianMs, 42.0, 1e-9);
+    EXPECT_TRUE (std::isfinite (agg.overallCi95LowMs));
+    EXPECT_TRUE (std::isfinite (agg.overallCi95HighMs));
+
+    const auto onlyNonFinite = aggregateArticulation ({ { 80, nanVal }, { 80, infVal } });
+    EXPECT_EQ (onlyNonFinite.totalN, 0);
+    EXPECT_TRUE (onlyNonFinite.perVelocity.empty());
+}
+
+// ── Multi-axis spread detection ──────────────────────────────────────────────
+
+TEST (Aggregate, DetectsPitchRegisterSpreadOver10Ms)
+{
+    using namespace vstdelayest::analysis;
+
+    std::vector<ArticulationSample> samples;
+    // Low register (< C3 / 48) around 92 ms; High register (>= C5 / 72) around 74 ms.
+    for (int note : { 36, 40, 44 })
+        samples.push_back ({ 80, 92.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
+    for (int note : { 72, 76, 80 })
+        samples.push_back ({ 80, 74.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
+
+    const auto agg = aggregateArticulationSamples (samples);
+    ASSERT_EQ   (agg.axisSpreadWarnings.size(), 1u);
+    EXPECT_EQ   (agg.axisSpreadWarnings[0].axis, "pitch_register");
+    EXPECT_NEAR (agg.axisSpreadWarnings[0].spreadMs, 18.0, 1e-9);
+    EXPECT_NE   (agg.axisSpreadWarnings[0].description.find ("Pitch register spread: 18 ms"),
+                 std::string::npos);
+
+    const auto rec = computeRecommendation (agg);
+    bool foundWarning = false;
+    for (const auto& w : rec.warnings)
+        if (w.find ("Pitch register spread") != std::string::npos)
+            foundWarning = true;
+    EXPECT_TRUE (foundWarning);
+}
+
+TEST (Aggregate, DetectsPitchRegisterMidpointFallbackWithinSingleBand)
+{
+    using namespace vstdelayest::analysis;
+
+    // All notes inside Mid (48..71), spanning 20 semitones (>= 12).
+    std::vector<ArticulationSample> samples {
+        { 80, 90.0, 48, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 90.0, 50, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 72.0, 66, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 72.0, 68, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+    };
+
+    const auto agg = aggregateArticulationSamples (samples);
+    ASSERT_EQ   (agg.axisSpreadWarnings.size(), 1u);
+    EXPECT_EQ   (agg.axisSpreadWarnings[0].axis, "pitch_register");
+    EXPECT_NEAR (agg.axisSpreadWarnings[0].spreadMs, 18.0, 1e-9);
+}
+
+TEST (Aggregate, DetectsLegatoDirectionAndIntervalSpread)
+{
+    using namespace vstdelayest::analysis;
+
+    // Ascending small intervals (1-2 st) ~ 74 ms, descending wide intervals (8+ st) ~ 94 ms.
+    std::vector<ArticulationSample> samples {
+        { 80, 74.0, 62, 60, std::nullopt, std::nullopt, std::nullopt },  // +2 st (Asc, Small)
+        { 80, 74.0, 61, 60, std::nullopt, std::nullopt, std::nullopt },  // +1 st (Asc, Small)
+        { 80, 94.0, 50, 60, std::nullopt, std::nullopt, std::nullopt },  // -10 st (Desc, Wide)
+        { 80, 94.0, 52, 60, std::nullopt, std::nullopt, std::nullopt },  // -8 st (Desc, Wide)
+    };
+
+    const auto agg = aggregateArticulationSamples (samples);
+    bool foundDir = false;
+    bool foundInt = false;
+    for (const auto& w : agg.axisSpreadWarnings)
+    {
+        if (w.axis == "legato_direction")
+        {
+            foundDir = true;
+            EXPECT_NEAR (w.spreadMs, 20.0, 1e-9);
+        }
+        if (w.axis == "legato_interval")
+        {
+            foundInt = true;
+            EXPECT_NEAR (w.spreadMs, 20.0, 1e-9);
+        }
+    }
+    EXPECT_TRUE (foundDir);
+    EXPECT_TRUE (foundInt);
+}
+
+TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
+{
+    using namespace vstdelayest::analysis;
+
+    // CC1 spread = 15 ms, CC11 spread = 12 ms -> both warned.
+    {
+        std::vector<ArticulationSample> samples {
+            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64 },
+            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64 },
+            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127 },
+            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127 },
+        };
+        const auto agg = aggregateArticulationSamples (samples);
+        bool foundCc1  = false;
+        bool foundCc11 = false;
+        for (const auto& w : agg.axisSpreadWarnings)
+        {
+            if (w.axis == "cc1")  foundCc1  = true;
+            if (w.axis == "cc11") foundCc11 = true;
+        }
+        EXPECT_TRUE (foundCc1);
+        EXPECT_TRUE (foundCc11);
+    }
+
+    // Spread <= 10 ms across all axes -> zero warnings.
+    {
+        std::vector<ArticulationSample> samples {
+            { 80, 80.0, 40, 38, std::nullopt,  40,  64 },  // Low, Asc, Small, CC1=40, CC11=64
+            { 80, 84.0, 42, 40, std::nullopt,  40,  64 },
+            { 80, 88.0, 76, 86, std::nullopt, 120, 127 },  // High, Desc, Wide, CC1=120, CC11=127
+            { 80, 90.0, 78, 88, std::nullopt, 120, 127 },
+        };
+        // Max spread between groups is 89 - 82 = 7 ms <= 10 ms.
+        const auto agg = aggregateArticulationSamples (samples);
+        EXPECT_TRUE (agg.axisSpreadWarnings.empty());
+    }
+}

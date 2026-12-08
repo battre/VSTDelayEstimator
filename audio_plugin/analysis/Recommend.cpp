@@ -48,6 +48,32 @@ Recommendation computeRecommendation (const ArticulationAggregate& agg,
             rec.recommendedTrackDelayMsByVelocity.emplace (
                 b.velocity, negateAndRoundToMs (b.medianMs));
     }
+
+    rec.ci95LowMs              = agg.overallCi95LowMs;
+    rec.ci95HighMs             = agg.overallCi95HighMs;
+    rec.outlierCount           = agg.overallOutlierCount;
+    rec.lowSampleCount         = agg.lowSampleCount;
+    rec.wideConfidenceInterval = agg.wideConfidenceInterval;
+
+    if (agg.lowSampleCount)
+        rec.warnings.push_back ("low n (" + std::to_string (agg.overallInlierCount) + ")");
+
+    if (agg.wideConfidenceInterval)
+    {
+        const long halfWidth = std::lround (agg.overallCi95WidthMs() * 0.5);
+        rec.warnings.push_back ("wide CI (\xc2\xb1" + std::to_string (halfWidth) + " ms)");
+    }
+
+    if (agg.overallOutlierCount > 0)
+    {
+        rec.warnings.push_back (
+            std::to_string (agg.overallOutlierCount)
+            + (agg.overallOutlierCount == 1 ? " outlier filtered" : " outliers filtered"));
+    }
+
+    for (const auto& w : agg.axisSpreadWarnings)
+        rec.warnings.push_back (w.description);
+
     return rec;
 }
 

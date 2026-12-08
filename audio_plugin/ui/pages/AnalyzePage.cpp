@@ -61,9 +61,11 @@ constexpr int kColDir        = 7;
 constexpr int kColN          = 8;
 constexpr int kColMedian     = 9;
 constexpr int kColIqr        = 10;
-constexpr int kColRec        = 11;
-constexpr int kColManualAvg  = 12;
-constexpr int kColManualN    = 13;
+constexpr int kColCi95       = 11;
+constexpr int kColRec        = 12;
+constexpr int kColManualAvg  = 13;
+constexpr int kColManualN    = 14;
+constexpr int kColNotes      = 15;
 
 // ── Schema → measure-detector config translators ───────────────────────────
 //
@@ -407,9 +409,11 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     header.addColumn ("N",                kColN,         50);
     header.addColumn ("Median (ms)",      kColMedian,   100);
     header.addColumn ("IQR (ms)",         kColIqr,       90);
+    header.addColumn ("95% CI (ms)",      kColCi95,     110);
     header.addColumn ("Recommended (ms)", kColRec,      130);
     header.addColumn ("Manual avg (ms)",  kColManualAvg, 120);
     header.addColumn ("Manual N",         kColManualN,    70);
+    header.addColumn ("Notes",            kColNotes,    280);
 
     table.setColour (juce::ListBox::backgroundColourId, theme::surface());
     table.setHeaderHeight (24);
@@ -850,7 +854,7 @@ public:
         using GroupKey = std::tuple<std::string, int, int, int, std::string, int, int>;
         struct GroupValue
         {
-            std::vector<double> metrics;
+            std::vector<analysis::ArticulationSample> samples;
             std::vector<double> manualAnchorMs;
             std::optional<int>  velocity;
             std::optional<int>  cc1;
@@ -860,14 +864,14 @@ public:
             std::optional<std::string> direction;
         };
         std::map<GroupKey, GroupValue> groups;
-        std::unordered_map<std::string, std::vector<std::pair<int, double>>> samplesPerArt;
+        std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> samplesPerArt;
         // Parallel bucket: every cell's metric computed strictly from
         // the article-config detector results (i.e. with no page-level
         // overrides applied), keyed by articulation.  Used to build a
         // separate per-article recommendation log line + the write-back
         // value, so the persistent YAML reflects what's actually on
         // disk under `metrics.*_onset_ms`.
-        std::unordered_map<std::string, std::vector<std::pair<int, double>>> samplesPerArtArticle;
+        std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> samplesPerArtArticle;
 
         // ── Phase 2: parallel per-cell processing ─────────────────────
         //
@@ -898,6 +902,10 @@ public:
             std::optional<double> manualAnchorMs;
             std::string   articulationKey;
             int           velocity { 0 };
+            int           cellNote { 0 };
+            std::optional<int>        cellStartNote;
+            std::optional<int>        cellCc1;
+            std::optional<int>        cellCc11;
             std::optional<int>        groupNote;
             std::optional<int>        groupNoteStart;
             std::optional<std::string> groupDirection;
@@ -1239,6 +1247,10 @@ public:
                 result.manualAnchorMs  = m->manualAnchorMs;
                 result.articulationKey = parsed->articulationKey;
                 result.velocity        = parsed->velocity;
+                result.cellNote        = parsed->note;
+                result.cellStartNote   = parsed->startNote;
+                result.cellCc1         = parsed->cc1;
+                result.cellCc11        = parsed->cc11;
                 if (parent.input.byVel)  result.groupVelocity = parsed->velocity;
                 if (parent.input.byCc1
                     && parsed->cc1.has_value())  result.groupCc1  = parsed->cc1;
@@ -1293,7 +1305,14 @@ public:
             if (r.missing) ++out.missing;
             if (! r.contributed) continue;
             auto& g = groups[r.key];
-            g.metrics.push_back (r.metric);
+            analysis::ArticulationSample sample;
+            sample.velocity      = r.velocity;
+            sample.ms            = r.metric;
+            sample.midiNote      = r.cellNote;
+            sample.startMidiNote = r.cellStartNote;
+            sample.cc1           = r.cellCc1;
+            sample.cc11          = r.cellCc11;
+            g.samples.push_back (sample);
             if (r.manualAnchorMs.has_value())
                 g.manualAnchorMs.push_back (*r.manualAnchorMs);
             if (r.groupVelocity .has_value()) g.velocity  = r.groupVelocity;
@@ -1302,9 +1321,13 @@ public:
             if (r.groupNote     .has_value()) g.note      = r.groupNote;
             if (r.groupNoteStart.has_value()) g.noteStart = r.groupNoteStart;
             if (r.groupDirection.has_value()) g.direction = r.groupDirection;
-            samplesPerArt[r.articulationKey].emplace_back (r.velocity, r.metric);
+            samplesPerArt[r.articulationKey].push_back (sample);
             if (r.hasArticleMetric)
-                samplesPerArtArticle[r.articulationKey].emplace_back (r.velocity, r.articleMetric);
+            {
+                auto artSample = sample;
+                artSample.ms = r.articleMetric;
+                samplesPerArtArticle[r.articulationKey].push_back (artSample);
+            }
         }
 
         // Build perArticulation (page-override view → drives the
@@ -1319,7 +1342,7 @@ public:
             const auto it = samplesPerArt.find (key);
             if (it != samplesPerArt.end() && ! it->second.empty())
             {
-                const auto agg = analysis::aggregateArticulation (it->second);
+                const auto agg = analysis::aggregateArticulationSamples (it->second);
                 ar.totalN = agg.totalN;
                 ar.rec    = analysis::computeRecommendation (agg);
             }
@@ -1331,7 +1354,7 @@ public:
             const auto itA = samplesPerArtArticle.find (key);
             if (itA != samplesPerArtArticle.end() && ! itA->second.empty())
             {
-                const auto agg = analysis::aggregateArticulation (itA->second);
+                const auto agg = analysis::aggregateArticulationSamples (itA->second);
                 arArt.totalN = agg.totalN;
                 arArt.rec    = analysis::computeRecommendation (agg);
             }
@@ -1361,15 +1384,21 @@ public:
             r.noteStart        = g.noteStart;
             r.direction        = g.direction;
 
-            std::vector<std::pair<int, double>> pairs;
-            pairs.reserve (g.metrics.size());
-            for (const auto v : g.metrics) pairs.emplace_back (0, v);
-            const auto agg = analysis::aggregateArticulation (pairs);
+            const auto agg = analysis::aggregateArticulationSamples (g.samples);
             const auto rec = analysis::computeRecommendation (agg);
             r.totalN             = agg.totalN;
             r.medianMs           = agg.overallMedianMs;
             r.iqrMs              = agg.overallIqrMs();
+            r.ci95LowMs          = agg.overallCi95LowMs;
+            r.ci95HighMs         = agg.overallCi95HighMs;
             r.recommendedDelayMs = rec.recommendedTrackDelayMs;
+            if (! rec.warnings.empty())
+            {
+                juce::StringArray parts;
+                for (const auto& w : rec.warnings)
+                    parts.add (juce::String::fromUTF8 (w.c_str()));
+                r.notes = parts.joinIntoString ("; ");
+            }
             if (! g.manualAnchorMs.empty())
             {
                 double sum = 0.0;
@@ -1828,6 +1857,13 @@ void AnalyzePage::writeRecommendations()
                                 + app::utf8 (u8" — articulation config: recommended_track_delay_ms = ")
                                 + juce::String (arArt.rec.recommendedTrackDelayMs)
                                 + " (written to YAML)");
+            if (! arArt.rec.warnings.empty())
+            {
+                juce::StringArray parts;
+                for (const auto& w : arArt.rec.warnings)
+                    parts.add (juce::String::fromUTF8 (w.c_str()));
+                log.appendLine ("  notes: " + parts.joinIntoString ("; "));
+            }
             // Only emit the second line when the page overrides
             // actually produced a different recommendation; otherwise
             // the log would be noisy with duplicates.
@@ -1969,6 +2005,11 @@ void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
                           justify = juce::Justification::centredRight; break;
         case kColIqr:     text = r.totalN > 0 ? fmtMs (r.iqrMs) : juce::String();
                           justify = juce::Justification::centredRight; break;
+        case kColCi95:    text = r.totalN > 0
+                              ? (juce::String (r.ci95LowMs, 1) + app::utf8 (u8"–")
+                                 + juce::String (r.ci95HighMs, 1))
+                              : juce::String();
+                          justify = juce::Justification::centredRight; break;
         case kColRec:     text = r.totalN > 0 ? juce::String (r.recommendedDelayMs)
                                                   : juce::String();
                           justify = juce::Justification::centredRight; break;
@@ -1981,6 +2022,11 @@ void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
             if (r.manualN > 0)
                 text = juce::String (r.manualN);
             justify = juce::Justification::centredRight;
+            break;
+        case kColNotes:
+            text = r.notes;
+            if (text.isNotEmpty())
+                g.setColour (theme::accent());
             break;
         default: break;
     }

@@ -95,6 +95,8 @@ private:
         int                     totalN          { 0 };
         double                  medianMs        { 0.0 };
         double                  iqrMs           { 0.0 };
+        double                  ci95LowMs       { 0.0 };
+        double                  ci95HighMs      { 0.0 };
         int                     recommendedDelayMs { 0 };
         /** Mean of the per-cell manual anchors in this group, in ms
          *  relative to the cell anchor (note 2 for legato, note 1
@@ -102,6 +104,9 @@ private:
          *  anchor set. */
         std::optional<double>   manualAvgMs;
         int                     manualN          { 0 };
+        /** Joined diagnostic warnings (low n, wide CI, filtered outliers,
+         *  multi-axis spread > 10 ms). */
+        juce::String            notes;
     };
 
     // ── TableListBoxModel ────────────────────────────────────────────────────
