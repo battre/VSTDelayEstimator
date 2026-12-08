@@ -1015,7 +1015,12 @@ public:
                     for (int ch = 0; ch < cc->audio.getNumChannels(); ++ch)
                         mono.addFrom (0, 0, cc->audio, ch, 0, cc->audio.getNumSamples(),
                                        1.0f / static_cast<float> (cc->audio.getNumChannels()));
-                    analysis::YinPitchDetector det;
+                    const int minMidi = parsed->startNote.has_value()
+                                            ? std::min (*parsed->startNote, parsed->note)
+                                            : parsed->note;
+                    const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
+                        minMidi, cc->sampleRate);
+                    analysis::YinPitchDetector det (yinWindow);
                     const int hopSamples = std::max (1, (10 * cc->sampleRate) / 1'000);
                     cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
                 };
@@ -1177,14 +1182,7 @@ public:
                         if (cc->pitchFrames.empty()
                             && *parent.input.sustainKind == measure::SustainOnsetDetectorKind::PitchArrival)
                         {
-                            juce::AudioBuffer<float> mono (1, cc->audio.getNumSamples());
-                            mono.clear();
-                            for (int ch = 0; ch < cc->audio.getNumChannels(); ++ch)
-                                mono.addFrom (0, 0, cc->audio, ch, 0, cc->audio.getNumSamples(),
-                                               1.0f / static_cast<float> (cc->audio.getNumChannels()));
-                            analysis::YinPitchDetector det;
-                            const int hopSamples = std::max (1, (10 * cc->sampleRate) / 1'000);
-                            cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
+                            ensurePitchFrames (cc);
                         }
                         if (shouldExit()) return;
                         if (const auto ms = AnalyzePage::recomputeSustainOnsetMs (
@@ -1206,17 +1204,10 @@ public:
                     {
                         if (cc->pitchFrames.empty())
                         {
-                            // YIN on the mono fold — the slow path.  Each
-                            // cell key is unique so we're the only writer
-                            // to this `cc->pitchFrames`; no lock needed.
-                            juce::AudioBuffer<float> mono (1, cc->audio.getNumSamples());
-                            mono.clear();
-                            for (int ch = 0; ch < cc->audio.getNumChannels(); ++ch)
-                                mono.addFrom (0, 0, cc->audio, ch, 0, cc->audio.getNumSamples(),
-                                               1.0f / static_cast<float> (cc->audio.getNumChannels()));
-                            analysis::YinPitchDetector det;
-                            const int hopSamples = std::max (1, (10 * cc->sampleRate) / 1'000);
-                            cc->pitchFrames = det.analyse (mono, cc->sampleRate, hopSamples);
+                            // YIN on the mono fold.  Each cell key is unique so
+                            // we're the only writer to this `cc->pitchFrames`;
+                            // no lock needed.
+                            ensurePitchFrames (cc);
                         }
                         if (shouldExit()) return;
                         if (const auto ms = AnalyzePage::recomputeLegatoOnsetMs (

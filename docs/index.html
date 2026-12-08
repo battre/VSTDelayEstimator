@@ -1034,9 +1034,12 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     <p>
       <strong>Use when</strong> note 2 settles cleanly and you want the
       stabilisation event.  <strong>Reports stabilisation, not
-      transition</strong> — there's inherent latency from the YIN
-      window (about 20 ms at 48 kHz with the default 2048-sample
-      analysis) plus the sustain hold.
+      transition</strong> — YIN frame timestamps are lag-compensated to
+      the true midpoint of the compared windows (eliminating
+      pitch-dependent early bias on low notes), and the analysis window
+      widens automatically for bass pitches down to A0 (~23.4 Hz at
+      48 kHz), though there is still inherent latency from the sustain
+      hold.
     </p>
     <p>
       <em>Reading the chart:</em> the solid pink line marks the
@@ -1408,9 +1411,13 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
        aggregate.  Some libraries play the first hit louder or longer
        than subsequent ones; warming up filters that out.</p>
     <p><strong>YIN</strong> — a pitch-detection algorithm (de
-       Cheveigné &amp; Kawahara, 2002).  The app uses it for every
-       pitch-based detector and exposes the resulting trace in the
-       cell inspector.</p>
+       Cheveigné &amp; Kawahara, 2002), accelerated with O(<em>W</em>
+       log <em>W</em>) FFT cross-correlation.  Frame timestamps are
+       lag-compensated to the true window midpoint so low notes don't
+       read early, and the window size adapts automatically down to
+       bass/contrabass range (A0, ~23.4 Hz at 48 kHz).  The app uses it
+       for every pitch-based detector and exposes the resulting trace in
+       the cell inspector.</p>
     <p><strong>RMS</strong> — root-mean-square amplitude over a short
        window.  Smooths the raw waveform into an envelope so
        derivatives behave nicely.</p>

@@ -522,15 +522,14 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
             for (int ch = 0; ch < a.audio.getNumChannels(); ++ch)
                 monoForPitch.addFrom (0, 0, a.audio, ch, 0, a.audio.getNumSamples(),
                                          1.0f / static_cast<float> (channels));
-            // Use the SAME 512-sample window the pitch lane already
-            // computes (via the separate `pitchFrames` member below).
-            // The 2048-sample default smooths the signal over ~46 ms,
-            // which straddles a typical legato slide and makes YIN lock
-            // onto subharmonics during the transition.  The shorter
-            // window keeps the detector aligned with what the user sees
-            // on the pitch chart.
-            constexpr int kLegatoYinWindow = 512;
-            analysis::YinPitchDetector det (kLegatoYinWindow);
+            // Use the same adaptive window floor (512 samples for treble,
+            // scaling up automatically for bass/contrabass notes down to A0)
+            // as the pitch lane below so the detector stays aligned with what
+            // the user sees on the pitch chart.
+            const int minMidi = std::min (a.note1MidiNote, a.note2MidiNote);
+            const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
+                minMidi, a.sampleRate, /*minWindowSize*/ 512);
+            analysis::YinPitchDetector det (yinWindow);
             const int hopSamples = std::max (1, (10 * a.sampleRate) / 1'000);
             a.pitchFramesForLegato = det.analyse (monoForPitch, a.sampleRate, hopSamples);
 
@@ -568,7 +567,9 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
             for (int ch = 0; ch < a.audio.getNumChannels(); ++ch)
                 monoForPitch.addFrom (0, 0, a.audio, ch, 0, a.audio.getNumSamples(),
                                          1.0f / static_cast<float> (channels));
-            analysis::YinPitchDetector det;
+            const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
+                a.note2MidiNote, a.sampleRate);
+            analysis::YinPitchDetector det (yinWindow);
             const int hopSamples = std::max (1, (10 * a.sampleRate) / 1'000);
             const auto sustainPitchFrames = det.analyse (monoForPitch, a.sampleRate, hopSamples);
             const float levelDbfs = static_cast<float> (sustainLevelDbfs.value_or (0.0));
@@ -748,16 +749,14 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
         for (int ch = 0; ch < a.audio.getNumChannels(); ++ch)
             mono.addFrom (0, 0, a.audio, ch, 0, a.audio.getNumSamples(),
                            1.0f / static_cast<float> (channels));
-        // Inspection-grade YIN: drop the window from 2048 (≈42 ms @ 48 kHz)
-        // to 512 (~10.7 ms) so the confidence curve doesn't lead the
-        // audio by half a window.  Side effect — pitch tracking under
-        // ~187 Hz becomes unreliable; that's an acceptable trade for
-        // visual alignment in a short-articulation inspector since
-        // those low frequencies don't need pitch arrival anyway.  The
-        // measurement pipeline (Strategies.cpp) keeps the larger
-        // default window where low-note legato accuracy matters.
-        constexpr int kInspectorYinWindow = 512;
-        analysis::YinPitchDetector det (kInspectorYinWindow);
+        // Inspection-grade YIN: start from a 512-sample floor for sharp visual
+        // alignment on mid/high pitches, and automatically widen to 1024/2048/
+        // 4096 for lower notes (down to A0 = 27.5 Hz) so bass instruments still
+        // track cleanly.  Timestamps are lag-compensated to frameStart + (W+τ)/2.
+        const int minMidi = std::min (a.note1MidiNote, a.note2MidiNote);
+        const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
+            minMidi, a.sampleRate, /*minWindowSize*/ 512);
+        analysis::YinPitchDetector det (yinWindow);
         const int hop = static_cast<int> ((kRmsHopMs / 1000.0) * a.sampleRate);
         a.pitchFrames = det.analyse (mono, a.sampleRate, hop);
     }

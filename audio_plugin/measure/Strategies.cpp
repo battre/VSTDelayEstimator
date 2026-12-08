@@ -273,7 +273,9 @@ public:
             for (int ch = 0; ch < audio.getNumChannels(); ++ch)
                 mono.addFrom (0, 0, audio, ch, 0, audio.getNumSamples(),
                                 1.0f / static_cast<float> (std::max (1, audio.getNumChannels())));
-            analysis::YinPitchDetector det;
+            const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
+                prepared.targetMidiNote, sr);
+            analysis::YinPitchDetector det (yinWindow);
             pitchFrames = det.analyse (mono, sr, msToSamples (10, sr));
         }
 
@@ -373,7 +375,10 @@ public:
                 mono.addFrom (0, 0, audio, ch, 0, audio.getNumSamples(),
                                1.0f / static_cast<float> (audio.getNumChannels()));
 
-            analysis::YinPitchDetector det;
+            const int minMidi = std::min (prepared.note1MidiNote, prepared.targetMidiNote);
+            const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
+                minMidi, sr);
+            analysis::YinPitchDetector det (yinWindow);
             const auto frames = det.analyse (mono, sr, msToSamples (10, sr));
             const double noteOnTimeS = static_cast<double> (reference) / sr;
 
