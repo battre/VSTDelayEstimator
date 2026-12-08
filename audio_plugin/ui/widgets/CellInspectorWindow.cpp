@@ -150,7 +150,8 @@ struct StftSeries
 };
 
 StftSeries computeStftSeries (const juce::AudioBuffer<float>& audio,
-                                int sampleRate)
+                                int sampleRate,
+                                int searchStartSample = 0)
 {
     constexpr int kFftSize  = 1024;
     constexpr int kHopSize  = 256;
@@ -166,6 +167,19 @@ StftSeries computeStftSeries (const juce::AudioBuffer<float>& audio,
     for (int ch = 0; ch < audio.getNumChannels(); ++ch)
         mono.addFrom (0, 0, audio, ch, 0, audio.getNumSamples(), 1.0f / static_cast<float> (channels));
 
+    const auto* x = mono.getReadPointer (0);
+    const int numSamples   = mono.getNumSamples();
+    const int clampedStart = std::clamp (searchStartSample, 0, numSamples);
+    float peakAmp = 0.0f;
+    for (int i = clampedStart; i < numSamples; ++i)
+        peakAmp = std::max (peakAmp, std::abs (x[i]));
+    if (peakAmp < 1.0e-6f)
+        return s;
+    // Match SpectralFlux detectors: normalise by peak absolute amplitude in
+    // the search window before log1p compression for velocity invariance and
+    // pre-roll immunity.
+    const float invPeak = 1.0f / peakAmp;
+
     const int order = juce::roundToInt (std::log2 ((double) kFftSize));
     juce::dsp::FFT fft (order);
     constexpr std::size_t kNumBins = kFftSize / 2u;
@@ -173,10 +187,9 @@ StftSeries computeStftSeries (const juce::AudioBuffer<float>& audio,
     std::vector<float> prevLogMag (kNumBins, 0.0f);
     std::vector<float> currLogMag (kNumBins, 0.0f);
 
-    const auto* x = mono.getReadPointer (0);
     const double halfWinSec = (kFftSize * 0.5) / sampleRate;
     bool first = true;
-    for (int start = 0; start + kFftSize <= mono.getNumSamples(); start += kHopSize)
+    for (int start = 0; start + kFftSize <= numSamples; start += kHopSize)
     {
         for (int n = 0; n < kFftSize; ++n)
         {
@@ -184,18 +197,19 @@ StftSeries computeStftSeries (const juce::AudioBuffer<float>& audio,
                 - 0.5f * std::cos (juce::MathConstants<float>::twoPi
                                           * static_cast<float> (n)
                                           / static_cast<float> (kFftSize - 1));
-            work[static_cast<std::size_t> (n)] = x[start + n] * w;
+            work[static_cast<std::size_t> (n)] = (x[start + n] * invPeak) * w;
         }
         std::fill (work.begin() + kFftSize, work.end(), 0.0f);
         fft.performRealOnlyForwardTransform (work.data());
 
         double frameHfc = 0.0;
+        const float invCoherentGain = 4.0f / static_cast<float> (kFftSize);
         for (std::size_t k = 0; k < kNumBins; ++k)
         {
             const float re = work[2 * k];
             const float im = work[2 * k + 1];
             const float magSq = re * re + im * im;
-            const float mag   = std::sqrt (magSq);
+            const float mag   = std::sqrt (magSq) * invCoherentGain;
             currLogMag[k] = std::log1p (100.0f * mag);
             if (k >= 1)
                 frameHfc += static_cast<double> (k) * static_cast<double> (magSq);
@@ -712,7 +726,7 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
                     ? a.sustainDetectorConfig.rmsPeakFloorDb
                     : static_cast<float> (a.detectorConfig.rmsPeakFloorDb);
                 const float floorLin = peakRms * std::pow (10.0f, floorDb / 20.0f);
-                const double invPeak = a.isSustain ? (1.0 / static_cast<double> (peakRms)) : 1.0;
+                const double invPeak = 1.0 / static_cast<double> (peakRms);
 
                 for (std::size_t i = refFrame + 1; i <= attackEndIdx; ++i)
                 {
@@ -734,7 +748,9 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
 
     // Spectral flux + HFC frame series.
     {
-        auto stft = computeStftSeries (a.audio, a.sampleRate);
+        const int referenceSample = static_cast<int> (
+            std::round (anchorSec * a.sampleRate));
+        auto stft = computeStftSeries (a.audio, a.sampleRate, referenceSample);
         a.stftTimesSec        = std::move (stft.timesSec);
         a.spectralFluxFrames  = std::move (stft.flux);
         a.hfcFrames           = std::move (stft.hfc);

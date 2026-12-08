@@ -460,3 +460,111 @@ TEST (SustainOnsetDetector, PerceptualAttackTimeIgnoresSecondaryBowSwell)
     // secondary crescendo peak.
     EXPECT_LE (std::abs (*pat0 - *pat1), ms (25));
 }
+
+TEST (SustainOnsetDetector, PatAndSpectralFluxPeakAreVelocityInvariant)
+{
+    using namespace vstdelayest::measure;
+
+    const int total  = ms (2'000);
+    const int onset  = ms (300);
+    const int attack = ms (150);
+
+    const auto bufFull = makeLinearSustain (total, onset, attack, 440.0f, 0.8f);
+    const auto bufMid  = makeLinearSustain (total, onset, attack, 440.0f, 0.8f * 0.25f);  // -12 dB
+    const auto bufLow  = makeLinearSustain (total, onset, attack, 440.0f, 0.8f * 0.05f);  // -26 dB
+
+    const float sustFull = measureSustainDbfs (bufFull, ms (1'200), ms (500));
+    const float sustMid  = measureSustainDbfs (bufMid,  ms (1'200), ms (500));
+    const float sustLow  = measureSustainDbfs (bufLow,  ms (1'200), ms (500));
+
+    SustainOnsetDetectorConfig cfg;
+    for (const auto kind : { SustainOnsetDetectorKind::PerceptualAttackTime,
+                             SustainOnsetDetectorKind::SpectralFluxPeak })
+    {
+        SCOPED_TRACE (toString (kind));
+        const auto det  = makeSustainOnsetDetector (kind, cfg);
+        const auto full = det->findOnset (bufFull, {}, 69, 0, total, kSampleRate, sustFull);
+        const auto mid  = det->findOnset (bufMid,  {}, 69, 0, total, kSampleRate, sustMid);
+        const auto low  = det->findOnset (bufLow,  {}, 69, 0, total, kSampleRate, sustLow);
+
+        ASSERT_TRUE (full.has_value());
+        ASSERT_TRUE (mid.has_value());
+        ASSERT_TRUE (low.has_value());
+        EXPECT_EQ (*mid, *full);
+        EXPECT_EQ (*low, *full);
+    }
+}
+
+TEST (SustainOnsetDetector, PreRollArtifactDoesNotShiftOrSuppressDetection)
+{
+    using namespace vstdelayest::measure;
+
+    const int total       = ms (2'000);
+    const int searchStart = ms (250);
+    const int searchLen   = total - searchStart;
+    const int onset       = ms (500);
+    const int attack      = ms (120);
+
+    const auto clean = makeLinearSustain (total, onset, attack, 440.0f, 0.04f);
+    juce::AudioBuffer<float> withPreRoll (clean);
+    const int clickStart = ms (50);
+    const int clickLen   = ms (10);
+    for (int i = 0; i < clickLen; ++i)
+        withPreRoll.setSample (0, clickStart + i, (i % 2 == 0) ? 1.0f : -1.0f);
+
+    const float sustDbfs = measureSustainDbfs (clean, ms (1'200), ms (500));
+
+    SustainOnsetDetectorConfig cfg;
+    for (const auto kind : { SustainOnsetDetectorKind::RmsDerivativePeak,
+                             SustainOnsetDetectorKind::PerceptualAttackTime,
+                             SustainOnsetDetectorKind::SpectralFluxPeak })
+    {
+        SCOPED_TRACE (toString (kind));
+        const auto det  = makeSustainOnsetDetector (kind, cfg);
+        const auto idxA = det->findOnset (clean,       {}, 69, searchStart, searchLen, kSampleRate, sustDbfs);
+        const auto idxB = det->findOnset (withPreRoll, {}, 69, searchStart, searchLen, kSampleRate, sustDbfs);
+        ASSERT_TRUE (idxA.has_value());
+        ASSERT_TRUE (idxB.has_value());
+        EXPECT_EQ (*idxB, *idxA);
+    }
+}
+
+TEST (SustainOnsetDetector, SpectralFluxPeakRejectsSteadyNoiseAndNearSilenceButFindsNoisyQuietSustain)
+{
+    using namespace vstdelayest::measure;
+
+    const int total = ms (2'000);
+    juce::Random rng (3030);
+
+    // Near-silent noise (< -120 dBFS).
+    juce::AudioBuffer<float> nearSilent (1, total);
+    for (int i = 0; i < total; ++i)
+        nearSilent.setSample (0, i, (rng.nextFloat() * 2.0f - 1.0f) * 1.0e-7f);
+
+    // Steady broadband noise (no attack).
+    juce::AudioBuffer<float> steadyNoise (1, total);
+    for (int i = 0; i < total; ++i)
+        steadyNoise.setSample (0, i, (rng.nextFloat() * 2.0f - 1.0f) * 0.01f);
+
+    SustainOnsetDetectorConfig cfg;
+    auto fluxDet = makeSustainOnsetDetector (SustainOnsetDetectorKind::SpectralFluxPeak, cfg);
+    auto patDet  = makeSustainOnsetDetector (SustainOnsetDetectorKind::PerceptualAttackTime, cfg);
+
+    EXPECT_FALSE (fluxDet->findOnset (nearSilent,  {}, 69, 0, total, kSampleRate, -140.0f).has_value());
+    EXPECT_FALSE (patDet->findOnset  (nearSilent,  {}, 69, 0, total, kSampleRate, -140.0f).has_value());
+    EXPECT_FALSE (fluxDet->findOnset (steadyNoise, {}, 69, 0, total, kSampleRate, -40.0f).has_value());
+
+    // Quiet sustain (-26 dB) sitting on top of low background noise (-66 dB):
+    // medianFlux * 2 floor must NOT suppress a genuine sustain attack.
+    const int onset  = ms (400);
+    const int attack = ms (150);
+    auto noisyQuiet  = makeLinearSustain (total, onset, attack, 440.0f, 0.05f);
+    for (int i = 0; i < total; ++i)
+        noisyQuiet.addSample (0, i, (rng.nextFloat() * 2.0f - 1.0f) * 0.0005f);
+
+    const float sustDbfs = measureSustainDbfs (noisyQuiet, ms (1'200), ms (500));
+    const auto idx = fluxDet->findOnset (noisyQuiet, {}, 69, 0, total, kSampleRate, sustDbfs);
+    ASSERT_TRUE (idx.has_value());
+    EXPECT_GE (*idx, onset - cfg.spectralFftSize);
+    EXPECT_LE (*idx, onset + attack + cfg.spectralFftSize);
+}

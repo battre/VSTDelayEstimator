@@ -307,17 +307,27 @@ public:
         const float peakFloorFrac = features::dbfsToLinear (
             static_cast<float> (peakFloorDbParam));
 
+        // Pre-compute the RMS envelope across the search region, scoping both
+        // `peakRms` and `calibMin` strictly to `[range.start, lastStart]` so
+        // any loud pre-roll click or prefix artifact before `searchStart`
+        // cannot inflate `peakRms` and suppress detection.
+        std::vector<std::pair<int, float>> rmsHist;
+        rmsHist.reserve (static_cast<std::size_t> ((lastStart - range.start) / hopSamples + 2));
         float peakRms = 0.0f;
-        for (int s = 0; s + windowSamples <= n; s += hopSamples)
-            peakRms = std::max (peakRms, features::rms (mono, s, windowSamples));
-
-        float calibMin = features::rms (mono, range.start, windowSamples);
-        for (int h = 1; h < kCalibHops; ++h)
+        for (int s = range.start; s <= lastStart; s += hopSamples)
         {
-            const int sc = range.start + h * hopSamples;
-            if (sc + windowSamples > n) break;
-            calibMin = std::min (calibMin, features::rms (mono, sc, windowSamples));
+            const float r = features::rms (mono, s, windowSamples);
+            peakRms = std::max (peakRms, r);
+            rmsHist.emplace_back (s, r);
         }
+
+        if (rmsHist.size() < 2)
+            return std::nullopt;
+
+        float calibMin = rmsHist[0].second;
+        const std::size_t calibEnd = std::min (static_cast<std::size_t> (kCalibHops), rmsHist.size());
+        for (std::size_t h = 1; h < calibEnd; ++h)
+            calibMin = std::min (calibMin, rmsHist[h].second);
 
         const float peakFloor = peakRms * peakFloorFrac;
         const bool  calibOk   = calibMin < peakRms * kCalibMaxFrac;
@@ -327,22 +337,14 @@ public:
             calibOk ? calibMin * kCalibHeadroom : 0.0f
         });
 
-        // Pre-compute the RMS envelope across the search region, then the
-        // half-wave rectified d/dt.  The old adjacent-hop ratio test was a
-        // binary cliff: once we got a hair above the noise floor, ANY rise
-        // produced ratio > 2 and the detector fired on the first non-silent
-        // hop.  Looking at the d/dt across the whole region instead lets us
-        // set the threshold as a fraction of its peak — which scales with
-        // the attack's prominence rather than with where the noise floor
+        // Compute the half-wave rectified d/dt.  The old adjacent-hop ratio
+        // test was a binary cliff: once we got a hair above the noise floor,
+        // ANY rise produced ratio > 2 and the detector fired on the first
+        // non-silent hop.  Looking at the d/dt across the whole region instead
+        // lets us set the threshold as a fraction of its peak — which scales
+        // with the attack's prominence rather than with where the noise floor
         // happens to sit.  Bello/Dixon-style peak-picking on an onset
         // detection function.
-        std::vector<std::pair<int, float>> rmsHist;
-        rmsHist.reserve (static_cast<std::size_t> ((lastStart - range.start) / hopSamples + 2));
-        for (int s = range.start; s <= lastStart; s += hopSamples)
-            rmsHist.emplace_back (s, features::rms (mono, s, windowSamples));
-
-        if (rmsHist.size() < 2)
-            return std::nullopt;
 
         std::vector<float> dt (rmsHist.size(), 0.0f);
         float peakDt = 0.0f;
@@ -592,8 +594,13 @@ public:
         const auto mono = foldToMono (buf, range.start, range.length);
         if (mono.getNumSamples() < fftSize)
             return std::nullopt;
-        if (peakAbsMono (mono) < 1.0e-6f)
+        const float peakAmp = peakAbsMono (mono);
+        if (peakAmp < 1.0e-6f)
             return std::nullopt;
+        // Normalise by peak absolute amplitude in the search window before
+        // log1p compression so quiet velocities (e.g. -26 dB) and loud ones
+        // (0 dB) receive identical nonlinear compression and onset timing.
+        const float invPeak = 1.0f / peakAmp;
 
         const int numBins = fftSize / 2;
         juce::dsp::FFT fft (fftOrder);
@@ -615,19 +622,21 @@ public:
                     - 0.5f * std::cos (juce::MathConstants<float>::twoPi
                                               * static_cast<float> (n)
                                               / static_cast<float> (fftSize - 1));
-                work[static_cast<std::size_t> (n)] = x[start + n] * w;
+                work[static_cast<std::size_t> (n)] = (x[start + n] * invPeak) * w;
             }
             std::fill (work.begin() + fftSize, work.end(), 0.0f);
             fft.performRealOnlyForwardTransform (work.data());
 
-            // SuperFlux: log-compressed magnitudes Y[k, n] = log(1 + 100 * |X[k, n]|)
-            // followed by a 3-bin frequency max-filter on the previous frame to
-            // suppress vibrato-induced false positives.
+            // SuperFlux: coherent-gain-normalised, log-compressed magnitudes
+            // Y[k, n] = log(1 + 100 * |X[k, n]| / (N/4)) followed by a 3-bin
+            // frequency max-filter on the previous frame to suppress
+            // vibrato-induced false positives.
+            const float invCoherentGain = 4.0f / static_cast<float> (fftSize);
             for (int k = 0; k < numBins; ++k)
             {
                 const float re  = work[static_cast<std::size_t> (2 * k)];
                 const float im  = work[static_cast<std::size_t> (2 * k + 1)];
-                const float mag = std::sqrt (re * re + im * im);
+                const float mag = std::sqrt (re * re + im * im) * invCoherentGain;
                 curLogMag[static_cast<std::size_t> (k)] = std::log1p (100.0f * mag);
             }
 
@@ -746,13 +755,15 @@ public:
         if (peakRms < kMinRms)
             return std::nullopt;
 
-        const float floorLin = std::max (
-            kMinRms,
-            peakRms * features::dbfsToLinear (static_cast<float> (peakFloorDbParam)));
+        const float floorLin = peakRms * features::dbfsToLinear (static_cast<float> (peakFloorDbParam));
 
-        std::vector<float> loudness (rmsVals.size(), 0.0f);
+        // Normalise RMS by peakRms (scoped to the search window) before log
+        // compression so quiet and loud velocities receive identical loudness
+        // weighting, matching Sustain PerceptualAttackTime.
+        const double invPeak = 1.0 / static_cast<double> (peakRms);
+        std::vector<double> loudness (peakIdx + 1, 0.0);
         for (std::size_t i = 0; i <= peakIdx; ++i)
-            loudness[i] = std::log1p (100.0f * rmsVals[i]);
+            loudness[i] = std::log1p (100.0 * static_cast<double> (rmsVals[i]) * invPeak);
 
         double weightedSum = 0.0;
         double weightTotal = 0.0;
@@ -760,8 +771,7 @@ public:
         {
             if (rmsVals[i] < floorLin)
                 continue;
-            const double dL = std::max (0.0, static_cast<double> (loudness[i])
-                                             - static_cast<double> (loudness[i - 1]));
+            const double dL = std::max (0.0, loudness[i] - loudness[i - 1]);
             const double w  = dL * dL;
             weightedSum += static_cast<double> (centres[i]) * w;
             weightTotal += w;
@@ -833,8 +843,8 @@ juce::String describeOnsetDetectorKind (OnsetDetectorKind k)
                                  u8"soft attacks (legato strings, flute) where peak-relative would "
                                  u8"underestimate the rise.");
         case OnsetDetectorKind::SpectralFlux:
-            return app::utf8 (u8"SuperFlux: log-compressed STFT spectral flux with 3-bin frequency "
-                                 "max-filtering for vibrato suppression and peak-fraction thresholding. "
+            return app::utf8 (u8"SuperFlux: peak-normalised, log-compressed STFT spectral flux with 3-bin "
+                                 "frequency max-filtering for vibrato suppression and peak-fraction thresholding. "
                                  "The MIR \"gold standard\" (Böck & Widmer 2013) for tonal sounds where "
                                  "amplitude doesn't change much but the spectrum does — pitched winds, "
                                  "soft bowed strings.");
@@ -849,11 +859,11 @@ juce::String describeOnsetDetectorKind (OnsetDetectorKind k)
                                  "broadband RMS lags — the zero-phase HP filter strips low energy without "
                                  "adding group delay so the derivative locks onto the actual attack.");
         case OnsetDetectorKind::PerceptualAttackTime:
-            return app::utf8 (u8"Gordon (1987) Perceptual Attack Time: computes a log-compressed "
-                                 "loudness envelope up to the peak (gated by the floor) and returns the "
-                                 "time centroid weighted by the squared rising loudness slope. Tracks "
-                                 "the perceived beat centre across both fast percussive hits and slower "
-                                 "ramped attacks.");
+            return app::utf8 (u8"Gordon (1987) Perceptual Attack Time: computes a peak-normalised, "
+                                 "log-compressed loudness envelope up to the peak (gated by the floor) and "
+                                 "returns the time centroid weighted by the squared rising loudness slope. "
+                                 "Tracks the perceived beat centre across both fast percussive hits and "
+                                 "slower ramped attacks.");
     }
     return {};
 }
@@ -905,7 +915,8 @@ float rmsDerivativeNoiseFloor (const juce::AudioBuffer<float>& buf,
     const int windowSamples = std::max (1, msToSamples (cfg.rmsWindowMs, sampleRate));
     const int hopSamples    = std::max (1, msToSamples (cfg.rmsHopMs,    sampleRate));
     const int n             = buf.getNumSamples();
-    if (n < windowSamples) return kRatioFloor;
+    const int lastStart     = range.start + range.length - windowSamples;
+    if (n < windowSamples || lastStart < range.start) return kRatioFloor;
 
     // Fold to mono using the same recipe the detector + inspector both
     // use, so the floor we report sits on the same vertical axis as the
@@ -920,14 +931,14 @@ float rmsDerivativeNoiseFloor (const juce::AudioBuffer<float>& buf,
         static_cast<float> (cfg.rmsPeakFloorDb));
 
     float peakRms = 0.0f;
-    for (int s = 0; s + windowSamples <= n; s += hopSamples)
+    for (int s = range.start; s <= lastStart; s += hopSamples)
         peakRms = std::max (peakRms, features::rms (mono, s, windowSamples));
 
     float calibMin = features::rms (mono, range.start, windowSamples);
     for (int h = 1; h < kCalibHops; ++h)
     {
         const int sc = range.start + h * hopSamples;
-        if (sc + windowSamples > n) break;
+        if (sc > lastStart) break;
         calibMin = std::min (calibMin, features::rms (mono, sc, windowSamples));
     }
 

@@ -301,6 +301,18 @@ public:
         if (searchStart >= searchEnd || searchEnd - searchStart < fft)
             return std::nullopt;
 
+        // Normalise by peak absolute amplitude inside [searchStart, searchEnd)
+        // before FFT + log1p compression so quiet velocities (e.g. -26 dB) and
+        // loud velocities (0 dB) produce identical onset timing, and pre-roll
+        // artifacts before searchStart cannot skew normalisation.
+        const auto* x = mono.getReadPointer (0);
+        float peakAmp = 0.0f;
+        for (int i = searchStart; i < searchEnd; ++i)
+            peakAmp = std::max (peakAmp, std::abs (x[i]));
+        if (peakAmp < 1.0e-6f)
+            return std::nullopt;
+        const float invPeak = 1.0f / peakAmp;
+
         juce::dsp::FFT engine (order);
         juce::dsp::WindowingFunction<float> win (
             static_cast<std::size_t> (fft),
@@ -317,16 +329,17 @@ public:
         for (int s = searchStart; s + fft <= searchEnd; s += hop)
         {
             for (int i = 0; i < fft; ++i)
-                work[static_cast<std::size_t> (i)] = mono.getReadPointer (0)[s + i];
+                work[static_cast<std::size_t> (i)] = x[s + i] * invPeak;
             std::fill (work.begin() + fft, work.end(), 0.0f);
             win.multiplyWithWindowingTable (work.data(), static_cast<std::size_t> (fft));
             engine.performFrequencyOnlyForwardTransform (work.data());
 
-            // SuperFlux: log-compress magnitudes and suppress vibrato by
-            // diffing each bin against the 3-bin frequency maximum of the
-            // previous frame.
+            // SuperFlux: coherent-gain-normalised, log-compressed magnitudes
+            // and vibrato suppression by diffing each bin against the 3-bin
+            // frequency maximum of the previous frame.
+            const float invCoherentGain = 4.0f / static_cast<float> (fft);
             for (std::size_t k = 0; k < numBins; ++k)
-                currLogMag[k] = std::log (1.0f + 100.0f * std::max (0.0f, work[k]));
+                currLogMag[k] = std::log1p (100.0f * std::max (0.0f, work[k]) * invCoherentGain);
 
             if (! first)
             {
@@ -351,13 +364,30 @@ public:
         if (fluxHist.size() < 2)
             return std::nullopt;
         float peakFlux = 0.0f;
+        std::vector<float> sortedFlux;
+        sortedFlux.reserve (fluxHist.size());
         for (const auto& [_, f] : fluxHist)
+        {
             peakFlux = std::max (peakFlux, f);
+            sortedFlux.push_back (f);
+        }
         constexpr float kMinPeakFlux = 1.0e-3f;
         if (peakFlux < kMinPeakFlux)
             return std::nullopt;
 
-        const float threshold = peakFlux * std::clamp (frac, 0.01f, 1.0f);
+        // Median flux across the search window acts as an adaptive floor so
+        // steady broadband noise (where peakFlux ≈ medianFlux) does not
+        // falsely trigger, while genuine attacks fire cleanly.
+        const auto mid = sortedFlux.begin()
+                         + static_cast<std::ptrdiff_t> (sortedFlux.size() / 2);
+        std::nth_element (sortedFlux.begin(), mid, sortedFlux.end());
+        const float medianFlux = *mid;
+
+        const float threshold = std::max ({
+            kMinPeakFlux,
+            peakFlux * std::clamp (frac, 0.01f, 1.0f),
+            medianFlux * 2.0f
+        });
         for (const auto& [s, f] : fluxHist)
             if (f >= threshold)
                 return s + fft / 2;
@@ -558,11 +588,12 @@ juce::String describeSustainOnsetDetectorKind (SustainOnsetDetectorKind k)
                                  u8"detectors for tonal swells where pitch settles before the note becomes "
                                  u8"loud.  Returns nothing on un-pitched material.");
         case SustainOnsetDetectorKind::SpectralFluxPeak:
-            return app::utf8 (u8"SuperFlux: log-compressed STFT magnitude flux with 3-bin frequency "
-                                 u8"max-filter vibrato suppression, peak-picked the same way the slope / "
-                                 u8"d/dt detectors are.  Catches tonal swells whose amplitude rises "
-                                 u8"slowly but whose harmonic content moves abruptly (crossfaded layers, "
-                                 u8"filter sweeps) without false-triggering on vibrato.");
+            return app::utf8 (u8"SuperFlux: peak-normalised, log-compressed STFT magnitude flux with "
+                                 u8"3-bin frequency max-filter vibrato suppression and an adaptive median "
+                                 u8"floor, peak-picked the same way the slope / d/dt detectors are.  Catches "
+                                 u8"tonal swells whose amplitude rises slowly but whose harmonic content "
+                                 u8"moves abruptly (crossfaded layers, filter sweeps) without false-triggering "
+                                 u8"on vibrato.");
         case SustainOnsetDetectorKind::PerceptualAttackTime:
             return app::utf8 (u8"Gordon (1987) Perceptual Attack Time: smooths the RMS envelope (~25 ms), "
                                  u8"applies log-loudness compression, and computes the centroid of the "

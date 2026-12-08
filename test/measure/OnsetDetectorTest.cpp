@@ -572,3 +572,139 @@ TEST (OnsetDetector, NegativeSearchStartClampsSafely)
     EXPECT_TRUE (std::isfinite (floorVal));
     EXPECT_GT (floorVal, 0.0f);
 }
+
+TEST (OnsetDetector, ShortPatAndSpectralFluxAreVelocityInvariant)
+{
+    using namespace vstdelayest::measure;
+
+    // 25 ms ramped 440 Hz tone + harmonics starting at 0.4 s.  Scaling the
+    // entire buffer by 1.0x, 0.25x (-12 dB), and 0.05x (-26 dB) must yield
+    // the exact same onset sample for both Short PAT and Short SpectralFlux.
+    const int total   = kSampleRate;
+    const int onset   = (400 * kSampleRate) / 1'000;
+    const int rampLen = (25 * kSampleRate) / 1'000;
+    const float sr    = static_cast<float> (kSampleRate);
+
+    auto makeScaled = [&] (float scale)
+    {
+        juce::AudioBuffer<float> buf (1, total);
+        buf.clear();
+        for (int i = 0; i < kSampleRate / 3; ++i)
+        {
+            const float dt  = static_cast<float> (i) / sr;
+            const float env = (i < rampLen)
+                ? (static_cast<float> (i) / static_cast<float> (rampLen))
+                : std::exp (-static_cast<float> (i - rampLen) / (sr * 0.08f));
+            const float tone = 0.6f * std::sin (2.0f * std::numbers::pi_v<float> * 440.0f * dt)
+                             + 0.3f * std::sin (2.0f * std::numbers::pi_v<float> * 880.0f * dt);
+            buf.setSample (0, onset + i, scale * env * tone);
+        }
+        return buf;
+    };
+
+    const auto bufFull = makeScaled (1.0f);
+    const auto bufMid  = makeScaled (0.25f);   // -12 dB
+    const auto bufLow  = makeScaled (0.05f);   // -26 dB
+
+    OnsetDetectorConfig cfg;
+    for (const auto kind : { OnsetDetectorKind::PerceptualAttackTime,
+                             OnsetDetectorKind::SpectralFlux })
+    {
+        SCOPED_TRACE (toString (kind));
+        const auto det  = makeOnsetDetector (kind, cfg);
+        const auto full = det->findOnset (bufFull, 0, total, kSampleRate);
+        const auto mid  = det->findOnset (bufMid,  0, total, kSampleRate);
+        const auto low  = det->findOnset (bufLow,  0, total, kSampleRate);
+
+        ASSERT_TRUE (full.has_value());
+        ASSERT_TRUE (mid.has_value());
+        ASSERT_TRUE (low.has_value());
+        EXPECT_EQ (*mid, *full);
+        EXPECT_EQ (*low, *full);
+    }
+}
+
+TEST (OnsetDetector, PreRollArtifactDoesNotShiftOrSuppressDetection)
+{
+    using namespace vstdelayest::measure;
+
+    // Quiet (-26 dB) attack at 0.5 s with searchStart at 0.25 s.  Inject a
+    // full-scale 0 dBFS click burst in the pre-roll (at 0.05 s, well before
+    // searchStart).  Because peakRms / peakAbsMono are scoped to the search
+    // window, RmsDerivative, Short PAT, Short SpectralFlux, and
+    // rmsDerivativeNoiseFloor must produce identical results with and without
+    // the pre-roll artifact.
+    const int total       = kSampleRate;
+    const int searchStart = kSampleRate / 4;       // 0.25 s
+    const int searchLen   = total - searchStart;
+    const int onset       = kSampleRate / 2;       // 0.50 s
+    const int rampLen     = (10 * kSampleRate) / 1'000;
+    const float sr        = static_cast<float> (kSampleRate);
+
+    juce::AudioBuffer<float> clean (1, total);
+    clean.clear();
+    for (int i = 0; i < kSampleRate / 4; ++i)
+    {
+        const float dt  = static_cast<float> (i) / sr;
+        const float env = (i < rampLen)
+            ? (static_cast<float> (i) / static_cast<float> (rampLen))
+            : std::exp (-static_cast<float> (i - rampLen) / (sr * 0.06f));
+        clean.setSample (0, onset + i,
+                         0.05f * env * std::sin (2.0f * std::numbers::pi_v<float> * 440.0f * dt));
+    }
+
+    juce::AudioBuffer<float> withPreRoll (clean);
+    const int clickStart = kSampleRate / 20;       // 0.05 s
+    const int clickLen   = (5 * kSampleRate) / 1'000;
+    for (int i = 0; i < clickLen; ++i)
+        withPreRoll.setSample (0, clickStart + i, (i % 2 == 0) ? 1.0f : -1.0f);
+
+    OnsetDetectorConfig cfg;
+    for (const auto kind : { OnsetDetectorKind::RmsDerivative,
+                             OnsetDetectorKind::PerceptualAttackTime,
+                             OnsetDetectorKind::SpectralFlux })
+    {
+        SCOPED_TRACE (toString (kind));
+        const auto det   = makeOnsetDetector (kind, cfg);
+        const auto idxA  = det->findOnset (clean,       searchStart, searchLen, kSampleRate);
+        const auto idxB  = det->findOnset (withPreRoll, searchStart, searchLen, kSampleRate);
+        ASSERT_TRUE (idxA.has_value());
+        ASSERT_TRUE (idxB.has_value());
+        EXPECT_EQ (*idxB, *idxA);
+    }
+
+    const float floorClean   = rmsDerivativeNoiseFloor (clean,       searchStart, searchLen, kSampleRate, cfg);
+    const float floorPreRoll = rmsDerivativeNoiseFloor (withPreRoll, searchStart, searchLen, kSampleRate, cfg);
+    EXPECT_FLOAT_EQ (floorPreRoll, floorClean);
+}
+
+TEST (OnsetDetector, NearSilentAndSteadyNoiseDoNotFalseTrigger)
+{
+    using namespace vstdelayest::measure;
+
+    const int total = kSampleRate;
+    // Sub -120 dBFS near-silent noise (peak ~ 1e-7).
+    juce::AudioBuffer<float> nearSilent (1, total);
+    juce::Random rng (2026);
+    for (int i = 0; i < total; ++i)
+        nearSilent.setSample (0, i, (rng.nextFloat() * 2.0f - 1.0f) * 1.0e-7f);
+
+    // Steady broadband white noise at -40 dBFS (no attack).
+    juce::AudioBuffer<float> steadyNoise (1, total);
+    for (int i = 0; i < total; ++i)
+        steadyNoise.setSample (0, i, (rng.nextFloat() * 2.0f - 1.0f) * 0.01f);
+
+    OnsetDetectorConfig cfg;
+    for (const auto kind : { OnsetDetectorKind::PerceptualAttackTime,
+                             OnsetDetectorKind::SpectralFlux,
+                             OnsetDetectorKind::RmsDerivative })
+    {
+        SCOPED_TRACE (toString (kind));
+        const auto det = makeOnsetDetector (kind, cfg);
+        EXPECT_FALSE (det->findOnset (nearSilent, 0, total, kSampleRate).has_value());
+    }
+
+    // SpectralFlux's 2x median floor rejects steady broadband noise.
+    EXPECT_FALSE (makeOnsetDetector (OnsetDetectorKind::SpectralFlux, cfg)
+                      ->findOnset (steadyNoise, 0, total, kSampleRate).has_value());
+}

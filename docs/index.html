@@ -488,8 +488,9 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
         rate-of-rise wiggle happens while the cell is still essentially
         silent (e.g. a stray bow scrape before the real attack), the
         detector ignores it.  "X dB below the cell's eventual peak" means
-        the gate is set relative to how loud the cell ends up being, so
-        again the same setting works at every velocity.
+        the gate is set relative to the peak RMS inside the search window
+        (so pre-roll artifacts before note-on cannot inflate the gate, and
+        the same setting works at every velocity).
       </li>
     </ul>
     <p>
@@ -542,17 +543,22 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="SpectralFluxChart" id="det-short-flux">
     <h3>Spectral flux (SuperFlux) <span class="tag rec">good for tonal</span></h3>
     <p class="summary">
-      <strong>SuperFlux</strong> (Böck &amp; Widmer 2013): log-compressed
-      STFT magnitude flux <code>log(1 + 100·|X|)</code> with a 3-bin
-      frequency max-filter for vibrato suppression and peak-fraction
-      picking.  The standard go-to onset detector in the MIR literature
-      for sounds where <strong>amplitude changes little but the spectrum
-      changes a lot</strong> — pitched winds, soft bowed strings,
-      anything with a slow amplitude attack but a sharp timbral change.
+      <strong>SuperFlux</strong> (Böck &amp; Widmer 2013): search-window
+      peak-normalised, log-compressed STFT magnitude flux
+      <code>log(1 + 100·|X|/peak)</code> with a 3-bin frequency max-filter
+      for vibrato suppression and peak-fraction picking.  The standard
+      go-to onset detector in the MIR literature for sounds where
+      <strong>amplitude changes little but the spectrum changes a lot</strong>
+      — pitched winds, soft bowed strings, anything with a slow amplitude
+      attack but a sharp timbral change.  Peak-normalising before log
+      compression makes detection velocity-invariant and immune to
+      pre-roll artifacts.
     </p>
     <p>
       <em>What "SuperFlux" adds over plain spectral flux.</em>  Take the
-      audio, slice it into short overlapping windows, run an
+      audio inside the search window, normalise it by its peak absolute
+      amplitude (so quiet and loud velocities receive identical nonlinear
+      compression), slice it into short overlapping windows, run an
       <strong>STFT</strong> (Short-Time Fourier Transform) on each, and
       compress every bin's magnitude logarithmically via
       <code>log(1 + 100·|X|)</code> so quiet upper harmonics aren't
@@ -723,10 +729,12 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     <h3>Perceptual attack time (PAT) <span class="tag rec">psychoacoustic</span></h3>
     <p class="summary">
       Gordon (1987) <strong>Perceptual Attack Time</strong>: computes a
-      short RMS envelope, compresses it into perceptual loudness
-      <code>L(t) = log(1 + 100·RMS)</code>, isolates the rising attack
-      up to the peak RMS (gated by the adaptive floor), and returns the
-      time centroid weighted by the squared positive loudness slope
+      short RMS envelope across the search window, normalises by its peak
+      RMS before compressing into perceptual loudness
+      <code>L(t) = log(1 + 100·RMS/peak)</code> (for velocity invariance
+      and pre-roll immunity), isolates the rising attack up to the peak
+      RMS (gated by the adaptive floor), and returns the time centroid
+      weighted by the squared positive loudness slope
       <code>w(t) = max(0, ΔL)²</code>.
     </p>
     <p>
@@ -837,7 +845,7 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     <h4>Parameters</h4>
     <ul class="params">
       <li><strong>RMS d/dt (peak frac)</strong> — fraction of the peak rate-of-rise at which to fire.  Default 0.3.</li>
-      <li><strong>Floor (dB below peak)</strong> — adaptive noise gate.  Default −40 (more generous than the Short default because slow swells start far below their eventual peak).  Raise to −20…−15 for impulsive sustains; drop toward −60 only if you're sure the cell never carries pre-attack noise.</li>
+      <li><strong>Floor (dB below peak)</strong> — adaptive noise gate measured against the search window's peak RMS (immune to pre-roll artifacts).  Default −40 (more generous than the Short default because slow swells start far below their eventual peak).  Raise to −20…−15 for impulsive sustains; drop toward −60 only if you're sure the cell never carries pre-attack noise.</li>
     </ul>
     <div class="chart-wrap"><canvas></canvas></div>
     <div class="chart-controls">
@@ -927,12 +935,15 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="SustainSpectralFluxPeakChart" id="det-sustain-flux">
     <h3>Spectral flux peak (SuperFlux)</h3>
     <p class="summary">
-      <strong>SuperFlux</strong> across the entire search window:
-      log-compressed STFT magnitudes <code>log(1 + 100·|X|)</code> with
-      a 3-bin frequency max-filter to suppress vibrato, firing at the
-      first frame reaching a fraction of peak flux.  Catches tonal
-      swells whose harmonic content evolves abruptly (sample crossfades,
-      pad layer transitions) without false-triggering on vibrato.
+      <strong>SuperFlux</strong> across the search window: peak-normalises
+      the search-window audio before STFT and log compression
+      <code>log(1 + 100·|X|/peak)</code> (velocity-invariant and immune
+      to pre-roll artifacts), applies a 3-bin frequency max-filter to
+      suppress vibrato, and fires at the first frame reaching a fraction
+      of peak flux above an adaptive <code>2 × median flux</code> noise
+      floor.  Catches tonal swells whose harmonic content evolves abruptly
+      (sample crossfades, pad layer transitions) without false-triggering
+      on vibrato or steady noise.
     </p>
     <p>
       <strong>Use when</strong> the amplitude rise is slow but the
