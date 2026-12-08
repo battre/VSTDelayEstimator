@@ -204,7 +204,7 @@
   </p>
   <ul>
     <li><strong>Metronome</strong> — generates a stereo click + sweep so you can verify audio is reaching your DAW / speakers at all.</li>
-    <li><strong>Round-robin probe</strong> — fires up to 12 hits at the same note + velocity, stops once it sees a sample repeat 3 times, and reports the round-robin <em>count</em> + ordering signature (<em>cyclic</em>, <em>random</em>, or <em>inconclusive</em>).  Written back to the articulation YAML as a <code>round_robin:</code> block — the measurement pipeline reads it to decide how many repetitions to plan.</li>
+    <li><strong>Round-robin probe</strong> — fires up to 12 hits at the same note + velocity, offsets each capture window by the plugin's reported PDC, slices to the main stereo bus (channels 1–2, avoiding attenuation on multi-output instruments), and compares hits using a jitter-tolerant envelope NCC (±2 envelope frames) paired with a strict zero-lag magnitude-spectrum NCC so slight timing humanisation on identical samples doesn't inflate the count while genuinely distinct timbres stay separated.  Stops once it sees enough repeat strikes and reports the round-robin <em>count</em> + ordering signature (<em>cyclic</em>, <em>random</em>, or <em>inconclusive</em>).  Written back to the articulation YAML as a <code>round_robin:</code> block — the measurement pipeline reads it to decide how many repetitions to plan.</li>
     <li><strong>Prefix-silence detection</strong> — renders the articulation's prefix events alone and confirms the patch produces silence (no stuck notes leaking through).</li>
   </ul>
   <p>

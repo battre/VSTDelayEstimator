@@ -26,7 +26,12 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <vector>
 
+#include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_core/juce_core.h>
 
 #include <audio_plugin/check/MetronomeCheck.h>
@@ -221,6 +226,363 @@ TEST (RrProbe, OneStrikeOnlyIsInconclusive)
     EXPECT_EQ (r.variantCount, 11);
     EXPECT_EQ (r.strikes,      1);
     EXPECT_EQ (r.ordering,     RoundRobinCheck::Ordering::Inconclusive);
+}
+
+TEST (RrProbe, JitteredIdenticalEnvelopesRecognisedAsSingleVariant)
+{
+    using namespace vstdelayest::check;
+    // Sharp percussive envelope (20 frames = 200 ms at 10 ms hop) starting at
+    // frame 3, then shifted by +1, -1, +2, -2 frames across hits.
+    auto makePercussiveEnv = [] (int onsetFrame)
+    {
+        std::vector<float> env (20, 0.0f);
+        for (int i = onsetFrame; i < 20; ++i)
+        {
+            const double dt = static_cast<double> (i - onsetFrame);
+            env[static_cast<std::size_t> (i)] = static_cast<float> (std::exp (-dt / 2.2));
+        }
+        return env;
+    };
+
+    const std::vector<std::vector<float>> hits {
+        makePercussiveEnv (3),
+        makePercussiveEnv (4),  // +1 frame
+        makePercussiveEnv (2),  // -1 frame
+        makePercussiveEnv (5),  // +2 frames
+        makePercussiveEnv (1),  // -2 frames
+    };
+
+    // With default ±2 frame lag tolerance, all jittered hits collapse to 1 RR.
+    const auto r = RoundRobinCheck::classifyHits (hits);
+    EXPECT_EQ (r.variantCount,         1);
+    EXPECT_EQ (r.verdict,              RoundRobinCheck::Verdict::None);
+    EXPECT_EQ (r.suggestedRepetitions, 1);
+
+    // Sanity check: disabling lag tolerance (0 frames) would have falsely
+    // inflated the RR count on these exact jittered hits.
+    RoundRobinCheck::Options zeroLagOpts;
+    zeroLagOpts.envelopeMaxLagFrames = 0;
+    const auto rZeroLag = RoundRobinCheck::classifyHits (hits, zeroLagOpts);
+    EXPECT_GT (rZeroLag.variantCount, 1);
+}
+
+TEST (RrProbe, DistinctAttackShapesRemainSeparatedWithLagTolerance)
+{
+    using namespace vstdelayest::check;
+    // Two distinct envelope shapes: sharp percussive decay vs slow swell.
+    std::vector<float> fastDecay (20, 0.0f);
+    std::vector<float> slowSwell (20, 0.0f);
+    for (std::size_t i = 0; i < 20; ++i)
+    {
+        const double t = static_cast<double> (i);
+        fastDecay[i] = static_cast<float> (std::exp (-t / 2.0));
+        slowSwell[i] = static_cast<float> (t / 19.0);
+    }
+
+    const std::vector<std::vector<float>> hits {
+        fastDecay, slowSwell, fastDecay, slowSwell, fastDecay, slowSwell
+    };
+    const auto r = RoundRobinCheck::classifyHits (hits);
+    EXPECT_EQ (r.variantCount,         2);
+    EXPECT_EQ (r.ordering,             RoundRobinCheck::Ordering::Cyclic);
+    EXPECT_EQ (r.suggestedRepetitions, 2);
+}
+
+// ── Mock-plugin RoundRobinCheck tests (PDC, multi-out, jitter, distinct RRs) ─
+
+namespace
+{
+
+struct MockHitSpec
+{
+    double freqHz        { 440.0 };
+    double harmonic2Amp  { 0.0 };
+    double harmonic3Amp  { 0.0 };
+    double attackMs      { 2.0 };
+    double decayMs       { 60.0 };
+    int    jitterSamples { 0 };
+};
+
+/** Configurable synthetic AudioPluginInstance for RoundRobinCheck and
+ *  PrefixCheck unit tests.  Supports arbitrary output channel count (writing
+ *  audio only to channels 0..1), realistic PDC delay line + getLatencySamples,
+ *  and per-hit RR variant cycling (frequency/harmonics/envelope/jitter). */
+class MockRrPlugin final : public juce::AudioPluginInstance
+{
+public:
+    MockRrPlugin (int numOutputsIn, int pdcSamplesIn, std::vector<MockHitSpec> specsIn)
+        : juce::AudioPluginInstance (
+              BusesProperties().withOutput (
+                  "Out", juce::AudioChannelSet::discreteChannels (numOutputsIn), true)),
+          numOutputs (numOutputsIn),
+          pdcSamples (std::max (0, pdcSamplesIn)),
+          specs (std::move (specsIn))
+    {
+        setLatencySamples (pdcSamples);
+    }
+
+    const juce::String getName() const override { return "MockRrPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name              = "MockRrPlugin";
+        d.pluginFormatName  = "MockRrFormat";
+        d.isInstrument      = true;
+        d.numOutputChannels = numOutputs;
+    }
+
+    void prepareToPlay (double sampleRate, int) override
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 48'000.0;
+        delayLine.assign (static_cast<std::size_t> (pdcSamples), 0.0f);
+        delayPos = 0;
+    }
+    void releaseResources() override {}
+
+    void processBlock (juce::AudioBuffer<float>& buffer,
+                       juce::MidiBuffer&         midi) override
+    {
+        buffer.clear();
+        const int numSamples = buffer.getNumSamples();
+        auto it = midi.cbegin();
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            while (it != midi.cend() && (*it).samplePosition <= i)
+            {
+                const auto msg = (*it).getMessage();
+                if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                {
+                    voiceActive = false;
+                }
+                else if (msg.isNoteOn() && ! specs.empty())
+                {
+                    activeSpec   = specs[hitCounter % specs.size()];
+                    ++hitCounter;
+                    voiceActive  = true;
+                    voiceSample  = -std::max (0, activeSpec.jitterSamples);
+                    phase        = 0.0;
+                }
+                ++it;
+            }
+
+            float dry = 0.0f;
+            if (voiceActive)
+            {
+                if (voiceSample >= 0)
+                {
+                    const double tMs = static_cast<double> (voiceSample) * 1000.0 / sr;
+                    const double env = (tMs < activeSpec.attackMs && activeSpec.attackMs > 0.0)
+                                           ? (tMs / activeSpec.attackMs)
+                                           : std::exp (-(tMs - activeSpec.attackMs)
+                                                       / std::max (1.0, activeSpec.decayMs));
+                    const double sig = std::sin (phase)
+                                     + activeSpec.harmonic2Amp * std::sin (2.0 * phase)
+                                     + activeSpec.harmonic3Amp * std::sin (3.0 * phase);
+                    dry = static_cast<float> (0.4 * env * sig);
+                    phase += 2.0 * juce::MathConstants<double>::pi * activeSpec.freqHz / sr;
+                }
+                ++voiceSample;
+            }
+
+            float outSample = dry;
+            if (pdcSamples > 0)
+            {
+                outSample = delayLine[delayPos];
+                delayLine[delayPos] = dry;
+                delayPos = (delayPos + 1) % delayLine.size();
+            }
+
+            if (buffer.getNumChannels() > 0) buffer.setSample (0, i, outSample);
+            if (buffer.getNumChannels() > 1) buffer.setSample (1, i, outSample);
+        }
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+private:
+    int                      numOutputs  { 2 };
+    int                      pdcSamples  { 0 };
+    std::vector<MockHitSpec> specs;
+    std::size_t              hitCounter  { 0 };
+    MockHitSpec              activeSpec  {};
+    bool                     voiceActive { false };
+    int                      voiceSample { 0 };
+    double                   sr          { 48'000.0 };
+    double                   phase       { 0.0 };
+    std::vector<float>       delayLine;
+    std::size_t              delayPos    { 0 };
+};
+
+class MockRrPluginFormat final : public juce::AudioPluginFormat
+{
+public:
+    using Factory = std::function<std::unique_ptr<juce::AudioPluginInstance>()>;
+    explicit MockRrPluginFormat (Factory f) : factory (std::move (f)) {}
+
+    juce::String getName() const override { return "MockRrFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& id) override
+    {
+        return id.startsWith ("mockrr://");
+    }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&,
+                              const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription& desc,
+                               double,
+                               int,
+                               PluginCreationCallback callback) override
+    {
+        if (desc.pluginFormatName == "MockRrFormat")
+            callback (factory(), {});
+        else
+            callback (nullptr, "unsupported format");
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override
+    {
+        return false;
+    }
+
+private:
+    Factory factory;
+};
+
+std::uint32_t loadMockRrPlugin (vstdelayest::hosting::HostedPluginManager& mgr,
+                                int                                        numOutputs,
+                                int                                        pdcSamples,
+                                std::vector<MockHitSpec>                   specs)
+{
+    mgr.getFormatManager().addFormat (std::make_unique<MockRrPluginFormat> (
+        [numOutputs, pdcSamples, capturedSpecs = std::move (specs)]()
+        {
+            return std::make_unique<MockRrPlugin> (numOutputs, pdcSamples, capturedSpecs);
+        }));
+    mgr.prepareToPlay (48'000.0, 64);
+
+    juce::PluginDescription desc;
+    desc.name               = "MockRrPlugin";
+    desc.pluginFormatName   = "MockRrFormat";
+    desc.fileOrIdentifier   = "mockrr://test";
+    desc.isInstrument       = true;
+    desc.numOutputChannels  = numOutputs;
+    return mgr.loadPlugin (desc);
+}
+
+}  // namespace
+
+TEST (RoundRobinCheck, HighPdcPluginSlicesAccuratelyAndDetectsTwoCyclicRRs)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+
+    // 2048-sample PDC with 2 genuinely distinct RR timbres (440 Hz vs 660 Hz).
+    const std::vector<MockHitSpec> specs {
+        MockHitSpec { /*freqHz*/ 440.0, 0.0, 0.0, 2.0, 50.0, 0 },
+        MockHitSpec { /*freqHz*/ 660.0, 0.4, 0.2, 2.0, 50.0, 0 },
+    };
+    const auto id = loadMockRrPlugin (mgr, /*numOutputs*/ 2, /*pdcSamples*/ 2048, specs);
+    ASSERT_NE (id, 0u);
+
+    const auto r = check::RoundRobinCheck::run (mgr, id, makeSustain (60, 60, 1), 60, 100);
+    EXPECT_EQ (r.variantCount,         2);
+    EXPECT_EQ (r.ordering,             check::RoundRobinCheck::Ordering::Cyclic);
+    EXPECT_EQ (r.suggestedRepetitions, 2);
+    EXPECT_EQ (r.verdict,              check::RoundRobinCheck::Verdict::Partial);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (RoundRobinCheck, PdcLargerThanCompareWindowStillCapturesHits)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+
+    // 12000-sample PDC (250 ms @ 48 kHz) exceeds compareWindowMs (200 ms = 9600
+    // samples).  Without PDC offset + duration extension, slicing at noteOn
+    // would capture pure silence and fail to match any repeats.
+    const std::vector<MockHitSpec> specs {
+        MockHitSpec { /*freqHz*/ 440.0, 0.0, 0.0, 2.0, 60.0, 0 },
+    };
+    const auto id = loadMockRrPlugin (mgr, /*numOutputs*/ 2, /*pdcSamples*/ 12'000, specs);
+    ASSERT_NE (id, 0u);
+
+    const auto r = check::RoundRobinCheck::run (mgr, id, makeSustain (60, 60, 1), 60, 100);
+    EXPECT_EQ (r.variantCount,         1);
+    EXPECT_EQ (r.verdict,              check::RoundRobinCheck::Verdict::None);
+    EXPECT_EQ (r.suggestedRepetitions, 1);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (RoundRobinCheck, MultiOut16ChannelPluginTrimsToMainStereoAndDetectsThreeRRs)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+
+    // 16-output plugin (like Kontakt) with audio only on channels 0..1 and
+    // 3 genuinely distinct RR timbres sharing the exact same envelope shape.
+    const std::vector<MockHitSpec> specs {
+        MockHitSpec { /*freqHz*/ 330.0, 0.0, 0.0, 2.0, 60.0, 0 },
+        MockHitSpec { /*freqHz*/ 440.0, 0.5, 0.0, 2.0, 60.0, 0 },
+        MockHitSpec { /*freqHz*/ 554.37, 0.0, 0.5, 2.0, 60.0, 0 },
+    };
+    const auto id = loadMockRrPlugin (mgr, /*numOutputs*/ 16, /*pdcSamples*/ 512, specs);
+    ASSERT_NE (id, 0u);
+
+    const auto r = check::RoundRobinCheck::run (mgr, id, makeSustain (60, 60, 1), 60, 100);
+    EXPECT_EQ (r.variantCount,         3);
+    EXPECT_EQ (r.ordering,             check::RoundRobinCheck::Ordering::Cyclic);
+    EXPECT_EQ (r.suggestedRepetitions, 3);
+    EXPECT_EQ (r.verdict,              check::RoundRobinCheck::Verdict::Partial);
+
+    // Consistency check: PrefixCheck also trims multi-out plugins to main stereo.
+    const auto prefixRes = check::PrefixCheck::run (mgr, id, makeSustain (60, 60, 1));
+    EXPECT_EQ (prefixRes.audio.getNumChannels(), 2);
+    EXPECT_TRUE (prefixRes.silent);
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (RoundRobinCheck, JitteredIdenticalHitsRecognisedAsSingleRR)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+
+    // Same sample played with ±1..2 envelope frames (10–20 ms = 480–960 samples
+    // @ 48 kHz) of timing jitter across hits.
+    const std::vector<MockHitSpec> specs {
+        MockHitSpec { /*freqHz*/ 440.0, 0.2, 0.1, 2.0, 80.0, /*jitterSamples*/   0 },
+        MockHitSpec { /*freqHz*/ 440.0, 0.2, 0.1, 2.0, 80.0, /*jitterSamples*/ 480 },
+        MockHitSpec { /*freqHz*/ 440.0, 0.2, 0.1, 2.0, 80.0, /*jitterSamples*/ 960 },
+        MockHitSpec { /*freqHz*/ 440.0, 0.2, 0.1, 2.0, 80.0, /*jitterSamples*/ 480 },
+    };
+    const auto id = loadMockRrPlugin (mgr, /*numOutputs*/ 2, /*pdcSamples*/ 256, specs);
+    ASSERT_NE (id, 0u);
+
+    const auto r = check::RoundRobinCheck::run (mgr, id, makeSustain (60, 60, 1), 60, 100);
+    EXPECT_EQ (r.variantCount,         1);
+    EXPECT_EQ (r.verdict,              check::RoundRobinCheck::Verdict::None);
+    EXPECT_EQ (r.suggestedRepetitions, 1);
+
+    mgr.unloadPlugin (id);
 }
 
 // ── MetronomeCheck always-on ─────────────────────────────────────────────────

@@ -125,6 +125,12 @@ struct Options
      *  hits count as the same RR variant.  Real libraries can drift
      *  slightly between hits. */
     float sameThreshold        { 0.97f };
+    /** Maximum envelope-frame lag (`[-N, +N]`) searched when computing
+     *  envelope NCC.  2 frames (20 ms at 10 ms hops) absorbs small
+     *  humanisation / timing jitter on identical hits without collapsing
+     *  genuinely distinct round-robins (whose magnitude spectra are still
+     *  compared strictly at zero lag). */
+    int   envelopeMaxLagFrames { 2 };
     /** Magnitude-spectrum NCC threshold.  Required in addition to
      *  @c sameThreshold so two hits with similar envelopes but different
      *  harmonic content (typical of percussive patches whose RRs share

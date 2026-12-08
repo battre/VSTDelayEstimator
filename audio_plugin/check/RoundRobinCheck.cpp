@@ -26,6 +26,7 @@
 
 #include "../measure/MidiBuilders.h"
 #include "../measure/OfflineRenderer.h"
+#include "../measure/Pipeline.h"
 #include "../measure/SampleConv.h"
 
 namespace vstdelayest::check::RoundRobinCheck
@@ -125,17 +126,30 @@ std::vector<float> magnitudeSpectrumOf (const juce::AudioBuffer<float>& audio,
     return mags;
 }
 
-/** Normalised cross-correlation at zero shift.  Returns a value in [-1, 1];
- *  identical buffers give 1.0, uncorrelated buffers give ~0. */
-float ncc (const std::vector<float>& a, const std::vector<float>& b)
+/** Normalised cross-correlation between @a a and @a b at a single integer
+ *  lag (in frames).  Positive @a lag shifts @a a forward relative to @a b
+ *  (`a[lag + i]` vs `b[i]`); negative @a lag shifts @a b forward.  Returns
+ *  0.0f if there is no valid overlap or either segment is silent. */
+float nccAtLag (const std::vector<float>& a,
+                const std::vector<float>& b,
+                int                       lag)
 {
     if (a.size() != b.size() || a.empty())
         return 0.0f;
+    const std::size_t n     = a.size();
+    const std::size_t shift = static_cast<std::size_t> (std::abs (lag));
+    if (shift >= n)
+        return 0.0f;
+
+    const std::size_t overlap = n - shift;
+    const std::size_t aStart  = (lag > 0) ? shift : 0u;
+    const std::size_t bStart  = (lag < 0) ? shift : 0u;
+
     double sumAB = 0.0, sumAA = 0.0, sumBB = 0.0;
-    for (std::size_t i = 0; i < a.size(); ++i)
+    for (std::size_t i = 0; i < overlap; ++i)
     {
-        const double av = a[i];
-        const double bv = b[i];
+        const double av = static_cast<double> (a[aStart + i]);
+        const double bv = static_cast<double> (b[bStart + i]);
         sumAB += av * bv;
         sumAA += av * av;
         sumBB += bv * bv;
@@ -146,10 +160,47 @@ float ncc (const std::vector<float>& a, const std::vector<float>& b)
     return static_cast<float> (sumAB / denom);
 }
 
-/** Render one (panic + prefix + note-on / off + tail) burst and return
- *  the @ref Fingerprint (envelope + spectrum) of its first
- *  @c compareWindowMs from note-on.  Throws if the rendered buffer is
- *  shorter than the compare window. */
+/** Normalised cross-correlation at zero shift.  Returns a value in [-1, 1];
+ *  identical buffers give 1.0, uncorrelated buffers give ~0. */
+float ncc (const std::vector<float>& a, const std::vector<float>& b)
+{
+    return nccAtLag (a, b, 0);
+}
+
+/** Maximum normalised cross-correlation over integer lags in
+ *  `[-maxLag, +maxLag]`.  Used for RMS envelopes so small humanization /
+ *  timing jitter (±1–2 envelope frames) on identical hits does not falsely
+ *  inflate the round-robin count.  Spectral NCC stays strictly zero-lag. */
+float nccWithLag (const std::vector<float>& a,
+                  const std::vector<float>& b,
+                  int                       maxLag)
+{
+    if (a.size() != b.size() || a.empty())
+        return 0.0f;
+
+    const int clampedMaxLag = std::max (0, maxLag);
+    float best = nccAtLag (a, b, 0);
+    for (int lag = -clampedMaxLag; lag <= clampedMaxLag; ++lag)
+    {
+        if (lag == 0)
+            continue;
+        const std::size_t shift = static_cast<std::size_t> (std::abs (lag));
+        if (shift >= a.size())
+            continue;
+        const std::size_t overlap = a.size() - shift;
+        // Guard against tiny overlaps on very short vectors where a 1–2
+        // frame overlap could trivially correlate near 1.0.
+        if (overlap < std::max<std::size_t> (4u, a.size() / 2u))
+            continue;
+        best = std::max (best, nccAtLag (a, b, lag));
+    }
+    return best;
+}
+
+/** Render one (panic + prefix + note-on / off + tail + PDC) burst and return
+ *  the @ref Fingerprint (envelope + spectrum) of its first @c compareWindowMs
+ *  after `noteOn + pdcSamples` on the main stereo bus.  Throws if the
+ *  rendered buffer is shorter than the compare window. */
 Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
                             std::uint32_t                  pluginId,
                             const schemas::Articulation&   articulation,
@@ -158,34 +209,51 @@ Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
                             const Options&                 opts,
                             const measure::OfflineRenderer::Options& renderOpts)
 {
+    auto* instance = mgr.getPluginInstance (pluginId);
+    if (instance == nullptr)
+        throw std::runtime_error ("RoundRobinCheck: plugin not loaded (id="
+                                   + std::to_string (pluginId) + ")");
+
     juce::MidiBuffer midi;
     measure::appendPanic (midi, 0);
 
-    const int prefixStart = measure::msToSamples (kPanicSettleMs, opts.sampleRate);
-    const int noteOn      = measure::appendPrefix (midi, articulation,
+    const int prefixStart   = measure::msToSamples (kPanicSettleMs, opts.sampleRate);
+    const int noteOn        = measure::appendPrefix (midi, articulation,
                                                      prefixStart, opts.sampleRate);
-    const int holdLen     = measure::msToSamples (opts.noteHoldMs, opts.sampleRate);
-    const int tailLen     = measure::msToSamples (opts.tailMs,     opts.sampleRate);
-    const int noteOff     = noteOn + holdLen;
-    const int compareLen  = measure::msToSamples (opts.compareWindowMs, opts.sampleRate);
+    const int holdLen       = measure::msToSamples (opts.noteHoldMs, opts.sampleRate);
+    const int tailLen       = measure::msToSamples (opts.tailMs,     opts.sampleRate);
+    const int noteOff       = noteOn + holdLen;
+    const int compareLen    = measure::msToSamples (opts.compareWindowMs, opts.sampleRate);
+    const int prePdcSamples = std::max (0, instance->getLatencySamples());
 
     midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote,
                                                    juce::uint8 (juce::jlimit (1, 127, velocity))),
                     noteOn);
     midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOff);
 
-    const int totalSamples = noteOn + holdLen + tailLen;
+    const int totalSamples = noteOn + std::max (holdLen + tailLen, compareLen) + prePdcSamples;
     auto audio = measure::OfflineRenderer::render (mgr, pluginId, midi,
                                                      totalSamples, renderOpts);
 
-    const int sliceLen = std::min (compareLen,
-                                      audio.getNumSamples() - noteOn);
+    // Re-query PDC after render in case prepareToPlay() or a prefix keyswitch
+    // updated the plugin's reported latency.
+    const int pdcSamples = std::max (0, instance->getLatencySamples());
+    const int sliceStart = noteOn + pdcSamples;
+    const int sliceLen   = std::min (compareLen,
+                                     audio.getNumSamples() - sliceStart);
     if (sliceLen <= 0)
         throw std::runtime_error ("RoundRobinCheck: rendered buffer shorter than compare window");
 
+    // Trim to the main stereo bus (channels 0..min(2, numCh)) so multi-out
+    // instruments (e.g. 16/32-out Kontakt) don't attenuate hits with silent
+    // auxiliary outputs.
+    const auto stereoHit = measure::sliceMainStereoBus (audio, sliceStart, sliceLen);
+    const int  hopSamples = std::max (1, measure::msToSamples (10, opts.sampleRate));
+
     Fingerprint fp;
-    fp.envelope = envelopeOf (audio, noteOn, sliceLen);
-    fp.spectrum = magnitudeSpectrumOf (audio, noteOn, sliceLen, opts.spectrumFftSize);
+    fp.envelope = envelopeOf (stereoHit, 0, stereoHit.getNumSamples(), hopSamples);
+    fp.spectrum = magnitudeSpectrumOf (stereoHit, 0, stereoHit.getNumSamples(),
+                                       opts.spectrumFftSize);
     return fp;
 }
 
@@ -295,7 +363,8 @@ Result classifyHits (const std::vector<Fingerprint>& hitFingerprints,
         int matchIdx = -1;
         for (std::size_t v = 0; v < variantFps.size(); ++v)
         {
-            const float envCorr = ncc (hit.envelope, variantFps[v]->envelope);
+            const float envCorr = nccWithLag (hit.envelope, variantFps[v]->envelope,
+                                               opts.envelopeMaxLagFrames);
             result.pairwiseCorrelations.push_back (envCorr);
 
             if (envCorr < opts.sameThreshold)
@@ -376,7 +445,7 @@ Result run (hosting::HostedPluginManager& mgr,
     measure::OfflineRenderer::Options renderOpts;
     renderOpts.sampleRate  = opts.sampleRate;
     renderOpts.blockSize   = opts.blockSize;
-    renderOpts.numChannels = std::max (1, instance->getTotalNumOutputChannels());
+    renderOpts.numChannels = std::min (2, std::max (1, instance->getTotalNumOutputChannels()));
 
     // Render hits one at a time and dispatch to the pure-function
     // classifier — keeps the strike / cyclic / random logic testable

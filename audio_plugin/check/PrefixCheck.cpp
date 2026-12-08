@@ -44,15 +44,17 @@ Result run (hosting::HostedPluginManager& mgr,
     juce::MidiBuffer midi;
     measure::appendPanic (midi, /*sampleStart*/ 0);
 
-    const int prefixStart = measure::msToSamples (kPanicSettleMs,  opts.sampleRate);
-    const int tailStart   = measure::appendPrefix (midi, articulation,
-                                                     prefixStart, opts.sampleRate);
-    const int totalSamples = tailStart + measure::msToSamples (opts.tailMs, opts.sampleRate);
+    const int prefixStart  = measure::msToSamples (kPanicSettleMs,  opts.sampleRate);
+    const int tailStart    = measure::appendPrefix (midi, articulation,
+                                                    prefixStart, opts.sampleRate);
+    const int pdcSamples   = std::max (0, instance->getLatencySamples());
+    const int totalSamples = tailStart + pdcSamples
+                           + measure::msToSamples (opts.tailMs, opts.sampleRate);
 
     measure::OfflineRenderer::Options renderOpts;
     renderOpts.sampleRate  = opts.sampleRate;
     renderOpts.blockSize   = opts.blockSize;
-    renderOpts.numChannels = std::max (1, instance->getTotalNumOutputChannels());
+    renderOpts.numChannels = std::min (2, std::max (1, instance->getTotalNumOutputChannels()));
 
     auto audio = measure::OfflineRenderer::render (mgr, pluginId, midi,
                                                      totalSamples, renderOpts);
