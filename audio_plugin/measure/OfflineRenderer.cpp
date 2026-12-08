@@ -42,20 +42,70 @@ static void sliceMidi (const juce::MidiBuffer& src,
     }
 }
 
-/** RAII guard declared after `processLock` so destruction restores both
- *  realtime mode and live SR/BS while we still hold exclusive ownership
+/** Lightweight synthetic AudioPlayHead attached during offline renders and
+ *  tail flushes so tempo-synced libraries (tempo-locked legato, tremolos,
+ *  LFOs, KSP scripts reading `$DURATION_QUARTER`) observe a valid, advancing
+ *  4/4 transport instead of nullptr / stopped. */
+class OfflinePlayHead final : public juce::AudioPlayHead
+{
+public:
+    OfflinePlayHead (double sampleRateIn, double bpmIn) noexcept
+        : sampleRate ((std::isfinite (sampleRateIn) && sampleRateIn > 0.0) ? sampleRateIn : 48000.0),
+          bpm (std::isfinite (bpmIn) ? std::clamp (bpmIn, 20.0, 400.0) : 120.0)
+    {
+    }
+
+    void setTimeInSamples (std::int64_t samples) noexcept
+    {
+        timeInSamples = samples;
+    }
+
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        const double timeInSec     = static_cast<double> (timeInSamples) / sampleRate;
+        const double ppq           = timeInSec * bpm / 60.0;
+        constexpr double kBarBeats = 4.0;
+        const auto   barCount      = static_cast<std::int64_t> (std::floor (ppq / kBarBeats));
+        const double lastBarPpq    = static_cast<double> (barCount) * kBarBeats;
+
+        info.setTimeInSamples (timeInSamples);
+        info.setTimeInSeconds (timeInSec);
+        info.setBpm (bpm);
+        info.setTimeSignature (TimeSignature { 4, 4 });
+        info.setPpqPosition (ppq);
+        info.setBarCount (barCount);
+        info.setPpqPositionOfLastBarStart (lastBarPpq);
+        info.setFrameRate (FrameRate (FrameRateType::fps30));
+        info.setIsPlaying (true);
+        info.setIsRecording (false);
+        info.setIsLooping (false);
+        return info;
+    }
+
+private:
+    double       sampleRate    { 48000.0 };
+    double       bpm           { 120.0 };
+    std::int64_t timeInSamples { 0 };
+};
+
+/** RAII guard declared after `processLock` and `playHead` so destruction
+ *  restores the previous playhead (before `playHead` goes out of scope),
+ *  realtime mode, and live SR/BS while we still hold exclusive ownership
  *  of the instance — even on early return or exception. */
 struct OfflineRenderGuard
 {
     juce::AudioPluginInstance* inst;
     double                     restoreSr;
     int                        restoreBs;
-    bool                       restorePrepare { false };
+    juce::AudioPlayHead*       restorePlayHead { nullptr };
+    bool                       restorePrepare  { false };
 
     ~OfflineRenderGuard() noexcept
     {
         if (inst == nullptr)
             return;
+        try { inst->setPlayHead (restorePlayHead); } catch (...) {}
         try { inst->setNonRealtime (false); } catch (...) {}
         if (restorePrepare && restoreSr > 0.0 && restoreBs > 0)
         {
@@ -117,13 +167,21 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
     // us on the same instance and the rendered audio would be corrupted.
     auto processLock = manager.acquireProcessLock();
 
-    const auto previousSr = manager.getCurrentSampleRate();
-    const auto previousBs = manager.getCurrentBlockSize();
+    const auto previousSr        = manager.getCurrentSampleRate();
+    const auto previousBs        = manager.getCurrentBlockSize();
+    auto* const previousPlayHead = instance->getPlayHead();
+
+    // Declared before stateGuard so stateGuard restores the previous playhead
+    // before `playHead` is destroyed (and while processLock is still held).
+    offline_renderer_detail::OfflinePlayHead playHead (options.sampleRate, options.bpm);
+    offline_renderer_detail::OfflineRenderGuard stateGuard {
+        instance, previousSr, previousBs, previousPlayHead, false
+    };
 
     // setNonRealtime tells the plugin to skip any "I'm running live" optimisations
     // (background streaming throttles, etc.) and to render every sample we ask for.
     instance->setNonRealtime (true);
-    offline_renderer_detail::OfflineRenderGuard stateGuard { instance, previousSr, previousBs, false };
+    instance->setPlayHead (&playHead);
 
     // Only re-prepare if the requested SR/BS actually differ from what the
     // manager last set — some plugins (Kontakt notably) treat prepareToPlay
@@ -180,6 +238,7 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
         // and copy the leading `n` samples out, padding the input MIDI window
         // accordingly.  In the common case n == blockSize and there's no waste.
         offline_renderer_detail::sliceMidi (midi, sampleStart, sampleStart + n, blockMidi);
+        playHead.setTimeInSamples (static_cast<std::int64_t> (sampleStart));
 
         try
         {
@@ -260,11 +319,17 @@ int OfflineRenderer::flushTail (hosting::HostedPluginManager& manager,
 
     auto processLock = manager.acquireProcessLock();
 
-    const auto previousSr = manager.getCurrentSampleRate();
-    const auto previousBs = manager.getCurrentBlockSize();
+    const auto previousSr        = manager.getCurrentSampleRate();
+    const auto previousBs        = manager.getCurrentBlockSize();
+    auto* const previousPlayHead = instance->getPlayHead();
+
+    offline_renderer_detail::OfflinePlayHead playHead (options.sampleRate, options.bpm);
+    offline_renderer_detail::OfflineRenderGuard stateGuard {
+        instance, previousSr, previousBs, previousPlayHead, false
+    };
 
     instance->setNonRealtime (true);
-    offline_renderer_detail::OfflineRenderGuard stateGuard { instance, previousSr, previousBs, false };
+    instance->setPlayHead (&playHead);
 
     const bool needsReprepare =
            std::abs (options.sampleRate - previousSr) > 0.5
@@ -311,6 +376,7 @@ int OfflineRenderer::flushTail (hosting::HostedPluginManager& manager,
         scratch.clear();
         if (flushedSamples > 0)
             blockMidi.clear();
+        playHead.setTimeInSamples (static_cast<std::int64_t> (flushedSamples));
 
         try
         {

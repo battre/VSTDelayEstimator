@@ -62,6 +62,10 @@ public:
          *  the remainder zero-filled. */
         int    numChannels { 2 };
 
+        /** Synthetic transport tempo in BPM exposed to the plugin via a
+         *  lightweight AudioPlayHead during rendering (clamped to [20, 400]). */
+        double bpm { 120.0 };
+
         /** Adaptive early-stop silence detection (disabled by default when
          *  `earlyStopHoldSamples <= 0`, keeping raw callers fixed-length and
          *  deterministic).
@@ -97,6 +101,10 @@ public:
 
         /** Hard upper bound (ms) so droning or noisy plugins never hang. */
         double maxFlushMs    { 3000.0 };
+
+        /** Synthetic transport tempo in BPM exposed to the plugin via a
+         *  lightweight AudioPlayHead during flushing (clamped to [20, 400]). */
+        double bpm           { 120.0 };
     };
 
     /** Render @a midi through the plugin identified by @a pluginId for

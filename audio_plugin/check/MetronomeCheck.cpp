@@ -136,6 +136,7 @@ Result run (hosting::HostedPluginManager& mgr,
     renderOpts.sampleRate  = opts.sampleRate;
     renderOpts.blockSize   = opts.blockSize;
     renderOpts.numChannels = std::max (1, instance->getTotalNumOutputChannels());
+    renderOpts.bpm         = static_cast<double> (opts.bpm);
 
     auto pluginAudio = measure::OfflineRenderer::render (mgr, pluginId, midi,
                                                            totalSamples, renderOpts);

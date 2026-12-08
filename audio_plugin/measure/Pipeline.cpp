@@ -365,6 +365,7 @@ void Pipeline::runOneCell (const Cell& cell,
     renderOpts.sampleRate             = cfg.sampleRate;
     renderOpts.blockSize              = settings.blockSize;
     renderOpts.numChannels            = 2;
+    renderOpts.bpm                    = settings.bpm;
     renderOpts.earlyStopMinSample     = lastMidiSample + std::max (0, cfg.pdcSamples)
                                         + msToSamples (kEarlyStopMinTailMs, cfg.sampleRate);
     renderOpts.earlyStopThresholdDbfs = kEarlyStopThresholdDbfs;
@@ -393,6 +394,7 @@ void Pipeline::runOneCell (const Cell& cell,
             flushOpts.thresholdDbfs = kEarlyStopThresholdDbfs;
             flushOpts.holdMs        = kFlushHoldMs;
             flushOpts.maxFlushMs    = kFlushMaxMs;
+            flushOpts.bpm           = settings.bpm;
             OfflineRenderer::flushTail (manager, settings.pluginId, flushOpts);
         }
     }

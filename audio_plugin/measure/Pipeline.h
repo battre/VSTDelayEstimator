@@ -109,8 +109,11 @@ public:
          *  lifetime so cancellation / errors don't leave plugins dangling. */
         std::uint32_t pluginId { 0 };
 
-        int sampleRate { 48'000 };
-        int blockSize  { 64 };
+        int    sampleRate { 48'000 };
+        int    blockSize  { 64 };
+        /** Synthetic transport tempo (BPM) exposed via AudioPlayHead during
+         *  offline cell renders and tail flushes. */
+        double bpm        { 120.0 };
 
         /** Re-render every cell even if the manifest already lists it as
          *  done.  Used by the UI's *Force re-render* checkbox. */

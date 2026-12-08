@@ -264,6 +264,19 @@
       so noisy or droning patches can never hang the run.  Dry patches that
       already early-stopped skip the flush with zero overhead.
     </li>
+    <li>
+      <strong>Synthetic host transport (<code>AudioPlayHead</code>)</strong> —
+      every offline render and inter-cell flush attaches a lightweight
+      synthetic <code>AudioPlayHead</code> reporting <code>isPlaying = true</code>,
+      4/4 time signature, and a configurable tempo (default
+      <strong>120&nbsp;BPM</strong>, clamped to 20–400&nbsp;BPM), advancing
+      sample position, elapsed seconds, PPQ beat position, bar count, and
+      last-bar-start PPQ block-by-block.  This lets tempo-synced libraries
+      (tempo-locked legato, synced tremolos, LFOs, and Kontakt KSP scripts
+      reading <code>$DURATION_QUARTER</code>) behave as they do in a live
+      DAW.  The plugin's previous playhead is always restored on exit or
+      exception while the render lock is held.
+    </li>
   </ul>
   <div class="callout">
     <strong>Mute output</strong> is on by default so most sampler

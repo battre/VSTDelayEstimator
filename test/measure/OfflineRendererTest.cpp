@@ -602,6 +602,377 @@ TEST (OfflineRenderer, FlushTailRespectsMaxFlushCapOnContinuousDrone)
     mgr.unloadPlugin (id);
 }
 
+// ── Proposal 3.6: Synthetic AudioPlayHead (BPM & Transport) ──────────────────
+
+namespace
+{
+
+struct PlayHeadSnapshot
+{
+    bool         hasPlayHead               { false };
+    bool         hasPosition               { false };
+    bool         isPlaying                 { false };
+    bool         isRecording               { false };
+    bool         isLooping                 { false };
+    double       bpm                       { 0.0 };
+    int          timeSigNumerator          { 0 };
+    int          timeSigDenominator        { 0 };
+    std::int64_t timeInSamples             { -1 };
+    double       timeInSeconds             { -1.0 };
+    double       ppqPosition               { -1.0 };
+    std::int64_t barCount                  { -1 };
+    double       ppqPositionOfLastBarStart { -1.0 };
+};
+
+class DummyCustomPlayHead final : public juce::AudioPlayHead
+{
+public:
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo info;
+        info.setBpm (77.0);
+        info.setIsPlaying (false);
+        return info;
+    }
+};
+
+class PlayHeadSpyPlugin final : public juce::AudioPluginInstance
+{
+public:
+    explicit PlayHeadSpyPlugin (int throwAtBlockIn = -1)
+        : juce::AudioPluginInstance (BusesProperties()
+                                         .withOutput ("Out", juce::AudioChannelSet::stereo(), true)),
+          throwAtBlock (throwAtBlockIn)
+    {
+    }
+
+    const juce::String getName() const override { return "PlayHeadSpyPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name              = "PlayHeadSpyPlugin";
+        d.pluginFormatName  = "PlayHeadSpyFormat";
+        d.isInstrument      = true;
+        d.numInputChannels  = 0;
+        d.numOutputChannels = 2;
+    }
+
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&) override
+    {
+        PlayHeadSnapshot snap;
+        if (auto* ph = getPlayHead())
+        {
+            snap.hasPlayHead = true;
+            if (const auto pos = ph->getPosition())
+            {
+                snap.hasPosition = true;
+                snap.isPlaying   = pos->getIsPlaying();
+                snap.isRecording = pos->getIsRecording();
+                snap.isLooping   = pos->getIsLooping();
+                if (const auto b = pos->getBpm())
+                    snap.bpm = *b;
+                if (const auto ts = pos->getTimeSignature())
+                {
+                    snap.timeSigNumerator   = ts->numerator;
+                    snap.timeSigDenominator = ts->denominator;
+                }
+                if (const auto s = pos->getTimeInSamples())
+                    snap.timeInSamples = *s;
+                if (const auto sec = pos->getTimeInSeconds())
+                    snap.timeInSeconds = *sec;
+                if (const auto ppq = pos->getPpqPosition())
+                    snap.ppqPosition = *ppq;
+                if (const auto bar = pos->getBarCount())
+                    snap.barCount = *bar;
+                if (const auto lastBar = pos->getPpqPositionOfLastBarStart())
+                    snap.ppqPositionOfLastBarStart = *lastBar;
+            }
+        }
+        const int blockIndex = static_cast<int> (snapshots.size());
+        snapshots.push_back (snap);
+
+        if (throwAtBlock >= 0 && blockIndex == throwAtBlock)
+            throw std::runtime_error ("simulated PlayHeadSpyPlugin crash");
+
+        buffer.clear();
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+    int                           throwAtBlock { -1 };
+    std::vector<PlayHeadSnapshot> snapshots;
+};
+
+class PlayHeadSpyFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "PlayHeadSpyFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("phspy://"); }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription& desc,
+                               double, int,
+                               PluginCreationCallback cb) override
+    {
+        if (desc.fileOrIdentifier == "phspy://ok")
+            cb (std::make_unique<PlayHeadSpyPlugin> (-1), {});
+        else if (desc.fileOrIdentifier == "phspy://throw")
+            cb (std::make_unique<PlayHeadSpyPlugin> (2), {});
+        else
+            cb (nullptr, "unsupported");
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+};
+
+juce::PluginDescription makePlayHeadSpyDesc (bool throwInProcess = false)
+{
+    juce::PluginDescription d;
+    d.name              = "PlayHeadSpyPlugin";
+    d.pluginFormatName  = "PlayHeadSpyFormat";
+    d.fileOrIdentifier  = throwInProcess ? "phspy://throw" : "phspy://ok";
+    d.isInstrument      = true;
+    d.numInputChannels  = 0;
+    d.numOutputChannels = 2;
+    return d;
+}
+
+}  // namespace
+
+TEST (OfflineRenderer, SyntheticPlayHeadAdvancesBlockByBlockAtDefaultAndCustomBpm)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<PlayHeadSpyFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    const auto id = mgr.loadPlugin (makePlayHeadSpyDesc());
+    ASSERT_NE (id, 0u);
+    auto* spy = dynamic_cast<PlayHeadSpyPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (spy, nullptr);
+
+    // 1) Default BPM (120.0): 48000 Hz, blockSize 64, 96128 samples = 1502 blocks.
+    //    At 120 BPM, 1 bar (4 beats) = 2.0 s = 96000 samples (block index 1500).
+    {
+        spy->snapshots.clear();
+        juce::MidiBuffer midi;
+        measure::OfflineRenderer::Options opts;
+        opts.sampleRate = 48000.0;
+        opts.blockSize  = 64;
+        // Leave opts.bpm at default (120.0).
+
+        ASSERT_NO_THROW (measure::OfflineRenderer::render (mgr, id, midi, 96128, opts));
+        ASSERT_EQ (spy->snapshots.size(), 1502u);
+
+        for (std::size_t i = 0; i < spy->snapshots.size(); ++i)
+        {
+            const auto& s = spy->snapshots[i];
+            const auto expectedSamples = static_cast<std::int64_t> (i) * 64;
+            const double expectedSec   = static_cast<double> (expectedSamples) / 48000.0;
+            const double expectedPpq   = expectedSec * 120.0 / 60.0;
+
+            ASSERT_TRUE  (s.hasPlayHead);
+            ASSERT_TRUE  (s.hasPosition);
+            EXPECT_TRUE  (s.isPlaying);
+            EXPECT_FALSE (s.isRecording);
+            EXPECT_FALSE (s.isLooping);
+            EXPECT_DOUBLE_EQ (s.bpm, 120.0);
+            EXPECT_EQ    (s.timeSigNumerator,   4);
+            EXPECT_EQ    (s.timeSigDenominator, 4);
+            EXPECT_EQ    (s.timeInSamples, expectedSamples);
+            EXPECT_NEAR  (s.timeInSeconds, expectedSec, 1e-12);
+            EXPECT_NEAR  (s.ppqPosition,   expectedPpq, 1e-12);
+        }
+
+        // Block 0: bar 0, last bar start = 0.0
+        EXPECT_EQ        (spy->snapshots[0].barCount, 0);
+        EXPECT_DOUBLE_EQ (spy->snapshots[0].ppqPositionOfLastBarStart, 0.0);
+        // Block 1499 (sample 95936 < 96000): still bar 0
+        EXPECT_EQ        (spy->snapshots[1499].barCount, 0);
+        EXPECT_DOUBLE_EQ (spy->snapshots[1499].ppqPositionOfLastBarStart, 0.0);
+        // Block 1500 (sample 96000 == 2.0 s == 4.0 PPQ): bar 1, last bar start = 4.0
+        EXPECT_EQ        (spy->snapshots[1500].barCount, 1);
+        EXPECT_DOUBLE_EQ (spy->snapshots[1500].ppqPositionOfLastBarStart, 4.0);
+    }
+
+    // 2) Custom BPM (90.0): 48000 Hz, blockSize 64, 128128 samples = 2002 blocks.
+    //    At 90 BPM, 1 bar (4 beats) = 4 * 60 / 90 = 8/3 s = 128000 samples (block index 2000).
+    {
+        spy->snapshots.clear();
+        juce::MidiBuffer midi;
+        measure::OfflineRenderer::Options opts;
+        opts.sampleRate = 48000.0;
+        opts.blockSize  = 64;
+        opts.bpm        = 90.0;
+
+        ASSERT_NO_THROW (measure::OfflineRenderer::render (mgr, id, midi, 128128, opts));
+        ASSERT_EQ (spy->snapshots.size(), 2002u);
+
+        for (std::size_t i = 0; i < spy->snapshots.size(); ++i)
+        {
+            const auto& s = spy->snapshots[i];
+            const auto expectedSamples = static_cast<std::int64_t> (i) * 64;
+            const double expectedSec   = static_cast<double> (expectedSamples) / 48000.0;
+            const double expectedPpq   = expectedSec * 90.0 / 60.0;
+
+            ASSERT_TRUE  (s.hasPlayHead);
+            ASSERT_TRUE  (s.hasPosition);
+            EXPECT_TRUE  (s.isPlaying);
+            EXPECT_DOUBLE_EQ (s.bpm, 90.0);
+            EXPECT_EQ    (s.timeInSamples, expectedSamples);
+            EXPECT_NEAR  (s.timeInSeconds, expectedSec, 1e-12);
+            EXPECT_NEAR  (s.ppqPosition,   expectedPpq, 1e-12);
+        }
+
+        EXPECT_EQ        (spy->snapshots[1999].barCount, 0);
+        EXPECT_DOUBLE_EQ (spy->snapshots[1999].ppqPositionOfLastBarStart, 0.0);
+        EXPECT_EQ        (spy->snapshots[2000].barCount, 1);
+        EXPECT_DOUBLE_EQ (spy->snapshots[2000].ppqPositionOfLastBarStart, 4.0);
+    }
+
+    mgr.unloadPlugin (id);
+}
+
+TEST (OfflineRenderer, RestoresPreviousPlayHeadOnNormalExitAndException)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<PlayHeadSpyFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    DummyCustomPlayHead customPlayHead;
+    juce::MidiBuffer midi;
+    measure::OfflineRenderer::Options opts;
+    opts.sampleRate = 48000.0;
+    opts.blockSize  = 64;
+
+    // Case A: normal exit, previous playhead = nullptr and non-null.
+    {
+        const auto id = mgr.loadPlugin (makePlayHeadSpyDesc (/*throwInProcess*/ false));
+        ASSERT_NE (id, 0u);
+        auto* spy = dynamic_cast<PlayHeadSpyPlugin*> (mgr.getPluginInstance (id));
+        ASSERT_NE (spy, nullptr);
+
+        spy->setPlayHead (nullptr);
+        ASSERT_NO_THROW (measure::OfflineRenderer::render (mgr, id, midi, 256, opts));
+        EXPECT_EQ (spy->getPlayHead(), nullptr);
+        ASSERT_FALSE (spy->snapshots.empty());
+        EXPECT_TRUE (spy->snapshots.front().hasPlayHead);
+
+        spy->setPlayHead (&customPlayHead);
+        ASSERT_NO_THROW (measure::OfflineRenderer::render (mgr, id, midi, 256, opts));
+        EXPECT_EQ (spy->getPlayHead(), &customPlayHead);
+
+        mgr.unloadPlugin (id);
+    }
+
+    // Case B: processBlock throws, previous playhead = nullptr and non-null.
+    {
+        const auto id = mgr.loadPlugin (makePlayHeadSpyDesc (/*throwInProcess*/ true));
+        ASSERT_NE (id, 0u);
+        auto* spy = dynamic_cast<PlayHeadSpyPlugin*> (mgr.getPluginInstance (id));
+        ASSERT_NE (spy, nullptr);
+
+        spy->setPlayHead (nullptr);
+        EXPECT_THROW (measure::OfflineRenderer::render (mgr, id, midi, 512, opts),
+                      measure::OfflineRenderError);
+        EXPECT_EQ (spy->getPlayHead(), nullptr);
+
+        spy->snapshots.clear();
+        spy->setPlayHead (&customPlayHead);
+        EXPECT_THROW (measure::OfflineRenderer::render (mgr, id, midi, 512, opts),
+                      measure::OfflineRenderError);
+        EXPECT_EQ (spy->getPlayHead(), &customPlayHead);
+
+        mgr.unloadPlugin (id);
+    }
+}
+
+TEST (OfflineRenderer, FlushTailAttachesAndRestoresPlayHead)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<PlayHeadSpyFormat>());
+    mgr.prepareToPlay (48000.0, 64);
+
+    DummyCustomPlayHead customPlayHead;
+
+    measure::OfflineRenderer::FlushOptions fopts;
+    fopts.sampleRate    = 48000.0;
+    fopts.blockSize     = 64;
+    fopts.numChannels   = 2;
+    fopts.thresholdDbfs = -70.0f;
+    fopts.holdMs        = 10.0;   // 480 samples -> 8 blocks of 64
+    fopts.maxFlushMs    = 200.0;
+    fopts.bpm           = 90.0;
+
+    // Normal flushTail: attaches synthetic playhead, advances block-by-block, restores customPlayHead.
+    {
+        const auto id = mgr.loadPlugin (makePlayHeadSpyDesc (/*throwInProcess*/ false));
+        ASSERT_NE (id, 0u);
+        auto* spy = dynamic_cast<PlayHeadSpyPlugin*> (mgr.getPluginInstance (id));
+        ASSERT_NE (spy, nullptr);
+
+        spy->setPlayHead (&customPlayHead);
+        const int flushed = measure::OfflineRenderer::flushTail (mgr, id, fopts);
+        EXPECT_EQ (spy->getPlayHead(), &customPlayHead);
+        EXPECT_GE (flushed, 480);
+        ASSERT_GE (spy->snapshots.size(), 8u);
+
+        for (std::size_t i = 0; i < spy->snapshots.size(); ++i)
+        {
+            const auto& s = spy->snapshots[i];
+            const auto expectedSamples = static_cast<std::int64_t> (i) * 64;
+            const double expectedSec   = static_cast<double> (expectedSamples) / 48000.0;
+            const double expectedPpq   = expectedSec * 90.0 / 60.0;
+
+            ASSERT_TRUE (s.hasPlayHead);
+            ASSERT_TRUE (s.hasPosition);
+            EXPECT_TRUE (s.isPlaying);
+            EXPECT_DOUBLE_EQ (s.bpm, 90.0);
+            EXPECT_EQ   (s.timeInSamples, expectedSamples);
+            EXPECT_NEAR (s.ppqPosition,   expectedPpq, 1e-12);
+        }
+
+        mgr.unloadPlugin (id);
+    }
+
+    // Throwing flushTail: still restores previous playhead (no dangling pointer).
+    {
+        const auto id = mgr.loadPlugin (makePlayHeadSpyDesc (/*throwInProcess*/ true));
+        ASSERT_NE (id, 0u);
+        auto* spy = dynamic_cast<PlayHeadSpyPlugin*> (mgr.getPluginInstance (id));
+        ASSERT_NE (spy, nullptr);
+
+        spy->setPlayHead (&customPlayHead);
+        EXPECT_THROW (measure::OfflineRenderer::flushTail (mgr, id, fopts),
+                      measure::OfflineRenderError);
+        EXPECT_EQ (spy->getPlayHead(), &customPlayHead);
+
+        mgr.unloadPlugin (id);
+    }
+}
+
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────
 
 TEST (OfflineRenderer, IntegrationRendersNoteAboveSilenceFloor)
