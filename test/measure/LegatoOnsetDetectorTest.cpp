@@ -1008,3 +1008,27 @@ TEST (LegatoOnsetDetector, TargetedSpectralFluxResistsLateNote2SwellOrTransient)
     const double tMs = static_cast<double> (*idx) * 1000.0 / static_cast<double> (kSampleRate);
     EXPECT_NEAR (tMs, kTransMs, 25.0) << "Late Note-2 swell hijacked legato onset";
 }
+
+TEST (LegatoOnsetDetector, TargetedSpectralFluxIsVelocityInvariantAcrossLoudAndQuietBuffers)
+{
+    constexpr double kTransMs = 140.0;
+    constexpr double kFadeMs  = 40.0;
+    constexpr double kTotalMs = 500.0;
+    const int searchStart = (kSampleRate * 40) / 1'000;
+
+    const auto loud = makeHarmonicCrossfadeBuffer (
+        55, 57, kTransMs, kTransMs + kFadeMs, kTotalMs, 5);
+    auto quiet = loud;
+    quiet.applyGain (0.02f);  // -34 dB (similar to quiet Kontakt v30 strings)
+
+    LegatoOnsetDetectorConfig cfg;
+    cfg.fluxDtPeakFraction = 0.3f;
+    const auto det = makeLegatoOnsetDetector (
+        LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg);
+
+    const auto loudIdx  = det->findOnset ({}, loud,  55, 57, searchStart, kSampleRate);
+    const auto quietIdx = det->findOnset ({}, quiet, 55, 57, searchStart, kSampleRate);
+    ASSERT_TRUE (loudIdx.has_value());
+    ASSERT_TRUE (quietIdx.has_value());
+    EXPECT_EQ (*loudIdx, *quietIdx);
+}

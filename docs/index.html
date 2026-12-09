@@ -1329,9 +1329,9 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="LegatoTargetedFluxChart" id="det-legato-flux">
     <h3>Targeted spectral flux (SuperFlux) <span class="tag rec">recommended default</span></h3>
     <p class="summary">
-      <strong>SuperFlux</strong> (coherent-gain-normalised log-magnitude
-      compression <code>log(1 + 10·|X|/(N/4))</code> + 3-bin frequency
-      max-filter vibrato suppression) accumulated only in note 2's
+      <strong>SuperFlux</strong> (search-window peak- and coherent-gain-normalised
+      log-magnitude compression <code>log(1 + 6·|X|/(peak·N/4))</code> + 3-bin
+      frequency max-filter vibrato suppression) accumulated only in note 2's
       <strong>non-overlapping FFT bins</strong> — excluding at the bin
       level any bin within <code>±bandwidthCents</code> + 1 bin margin of
       note 1's harmonics.  Automatically adapts the FFT size up to 4096

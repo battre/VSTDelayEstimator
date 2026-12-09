@@ -203,9 +203,12 @@ float logCompressMagnitude (float mag, int fftSize) noexcept
 {
     // Normalise by the Hann window coherent gain (fftSize / 4) so
     // adaptive FFT sizes (2048 -> 4096 -> 8192) don't push log-compression
-    // into early saturation and bias flux onset timing.
+    // into early saturation and bias flux onset timing.  Combined with
+    // search-window peak normalisation of the input audio, log1p(6 * normMag)
+    // stays velocity-invariant even on quiet (-40 dBFS) patches without
+    // saturating long adaptive Hann windows.
     const float normMag = mag / std::max (1.0f, static_cast<float> (fftSize) * 0.25f);
-    return std::log (1.0f + 10.0f * normMag);
+    return std::log1p (6.0f * normMag);
 }
 
 float legatoPercentileValue (std::vector<float> vals, int pct)
@@ -618,7 +621,7 @@ public:
         }
         if (firstValid == frames.size() || globalPeak <= 0.0f) return std::nullopt;
         const float threshold   = globalPeak * frac;
-        const float lobeMinPeak = std::max (threshold, globalPeak * 0.5f);
+        const float lobeMinPeak = std::max (threshold, globalPeak * 0.4f);
 
         std::size_t i = firstValid;
         while (i < frames.size())
@@ -1004,12 +1007,19 @@ std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
     juce::dsp::FFT fft (fftOrder);
     std::vector<float> work (static_cast<std::size_t> (fftSize) * 2u, 0.0f);
     const auto* x = mono.getReadPointer (0);
+    const int peakStart = std::clamp (searchStart, 0, n);
+    float peakAmp = 0.0f;
+    for (int i = peakStart; i < n; ++i)
+        peakAmp = std::max (peakAmp, std::abs (x[i]));
+    if (peakAmp < 1.0e-6f)
+        return out;
+    const float invPeak = 1.0f / peakAmp;
 
     auto runFftAt = [&] (int start)
     {
         for (int i = 0; i < fftSize; ++i)
             work[static_cast<std::size_t> (i)] =
-                x[start + i] * window[static_cast<std::size_t> (i)];
+                x[start + i] * invPeak * window[static_cast<std::size_t> (i)];
         std::fill (work.begin() + fftSize, work.end(), 0.0f);
         fft.performRealOnlyForwardTransform (work.data());
     };
@@ -1113,12 +1123,19 @@ std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
     juce::dsp::FFT fft (fftOrder);
     std::vector<float> work (static_cast<std::size_t> (fftSize) * 2u, 0.0f);
     const auto* x = mono.getReadPointer (0);
+    const int peakStart = std::clamp (searchStart, 0, n);
+    float peakAmp = 0.0f;
+    for (int i = peakStart; i < n; ++i)
+        peakAmp = std::max (peakAmp, std::abs (x[i]));
+    if (peakAmp < 1.0e-6f)
+        return out;
+    const float invPeak = 1.0f / peakAmp;
 
     auto runFftAt = [&] (int start)
     {
         for (int i = 0; i < fftSize; ++i)
             work[static_cast<std::size_t> (i)] =
-                x[start + i] * window[static_cast<std::size_t> (i)];
+                x[start + i] * invPeak * window[static_cast<std::size_t> (i)];
         std::fill (work.begin() + fftSize, work.end(), 0.0f);
         fft.performRealOnlyForwardTransform (work.data());
     };
