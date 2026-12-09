@@ -47,7 +47,7 @@ The app and VST3 plugin are built from this repository on your own machine.
 Pre-built binaries are not distributed yet, so you'll need a working C++
 toolchain.  Follow the section that matches your operating system.
 
-JUCE 8.0.12, yaml-cpp 0.8.0, and GoogleTest 1.14.0 are downloaded
+JUCE 9.0.6, yaml-cpp 0.8.0, and GoogleTest 1.14.0 are downloaded
 automatically by CMake (via CPM) the first time you configure the project —
 you do not need to install them yourself.
 
@@ -106,19 +106,26 @@ cd VSTDelayEstimator
 
 ```bash
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
+cmake --build build
 ```
+
+*(Note: with the single-config Ninja generator, the build type is fixed at
+configure time by `-DCMAKE_BUILD_TYPE=Release` or `Debug`; passing
+`--config Release` to `cmake --build` does not switch a Debug build tree to
+Release.)*
 
 The first configure step (`cmake -S . -B build …`) downloads JUCE,
 yaml-cpp, and GoogleTest into `libs/` — expect ~5 minutes the first
 time, much faster on subsequent runs.  The build step takes another
 2–10 minutes depending on your Mac.
 
-**5. Find the artefacts.**  After a successful build:
+**5. Find the artefacts.**  After a successful Release build (replace
+`Release` with `Debug` if you configured with `-DCMAKE_BUILD_TYPE=Debug`):
 
-- `build/VSTDelayEstimator_artefacts/Standalone/VST Delay Estimator.app` —
-  double-click to launch.
-- `build/VSTDelayEstimator_artefacts/VST3/VST Delay Estimator.vst3` —
+- `build/VSTDelayEstimator_artefacts/Release/Standalone/VST Delay Estimator.app` —
+  double-click to launch (or run from Terminal via
+  `./build/VSTDelayEstimator_artefacts/Release/Standalone/VST\ Delay\ Estimator.app/Contents/MacOS/VST\ Delay\ Estimator`).
+- `build/VSTDelayEstimator_artefacts/Release/VST3/VST Delay Estimator.vst3` —
   the plugin (ad-hoc signed during build).
 
 **6. Install the VST3 (optional).**  To use the plugin inside a DAW,
@@ -126,7 +133,7 @@ copy it into the user VST3 folder:
 
 ```bash
 mkdir -p ~/Library/Audio/Plug-Ins/VST3
-cp -R "build/VSTDelayEstimator_artefacts/VST3/VST Delay Estimator.vst3" \
+cp -R "build/VSTDelayEstimator_artefacts/Release/VST3/VST Delay Estimator.vst3" \
       ~/Library/Audio/Plug-Ins/VST3/
 ```
 
@@ -207,7 +214,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 - `build\VSTDelayEstimator_artefacts\Release\VST3\VST Delay Estimator.vst3` —
   the plugin folder.
 
-(With Ninja the paths drop the `Release\` segment.)
+(With Ninja, configure with `-DCMAKE_BUILD_TYPE=Release` — artefacts still
+land under `Release\` when `CMAKE_BUILD_TYPE` is set, or `Debug\` for a Debug
+build.)
 
 **7. Install the VST3 (optional).**  CMake on Windows automatically
 copies the built VST3 into your user VST3 folder
@@ -234,6 +243,9 @@ After pulling new commits, rebuild with:
 ```bash
 cmake --build build --config Release
 ```
+
+*(For single-config Ninja builds, `cmake --build build` rebuilds whichever
+`CMAKE_BUILD_TYPE` you configured.)*
 
 You only need to re-run `cmake -S . -B build …` if the build files in
 the repo changed (CMakeLists.txt, etc.) — CMake will detect that
