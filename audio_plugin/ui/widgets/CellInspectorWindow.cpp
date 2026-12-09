@@ -2213,8 +2213,9 @@ public:
         playButton     .onPopup = [this] { showMonitorMenu(); };
         playButton.setTooltip (app::utf8 (u8"Play (left-click).  Right-click for the monitor "
                                               "mode (overlay vs. split L/R) and the click "
-                                              "position (manual anchor by default; any note "
-                                              "marker or analysis-detector onset also available)."));
+                                              "position (active analysis detector by default; "
+                                              "manual anchor, note markers, or any other detector "
+                                              "also available)."));
         stopButton     .onClick = [this] { stopPlayback(); };
         zoomInButton   .onClick = [this]
         {
@@ -2364,10 +2365,9 @@ private:
     MonitorMode monitorMode { MonitorMode::Overlay };
 
     /** Where in the cell the metronome click is placed during playback.
-     *  The manual anchor is the default — that's the whole point of the
-     *  feature, to verify the user's hand-set anchor by ear.  The other
-     *  options let the user A/B the analysis markers against the same
-     *  click sound. */
+     *  Defaults to the active analysis detector for the cell (and follows
+     *  detector changes from the Analyze tab until the user explicitly picks
+     *  a different click source in the Play menu). */
     enum class ClickSource
     {
         ManualAnchor,
@@ -2393,12 +2393,12 @@ private:
         SustainPerceptualAttackTime,
     };
     ClickSource clickSource { ClickSource::ManualAnchor };
+    bool        userSelectedClickSource { false };
 
     /** Whether to draw the per-detector analysis onset lines + the yellow
-     *  recommendation line.  When false only the note-on markers and the
-     *  manual anchor are visible — useful for letting the eye focus on
-     *  the waveform without analysis clutter. */
-    bool showAnalysisOnsets { false };
+     *  recommendation line.  Enabled by default so the active analysis
+     *  detector's onset line is visible immediately on open. */
+    bool showAnalysisOnsets { true };
     /** Per-detector visibility mask, indexed by `OnsetDetectorKind`.  Only
      *  consulted when `showAnalysisOnsets` is true.  Right-click the
      *  Onsets button to pick a subset.  Static so the user's last subset
@@ -2748,6 +2748,59 @@ private:
         return std::nullopt;
     }
 
+    static ClickSource defaultClickSourceForAnalysis (const CellAnalysis& a) noexcept
+    {
+        if (a.isLegato && ! a.activeLegatoOnsetDetector.empty())
+        {
+            if (const auto k = measure::legatoOnsetDetectorKindFromString (a.activeLegatoOnsetDetector))
+            {
+                using LK = measure::LegatoOnsetDetectorKind;
+                switch (*k)
+                {
+                    case LK::PitchArrival:          return ClickSource::LegatoPitchArrival;
+                    case LK::PitchDeparture:        return ClickSource::LegatoPitchDeparture;
+                    case LK::PitchMidpointCrossing: return ClickSource::LegatoPitchMidpointCrossing;
+                    case LK::PitchSlopePeak:        return ClickSource::LegatoPitchSlopePeak;
+                    case LK::TargetedSpectralFlux:  return ClickSource::LegatoTargetedSpectralFlux;
+                    case LK::HarmonicEnergyBalance: return ClickSource::LegatoHarmonicEnergyBalance;
+                }
+            }
+        }
+        if (a.isSustain && ! a.activeSustainOnsetDetector.empty())
+        {
+            if (const auto k = measure::sustainOnsetDetectorKindFromString (a.activeSustainOnsetDetector))
+            {
+                using SK = measure::SustainOnsetDetectorKind;
+                switch (*k)
+                {
+                    case SK::PercentOfSustain:     return ClickSource::SustainPercentOfSustain;
+                    case SK::RmsDerivativePeak:    return ClickSource::SustainRmsDerivativePeak;
+                    case SK::PitchArrival:         return ClickSource::SustainPitchArrival;
+                    case SK::SpectralFluxPeak:     return ClickSource::SustainSpectralFluxPeak;
+                    case SK::PerceptualAttackTime: return ClickSource::SustainPerceptualAttackTime;
+                }
+            }
+        }
+        if (! a.isLegato && ! a.isSustain && ! a.activeOnsetDetector.empty())
+        {
+            if (const auto k = measure::onsetDetectorKindFromString (a.activeOnsetDetector))
+            {
+                using K = measure::OnsetDetectorKind;
+                switch (*k)
+                {
+                    case K::AbsoluteThreshold:     return ClickSource::AbsoluteThreshold;
+                    case K::PeakRelative:          return ClickSource::PeakRelative;
+                    case K::RmsDerivative:         return ClickSource::RmsDerivative;
+                    case K::SpectralFlux:          return ClickSource::SpectralFlux;
+                    case K::HighFrequencyContent:  return ClickSource::Hfc;
+                    case K::HighPassRmsDerivative: return ClickSource::HpRmsDerivative;
+                    case K::PerceptualAttackTime:  return ClickSource::PerceptualAttackTime;
+                }
+            }
+        }
+        return ClickSource::ManualAnchor;
+    }
+
     void showMonitorMenu()
     {
         juce::PopupMenu m;
@@ -2764,7 +2817,7 @@ private:
                                                        MonitorMode::ClickRightInstrumentLeft);
 
         m.addSeparator();
-        m.addSectionHeader ("Click position");
+        m.addSectionHeader (app::utf8 (u8"Click position — notes & anchor:"));
         const auto addSrc = [&] (int id, const juce::String& label,
                                     ClickSource s, bool available)
         {
@@ -2779,6 +2832,8 @@ private:
                                             ClickSource::Note2,
                                             analysis.isLegato);
 
+        m.addSeparator();
+        m.addSectionHeader ("Click on short-onset detector:");
         const auto addDetector = [&] (int id, ClickSource src,
                                           measure::OnsetDetectorKind k)
         {
@@ -2796,9 +2851,8 @@ private:
         addDetector (25, ClickSource::HpRmsDerivative,      K::HighPassRmsDerivative);
         addDetector (26, ClickSource::PerceptualAttackTime, K::PerceptualAttackTime);
 
-        // Legato detectors are only meaningful for legato cells — the
-        // section header makes the rationale clear when those are all
-        // disabled on a non-legato cell.
+        m.addSeparator();
+        m.addSectionHeader ("Click on legato detector:");
         const auto addLegato = [&] (int id, ClickSource src,
                                        measure::LegatoOnsetDetectorKind k)
         {
@@ -2816,6 +2870,8 @@ private:
         addLegato (34, ClickSource::LegatoTargetedSpectralFlux,   LK::TargetedSpectralFlux);
         addLegato (35, ClickSource::LegatoHarmonicEnergyBalance,  LK::HarmonicEnergyBalance);
 
+        m.addSeparator();
+        m.addSectionHeader ("Click on sustain detector:");
         const auto addSustain = [&] (int id, ClickSource src,
                                         measure::SustainOnsetDetectorKind k)
         {
@@ -2866,6 +2922,8 @@ private:
                 case 44: safeThis->clickSource = ClickSource::SustainPerceptualAttackTime; break;
                 default: return;
             }
+            if (choice >= 10)
+                safeThis->userSelectedClickSource = true;
             safeThis->refreshPlaybackSource();
         });
     }
@@ -3083,6 +3141,8 @@ private:
         if (cells.empty()) return;
         const auto& cell = cells[static_cast<std::size_t> (currentIndex)];
         analysis = loadAndAnalyse (cell, formats);
+        if (! userSelectedClickSource)
+            clickSource = defaultClickSourceForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
 
@@ -3113,6 +3173,8 @@ public:
         if (cells.empty()) return;
         analysis = loadAndAnalyse (cells[static_cast<std::size_t> (currentIndex)],
                                        formats);
+        if (! userSelectedClickSource)
+            clickSource = defaultClickSourceForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
     }
@@ -3129,6 +3191,8 @@ public:
         if (cells.empty()) return;
         analysis = loadAndAnalyse (cells[static_cast<std::size_t> (currentIndex)],
                                        formats);
+        if (! userSelectedClickSource)
+            clickSource = defaultClickSourceForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
     }
@@ -3145,6 +3209,8 @@ public:
         if (cells.empty()) return;
         analysis = loadAndAnalyse (cells[static_cast<std::size_t> (currentIndex)],
                                        formats);
+        if (! userSelectedClickSource)
+            clickSource = defaultClickSourceForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
     }
