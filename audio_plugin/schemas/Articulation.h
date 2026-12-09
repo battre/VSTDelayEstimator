@@ -173,8 +173,8 @@ struct LegatoOnsetConfig
 {
     /** Detector kind expressed as the string used in the YAML / by
      *  `measure::legatoOnsetDetectorKindFromString`.  Default =
-     *  pitch_slope_peak (robust, parameter-free in the user's units). */
-    std::string kind                  { "pitch_slope_peak" };
+     *  targeted_spectral_flux (works on crossfaded, glided, and ensemble legatos). */
+    std::string kind                  { "targeted_spectral_flux" };
 
     float pitchConfidence             { 0.8f };
     float arrivalCentsTolerance       { 20.0f };

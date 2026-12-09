@@ -298,7 +298,7 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
             std::string kindName = legatoDetectorOverride;
             if (kindName.empty())
                 kindName = art.legatoOnset.has_value() ? art.legatoOnset->kind
-                                                            : std::string ("pitch_slope_peak");
+                                                            : std::string ("targeted_spectral_flux");
             if (auto it = m.legatoOnsetByDetector.find (kindName);
                 it != m.legatoOnsetByDetector.end())
                 return it->second;
@@ -1739,7 +1739,7 @@ void AnalyzePage::openInspectorForSelectedRow()
     const std::string activeLegato = currentLegatoDetectorKind().has_value()
         ? std::string (measure::toString (*currentLegatoDetectorKind()))
         : (art.legatoOnset.has_value() ? art.legatoOnset->kind
-                                        : std::string ("pitch_slope_peak"));
+                                        : std::string ("targeted_spectral_flux"));
     const std::string activeSustain = currentSustainDetectorKind().has_value()
         ? std::string (measure::toString (*currentSustainDetectorKind()))
         : (art.sustainOnset.has_value() ? art.sustainOnset->kind

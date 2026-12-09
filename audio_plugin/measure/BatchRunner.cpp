@@ -131,7 +131,7 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
         {
             const std::string kindName = art.legatoOnset.has_value()
                                              ? art.legatoOnset->kind
-                                             : std::string ("pitch_slope_peak");
+                                             : std::string ("targeted_spectral_flux");
             if (auto it = m.legatoOnsetByDetector.find (kindName);
                 it != m.legatoOnsetByDetector.end())
                 return it->second;

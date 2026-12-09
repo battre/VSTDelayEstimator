@@ -700,7 +700,7 @@ const char* toString (LegatoOnsetDetectorKind k) noexcept
         case LegatoOnsetDetectorKind::TargetedSpectralFlux:  return "targeted_spectral_flux";
         case LegatoOnsetDetectorKind::HarmonicEnergyBalance: return "harmonic_energy_balance";
     }
-    return "pitch_slope_peak";
+    return "targeted_spectral_flux";
 }
 
 std::optional<LegatoOnsetDetectorKind> legatoOnsetDetectorKindFromString (const std::string& s) noexcept
@@ -736,8 +736,7 @@ std::unique_ptr<LegatoOnsetDetector> makeLegatoOnsetDetector (
         case LegatoOnsetDetectorKind::HarmonicEnergyBalance:
             return std::make_unique<HarmonicEnergyBalanceLegatoDetector> (cfg);
     }
-    return std::make_unique<PitchSlopePeakLegatoDetector> (
-        cfg.slopeDtPeakFraction, cfg.pitchConfidence);
+    return std::make_unique<TargetedSpectralFluxLegatoDetector> (cfg);
 }
 
 juce::String describeLegatoOnsetDetectorKind (LegatoOnsetDetectorKind k)
@@ -763,14 +762,14 @@ juce::String describeLegatoOnsetDetectorKind (LegatoOnsetDetectorKind k)
             return app::utf8 (u8"Computes the directional pitch slope (zero-phase 3-point median "
                                  "filter + symmetric 5-point Savitzky-Golay derivative in the "
                                  "direction of note 2), finds the transition peak, and fires at "
-                                 "a configurable fraction of that peak (default 30 %).  Recommended "
-                                 "general default — robust against vibrato, wobbles, and drift.");
+                                 "a configurable fraction of that peak (default 30 %).  Good for "
+                                 "clean monophonic slurs — robust against vibrato, wobbles, and drift.");
         case LegatoOnsetDetectorKind::TargetedSpectralFlux:
             return app::utf8 (u8"STFT normalised log-magnitude SuperFlux accumulated only in "
                                  "note 2's non-overlapping FFT bins (with adaptive FFT size up to "
                                  "8192 for narrow intervals and pre-transition template subtraction "
-                                 "for octaves).  Catches sample-library crossfade transitions that "
-                                 "don't slide in pitch and suppresses vibrato.");
+                                 "for octaves).  Recommended default — catches both crossfaded and "
+                                 "glided legato transitions (including ensemble patches) and suppresses vibrato.");
         case LegatoOnsetDetectorKind::HarmonicEnergyBalance:
             return app::utf8 (u8"Compares steady-state-normalised STFT energy in note 1's and "
                                  "note 2's non-overlapping harmonic bins via R(t) = E2 / (E1 + E2) "

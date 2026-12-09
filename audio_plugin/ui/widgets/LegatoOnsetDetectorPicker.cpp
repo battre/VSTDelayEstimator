@@ -71,8 +71,8 @@ constexpr int kLegatoPickerAutoId      = 1;
         case K::PitchArrival:           return "Pitch arrival";
         case K::PitchDeparture:         return "Pitch departure";
         case K::PitchMidpointCrossing:  return "Pitch midpoint crossing";
-        case K::PitchSlopePeak:         return "Pitch slope peak (recommended)";
-        case K::TargetedSpectralFlux:   return "Targeted spectral flux";
+        case K::PitchSlopePeak:         return "Pitch slope peak";
+        case K::TargetedSpectralFlux:   return "Targeted spectral flux (recommended)";
         case K::HarmonicEnergyBalance:  return "Harmonic energy balance";
     }
     return {};
@@ -142,7 +142,7 @@ LegatoOnsetDetectorPicker::LegatoOnsetDetectorPicker (bool autoEntry)
         kindCombo.addItem (shortLabelFor (k), id++);
 
     kindCombo.setSelectedId (
-        includeAuto ? kLegatoPickerAutoId : comboIdFor (K::PitchSlopePeak, /*includeAuto*/ false),
+        includeAuto ? kLegatoPickerAutoId : comboIdFor (K::TargetedSpectralFlux, /*includeAuto*/ false),
         juce::dontSendNotification);
     kindCombo.onChange = [this]
     {
@@ -270,7 +270,7 @@ void LegatoOnsetDetectorPicker::setFromSchema (const schemas::LegatoOnsetConfig&
     if (auto k = measure::legatoOnsetDetectorKindFromString (s.kind); k.has_value())
         setKind (*k);
     else
-        setKind (measure::LegatoOnsetDetectorKind::PitchSlopePeak);
+        setKind (measure::LegatoOnsetDetectorKind::TargetedSpectralFlux);
 }
 
 schemas::LegatoOnsetConfig LegatoOnsetDetectorPicker::toSchema() const

@@ -81,7 +81,7 @@ enum class LegatoOnsetDetectorKind
  *  re-rendering. */
 struct LegatoOnsetDetectorConfig
 {
-    LegatoOnsetDetectorKind kind { LegatoOnsetDetectorKind::PitchSlopePeak };
+    LegatoOnsetDetectorKind kind { LegatoOnsetDetectorKind::TargetedSpectralFlux };
 
     /** Confidence threshold every pitch-based detector applies before
      *  consulting a frame.  YIN-style detectors return `1 − d_min`. */
