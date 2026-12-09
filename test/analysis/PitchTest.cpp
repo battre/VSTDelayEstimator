@@ -221,17 +221,50 @@ TEST (ArrivalDetector, ReturnsNulloptWhenSignalNeverReachesTarget)
 TEST (ArrivalDetector, SubtractsNoteOnTime)
 {
     using namespace vstdelayest::analysis;
-    auto buf = makeSine (48'000, 440.0);   // 1.0 s
+    // 0.25 s of silence followed by 0.75 s of 440 Hz sine so arrival occurs
+    // after noteOnTimeSeconds = 0.1 s.
+    auto tone = makeSine (36'000, 440.0);
+    juce::AudioBuffer<float> buf (1, 48'000);
+    buf.clear();
+    buf.copyFrom (0, 12'000, tone, 0, 0, tone.getNumSamples());
+
     YinPitchDetector det;
     const auto frames = det.analyse (buf, kSampleRate, 480);
     ASSERT_FALSE (frames.empty());
 
     const auto absoluteArrival = ArrivalDetector::firstArrivalTime (frames, 69);
     ASSERT_TRUE (absoluteArrival.has_value());
+    EXPECT_GT (*absoluteArrival, 0.20);
 
     const auto relativeArrival = ArrivalDetector::firstArrivalTime (frames, 69, 0.1);
     ASSERT_TRUE (relativeArrival.has_value());
     EXPECT_NEAR (*relativeArrival, *absoluteArrival - 0.1, 1e-9);
+}
+
+TEST (ArrivalDetector, IgnoresPreRollReverbTailBeforeNoteOn)
+{
+    using namespace vstdelayest::analysis;
+    // Quiet (-72 dBFS) target-pitch reverb tail at t = 0.0..0.4 s, then
+    // Note 1 (G4 = 392 Hz) at 0.4..1.25 s, then target Note 2 (A4 = 440 Hz)
+    // from 1.25..2.0 s, with noteOnTimeSeconds = 1.1 s.
+    juce::AudioBuffer<float> buf (1, 96'000);  // 2.0 s
+    buf.clear();
+    auto tail  = makeSine (19'200, 440.0, 0.00025f);  // ~-72 dBFS pre-roll tail
+    auto note1 = makeSine (40'800, 392.0, 0.4f);      // 0.40..1.25 s
+    auto note2 = makeSine (36'000, 440.0, 0.4f);      // 1.25..2.00 s
+    buf.copyFrom (0, 0,      tail,  0, 0, tail.getNumSamples());
+    buf.copyFrom (0, 19'200, note1, 0, 0, note1.getNumSamples());
+    buf.copyFrom (0, 60'000, note2, 0, 0, note2.getNumSamples());
+
+    YinPitchDetector det;
+    const auto frames = det.analyse (buf, kSampleRate, 480);
+    ASSERT_FALSE (frames.empty());
+
+    const auto arrival = ArrivalDetector::firstArrivalTime (frames, 69, 1.1);
+    ASSERT_TRUE (arrival.has_value());
+    // Must report the real arrival (~0.15 s after 1.1 s), never the pre-roll tail (~-1.08 s).
+    EXPECT_GE (*arrival, 0.10);
+    EXPECT_LE (*arrival, 0.25);
 }
 
 // ── YIN: Proposal 3.2 (FFT equivalence, bass range, lag compensation) ────────

@@ -59,6 +59,8 @@ std::optional<double> firstArrivalTime (const std::vector<PitchFrame>& frames,
 
     for (std::size_t i = 0; i < frames.size(); ++i)
     {
+        if (frames[i].timeSeconds < noteOnTimeSeconds)
+            continue;
         if (! isInBand (frames[i], targetMidiNote, opts))
             continue;
 

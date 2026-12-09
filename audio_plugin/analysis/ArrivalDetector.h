@@ -41,15 +41,19 @@ struct Options
 /** Locate the time at which the signal's pitch first arrives at @a
  *  targetMidiNote and stays there.
  *
- *  An arrival is the first frame F such that:
+ *  An arrival is the first frame F at or after @a noteOnTimeSeconds such that:
+ *    - F.timeSeconds ≥ noteOnTimeSeconds,
  *    - F has confidence ≥ options.confidenceThreshold,
  *    - F's frequency is within ±options.centsTolerance of target,
  *    - every subsequent frame whose centre lies inside
  *      [F.timeSeconds, F.timeSeconds + minSustainedSeconds) is also
  *      confident and in-band.
  *
- *  Returns the frame's `timeSeconds` minus the (optional) note-on time, or
- *  nullopt if the signal never stably arrives at the target.
+ *  Frames earlier than @a noteOnTimeSeconds are ignored so pre-roll audio
+ *  (e.g. a lingering reverb tail from a previous note) cannot trigger an
+ *  arrival before note-on.  Returns the frame's `timeSeconds` minus
+ *  @a noteOnTimeSeconds, or nullopt if the signal never stably arrives at
+ *  the target.
  *
  *  @param frames               Output of a PitchDetector run.
  *  @param targetMidiNote       Target MIDI note number (0..127).

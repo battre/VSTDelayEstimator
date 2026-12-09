@@ -24,12 +24,31 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
-#include <juce_audio_basics/juce_audio_basics.h>
+#include <cstdlib>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
 
+#include <juce_audio_basics/juce_audio_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+
+#include <audio_plugin/analysis/Aggregate.h>
 #include <audio_plugin/analysis/ArrivalDetector.h>
 #include <audio_plugin/analysis/PitchDetector.h>
+#include <audio_plugin/analysis/YinPitchDetector.h>
+#include <audio_plugin/measure/Cell.h>
+#include <audio_plugin/measure/Features.h>
 #include <audio_plugin/measure/LegatoOnsetDetector.h>
+#include <audio_plugin/measure/SampleConv.h>
 
 namespace
 {
@@ -1031,4 +1050,679 @@ TEST (LegatoOnsetDetector, TargetedSpectralFluxIsVelocityInvariantAcrossLoudAndQ
     ASSERT_TRUE (loudIdx.has_value());
     ASSERT_TRUE (quietIdx.has_value());
     EXPECT_EQ (*loudIdx, *quietIdx);
+}
+
+TEST (LegatoOnsetDetector, TargetedSpectralFluxRejectsHighHarmonicSustainVibratoAndLateBowChange)
+{
+    // High-register violin transition (G5 -> A5, MIDI 79 -> 81; harmonics up to
+    // 5 * 880 Hz = 4.4 kHz where ±35c vibrato swings ±7 bins!) with:
+    //  - clean crossfade at 160..220 ms (relative to searchStart = 40 ms -> +120..+180 ms)
+    //  - continuous ±35 cents, 5.8 Hz vibrato on Note 2 during sustain
+    //  - a loud +1200 ms sustain bow-change / swell transient (2.5x amplitude jump)
+    // Per-harmonic band energy + bounded peak search must keep onset locked to
+    // the 160..220 ms transition and never jump to sustain vibrato or +1200 ms.
+    constexpr int    n1 = 79;   // G5
+    constexpr int    n2 = 81;   // A5
+    constexpr double kTransStartMs = 160.0;
+    constexpr double kTransEndMs   = 220.0;
+    constexpr double kBowChangeMs  = 1240.0;  // +1200 ms after searchStart (40 ms)
+    constexpr double kBufferDurMs  = 1800.0;
+    const int totalSamples = static_cast<int> (std::round (kBufferDurMs * kSampleRate / 1000.0));
+    const int searchStart  = (kSampleRate * 40) / 1'000;
+
+    juce::AudioBuffer<float> buf (1, totalSamples);
+    auto* dst = buf.getWritePointer (0);
+    const double f1    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double f2    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+    const double twoPi = juce::MathConstants<double>::twoPi;
+    const double dt    = 1.0 / static_cast<double> (kSampleRate);
+
+    double phase2 = 0.0;
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        const double tSec = static_cast<double> (i) * dt;
+        const double tMs  = tSec * 1000.0;
+
+        double g1 = 1.0;
+        double g2 = 0.0;
+        if (tMs >= kTransEndMs)
+        {
+            g1 = 0.0;
+            g2 = 1.0;
+        }
+        else if (tMs > kTransStartMs)
+        {
+            const double alpha = (tMs - kTransStartMs) / (kTransEndMs - kTransStartMs);
+            g1 = 1.0 - alpha;
+            g2 = alpha;
+        }
+
+        // Loud bow-change swell at +1200 ms after searchStart.
+        if (tMs >= kBowChangeMs)
+        {
+            const double ramp = std::min (1.0, (tMs - kBowChangeMs) / 25.0);
+            g2 *= (1.0 + 1.5 * ramp);
+        }
+
+        const double vibCents = 35.0 * std::sin (twoPi * 5.8 * tSec);
+        const double instF2   = f2 * std::pow (2.0, vibCents / 1200.0);
+        phase2 += twoPi * instF2 * dt;
+
+        double s1 = 0.0;
+        double s2 = 0.0;
+        for (int h = 1; h <= 5; ++h)
+        {
+            const double amp = 0.25 / static_cast<double> (h);
+            s1 += amp * std::sin (twoPi * f1 * static_cast<double> (h) * tSec);
+            s2 += amp * std::sin (phase2 * static_cast<double> (h));
+        }
+        dst[i] = static_cast<float> (g1 * s1 + g2 * s2);
+    }
+
+    LegatoOnsetDetectorConfig cfg;
+    const auto flux = makeLegatoOnsetDetector (
+        LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg)
+            ->findOnset ({}, buf, n1, n2, searchStart, kSampleRate);
+    ASSERT_TRUE (flux.has_value());
+    const double fluxMs = static_cast<double> (*flux) * 1000.0 / static_cast<double> (kSampleRate);
+    EXPECT_GE (fluxMs, 140.0);
+    EXPECT_LE (fluxMs, 230.0);
+
+    // HarmonicEnergyBalance should also resist the late +1200 ms swell and cross
+    // near the 190 ms midpoint.
+    const auto bal = makeLegatoOnsetDetector (
+        LegatoOnsetDetectorKind::HarmonicEnergyBalance, cfg)
+            ->findOnset ({}, buf, n1, n2, searchStart, kSampleRate);
+    ASSERT_TRUE (bal.has_value());
+    const double balMs = static_cast<double> (*bal) * 1000.0 / static_cast<double> (kSampleRate);
+    EXPECT_NEAR (balMs, 190.0, 25.0);
+}
+
+TEST (LegatoOnsetDetector, PitchDepartureIgnoresSingleFrameOctaveGlitchAndOppositeVibrato)
+{
+    // Ascending whole-tone slur (C4=60 -> D4=62) starting at 250 ms (searchStart = 50 ms).
+    // Before 250 ms, Note 1 has:
+    //  - a 1-frame subharmonic octave glitch at 100 ms
+    //  - a 1-frame confidence dropout at 130 ms
+    //  - 40 ms of opposite-direction vibrato (-35 cents flat, exceeding ±20c tol!) at 160..200 ms
+    constexpr double kSlideStartMs = 250.0;
+    constexpr double kSlideDurMs   = 50.0;
+    constexpr double kBufferDurMs  = 450.0;
+    const int searchStart = (kSampleRate * 50) / 1'000;
+    auto frames = makeSlideFrames (kSlideStartMs, kSlideDurMs, kBufferDurMs, /*hop*/ 5);
+    auto buf = makeSilentBuffer (static_cast<int> (kBufferDurMs * kSampleRate / 1000.0));
+
+    const float hz1 = static_cast<float> (vstdelayest::analysis::ArrivalDetector::midiNoteToHz (kNote1));
+    const float oppVibHz = static_cast<float> (hz1 * std::pow (2.0, -35.0 / 1200.0));
+
+    for (auto& f : frames)
+    {
+        const double tMs = f.timeSeconds * 1000.0;
+        if (std::abs (tMs - 100.0) < 1.0)
+            f.frequencyHz = hz1 * 0.5f;         // 1-frame octave glitch
+        else if (std::abs (tMs - 130.0) < 1.0)
+            f.confidence = 0.2f;                // 1-frame confidence dropout
+        else if (tMs >= 160.0 && tMs <= 200.0)
+            f.frequencyHz = oppVibHz;           // sustained opposite-direction vibrato (-35c)
+    }
+
+    LegatoOnsetDetectorConfig cfg;
+    cfg.pitchConfidence         = 0.8f;
+    cfg.departureCentsTolerance = 20.0f;
+    const auto dep = makeLegatoOnsetDetector (
+        LegatoOnsetDetectorKind::PitchDeparture, cfg)
+            ->findOnset (frames, buf, kNote1, kNote2, searchStart, kSampleRate);
+    ASSERT_TRUE (dep.has_value());
+    const double depMs = static_cast<double> (*dep) * 1000.0 / static_cast<double> (kSampleRate);
+    // Must ignore the glitches and opposite-direction vibrato, firing at the
+    // actual slide departure (~255..265 ms).
+    EXPECT_GE (depMs, 245.0);
+    EXPECT_LE (depMs, 275.0);
+}
+
+TEST (LegatoOnsetDetector, OutOfRangeSilentNote2ReturnsNullopt)
+{
+    // Simulates an out-of-range Note-2 cell: Note 1 (G4 = 67) plays cleanly
+    // for 1.1 s, then fades out into silence (< -70 dBFS) because Note 2
+    // (A4 = 69) is unmapped.  All detectors must return std::nullopt cleanly
+    // rather than firing on noise or late decay.
+    constexpr int n1 = 67;
+    constexpr int n2 = 69;
+    constexpr double kNote2OnMs   = 1100.0;
+    constexpr double kBufferDurMs = 2600.0;
+    const int totalSamples = static_cast<int> (std::round (kBufferDurMs * kSampleRate / 1000.0));
+    const int searchStart  = static_cast<int> (std::round (kNote2OnMs * kSampleRate / 1000.0));
+
+    juce::AudioBuffer<float> buf (1, totalSamples);
+    auto* dst = buf.getWritePointer (0);
+    const double f1    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double twoPi = juce::MathConstants<double>::twoPi;
+
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        const double tSec = static_cast<double> (i) / static_cast<double> (kSampleRate);
+        const double tMs  = tSec * 1000.0;
+        double gain = 1.0;
+        if (tMs > kNote2OnMs)
+        {
+            const double decayMs = tMs - kNote2OnMs;
+            gain = (decayMs < 150.0) ? (1.0 - decayMs / 150.0) : 0.0;
+        }
+        double s1 = 0.0;
+        for (int h = 1; h <= 4; ++h)
+            s1 += (0.25 / static_cast<double> (h)) * std::sin (twoPi * f1 * static_cast<double> (h) * tSec);
+        dst[i] = static_cast<float> (gain * s1);
+    }
+
+    vstdelayest::analysis::YinPitchDetector yin (2048);
+    const auto frames = yin.analyse (buf, kSampleRate, (kSampleRate * 10) / 1'000);
+
+    LegatoOnsetDetectorConfig cfg;
+    for (const auto kind : allLegatoOnsetDetectorKinds())
+    {
+        const auto onset = makeLegatoOnsetDetector (kind, cfg)->findOnset (
+            frames, buf, n1, n2, searchStart, kSampleRate);
+        EXPECT_FALSE (onset.has_value()) << "Expected nullopt for silent Note 2 on " << toString (kind);
+    }
+}
+
+// ── Env-var-gated real-library benchmark (VSTDELAYEST_EXAMPLES_DIR) ─────────
+
+namespace
+{
+
+std::optional<double> expectedDelayMsFor (const std::string& lib, int velocity)
+{
+    if (lib == "Audio_Imperia_Dolce_7_1st_Violins_Legato")         return 180.0;
+    if (lib == "Audio_Imperia_Dolce_7_1st_Violins_Melodic_Legato") return 180.0;
+    if (lib == "Audio_Imperia_Solo_Violin")                        return 125.0;
+    if (lib == "CSB_4Horns_Legato" || lib == "CSB_4Horns_Mercato" || lib == "CSB_Solo_Trumpet")
+    {
+        if (velocity == 50)  return 230.0;
+        if (velocity == 100) return 100.0;
+    }
+    if (lib == "CSS_1st_Violins_Expressive_Legato")
+    {
+        if (velocity == 30)  return 333.0;
+        if (velocity == 70)  return 250.0;
+        if (velocity == 127) return 100.0;
+    }
+    if (lib == "Spitfire_Chamber_Strings_Violins_1_Legato")
+    {
+        if (velocity == 50)  return 90.0;
+    }
+    return std::nullopt;
+}
+
+double computeMedian (std::vector<double> v)
+{
+    if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
+    std::sort (v.begin(), v.end());
+    const std::size_t n = v.size();
+    return (n % 2u == 1u) ? v[n / 2u] : 0.5 * (v[n / 2u - 1u] + v[n / 2u]);
+}
+
+std::optional<double> benchMedianPitchConfidence (
+    const std::vector<PitchFrame>& frames, double startSec, double endSec)
+{
+    std::vector<double> confs;
+    for (const auto& f : frames)
+    {
+        if (f.timeSeconds < startSec) continue;
+        if (endSec > 0.0 && f.timeSeconds > endSec) continue;
+        if (std::isfinite (f.confidence))
+            confs.push_back (static_cast<double> (f.confidence));
+    }
+    if (confs.empty()) return std::nullopt;
+    return computeMedian (std::move (confs));
+}
+
+struct BenchCellTask
+{
+    std::string libName;
+    std::string cellId;
+    std::filesystem::path wavPath;
+    ParsedCellId parsed;
+};
+
+struct BenchCellResult
+{
+    std::string libName;
+    std::string cellId;
+    ParsedCellId parsed;
+    bool valid { false };
+    float peakDbfs { -200.0f };
+    double durationSec { 0.0 };
+    std::optional<double> postAttackPitchConf;
+    std::array<std::optional<double>, 6> onsetMs;
+};
+
+}  // namespace
+
+TEST (LegatoBenchmark, EvaluateExamplesDir)
+{
+    const char* envDir = std::getenv ("VSTDELAYEST_EXAMPLES_DIR");
+    if (envDir == nullptr || envDir[0] == '\0')
+        GTEST_SKIP() << "Set VSTDELAYEST_EXAMPLES_DIR to run the real-library legato benchmark.";
+
+    namespace fs = std::filesystem;
+    const fs::path root (envDir);
+    ASSERT_TRUE (fs::is_directory (root)) << "Not a directory: " << root;
+
+    std::vector<fs::path> libDirs;
+    for (const auto& entry : fs::directory_iterator (root))
+    {
+        if (entry.is_directory() && fs::is_directory (entry.path() / "audio"))
+            libDirs.push_back (entry.path());
+    }
+    std::sort (libDirs.begin(), libDirs.end());
+
+    std::vector<BenchCellTask> tasks;
+    for (const auto& libDir : libDirs)
+    {
+        const std::string libName = libDir.filename().string();
+        std::vector<fs::path> wavs;
+        for (const auto& f : fs::directory_iterator (libDir / "audio"))
+        {
+            if (f.is_regular_file() && f.path().extension() == ".wav")
+                wavs.push_back (f.path());
+        }
+        std::sort (wavs.begin(), wavs.end());
+
+        for (const auto& wav : wavs)
+        {
+            const std::string id = wav.stem().string();
+            const auto parsed = parseCellId (id);
+            if (! parsed.has_value() || parsed->warmup || ! parsed->startNote.has_value())
+                continue;
+            tasks.push_back ({ libName, id, wav, *parsed });
+        }
+    }
+
+    std::cout << "\n[LegatoBenchmark] Found " << libDirs.size() << " libraries, "
+              << tasks.size() << " non-warmup legato WAV cells.\n";
+
+    std::vector<BenchCellResult> results (tasks.size());
+    std::atomic<std::size_t> nextIdx { 0 };
+    const unsigned int numThreads = std::max (1u, std::min (8u, std::thread::hardware_concurrency()));
+
+    const auto kinds = allLegatoOnsetDetectorKinds();
+    const LegatoOnsetDetectorConfig defaultCfg;
+
+    auto worker = [&]()
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        std::array<std::unique_ptr<LegatoOnsetDetector>, 6> detectors;
+        for (std::size_t k = 0; k < kinds.size(); ++k)
+            detectors[k] = makeLegatoOnsetDetector (kinds[k], defaultCfg);
+
+        while (true)
+        {
+            const std::size_t idx = nextIdx.fetch_add (1, std::memory_order_relaxed);
+            if (idx >= tasks.size()) break;
+
+            const auto& t = tasks[idx];
+            BenchCellResult r;
+            r.libName = t.libName;
+            r.cellId  = t.cellId;
+            r.parsed  = t.parsed;
+
+            std::unique_ptr<juce::AudioFormatReader> reader (
+                fm.createReaderFor (juce::File (t.wavPath.string())));
+            if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+            {
+                results[idx] = std::move (r);
+                continue;
+            }
+
+            const int sr = static_cast<int> (std::llround (reader->sampleRate));
+            const int numSamples = static_cast<int> (reader->lengthInSamples);
+            const int numCh = static_cast<int> (reader->numChannels);
+            juce::AudioBuffer<float> audio (numCh, numSamples);
+            reader->read (&audio, 0, numSamples, 0, true, true);
+
+            r.durationSec = static_cast<double> (numSamples) / static_cast<double> (sr);
+            r.peakDbfs = features::linearToDbfs (features::peak (audio, 0, numSamples));
+            if (r.peakDbfs < -60.0f)
+            {
+                results[idx] = std::move (r);
+                continue;
+            }
+
+            r.valid = true;
+            const int note1 = *t.parsed.startNote;
+            const int note2 = t.parsed.note;
+            const int note2OnSample = msToSamples (1'100, sr);
+            const int noteOffSample = msToSamples (3'100, sr);
+
+            juce::AudioBuffer<float> mono (1, numSamples);
+            mono.clear();
+            for (int ch = 0; ch < numCh; ++ch)
+                mono.addFrom (0, 0, audio, ch, 0, numSamples, 1.0f / static_cast<float> (numCh));
+
+            const int minMidi = std::min (note1, note2);
+            const int yinWindow = vstdelayest::analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
+                minMidi, sr);
+            vstdelayest::analysis::YinPitchDetector yin (yinWindow);
+            const auto frames = yin.analyse (mono, sr, msToSamples (10, sr));
+
+            const double noteOnTimeS = static_cast<double> (note2OnSample) / static_cast<double> (sr);
+            const double noteOffTimeS = static_cast<double> (noteOffSample) / static_cast<double> (sr);
+            r.postAttackPitchConf = benchMedianPitchConfidence (frames, noteOnTimeS + 0.150, noteOffTimeS);
+
+            for (std::size_t k = 0; k < kinds.size(); ++k)
+            {
+                if (const auto sampleIdx = detectors[k]->findOnset (
+                        frames, audio, note1, note2, note2OnSample, sr);
+                    sampleIdx.has_value())
+                {
+                    r.onsetMs[k] = (static_cast<double> (*sampleIdx - note2OnSample) * 1'000.0)
+                                   / static_cast<double> (sr);
+                }
+            }
+
+            results[idx] = std::move (r);
+        }
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve (numThreads);
+    for (unsigned int i = 0; i < numThreads; ++i)
+        threads.emplace_back (worker);
+    for (auto& th : threads)
+        th.join();
+
+    // Check WAV durations
+    double minDur = 1e9, maxDur = 0.0;
+    int validTotal = 0, silentTotal = 0;
+    for (const auto& r : results)
+    {
+        if (r.durationSec > 0.0)
+        {
+            minDur = std::min (minDur, r.durationSec);
+            maxDur = std::max (maxDur, r.durationSec);
+        }
+        if (r.valid) ++validTotal; else ++silentTotal;
+    }
+    std::cout << "[LegatoBenchmark] Valid cells: " << validTotal
+              << ", Silent/skipped: " << silentTotal
+              << ", WAV duration range: [" << std::fixed << std::setprecision (3)
+              << minDur << "s, " << maxDur << "s]\n";
+
+    // Group by (libName, velocity)
+    struct BucketKey
+    {
+        std::string lib;
+        int velocity { 0 };
+        bool operator< (const BucketKey& o) const
+        {
+            return (lib != o.lib) ? (lib < o.lib) : (velocity < o.velocity);
+        }
+    };
+    std::map<BucketKey, std::vector<const BenchCellResult*>> buckets;
+    for (const auto& r : results)
+        if (r.valid)
+            buckets[{ r.libName, r.parsed.velocity }].push_back (&r);
+
+    const std::array<const char*, 6> shortNames {
+        "PitchArr", "PitchDep", "PitchMid", "PitchSlp", "SpecFlux", "HarmBal"
+    };
+
+    std::cout << "\n================ SUMMARY BY (LIBRARY, VELOCITY) ================\n";
+    for (const auto& [key, cells] : buckets)
+    {
+        int nUp = 0, nDown = 0;
+        std::vector<double> confs;
+        for (const auto* c : cells)
+        {
+            const bool isUp = c->parsed.note > *c->parsed.startNote;
+            if (isUp) ++nUp; else ++nDown;
+            if (c->postAttackPitchConf.has_value())
+                confs.push_back (*c->postAttackPitchConf);
+        }
+        const double medConf = computeMedian (confs);
+        const auto expected = expectedDelayMsFor (key.lib, key.velocity);
+
+        std::cout << "\n" << key.lib << " | vel=" << key.velocity
+                  << " | n=" << cells.size() << " (up=" << nUp << ", dn=" << nDown << ")"
+                  << " | medConf=" << std::fixed << std::setprecision (3) << medConf
+                  << " | expected=";
+        if (expected.has_value())
+            std::cout << std::setprecision (0) << *expected << " ms\n";
+        else
+            std::cout << "N/A\n";
+
+        std::cout << std::left << std::setw (10) << "Detector"
+                  << std::right << std::setw (8) << "n_det"
+                  << std::setw (10) << "med(ms)"
+                  << std::setw (9) << "IQR"
+                  << std::setw (9) << "outl"
+                  << std::setw (10) << "up_med"
+                  << std::setw (10) << "dn_med"
+                  << std::setw (9) << "|u-d|"
+                  << std::setw (11) << "err_vs_exp"
+                  << "\n";
+
+        for (std::size_t k = 0; k < kinds.size(); ++k)
+        {
+            std::vector<vstdelayest::analysis::ArticulationSample> allS, upS, dnS;
+            for (const auto* c : cells)
+            {
+                if (! c->onsetMs[k].has_value()) continue;
+                vstdelayest::analysis::ArticulationSample s;
+                s.velocity = c->parsed.velocity;
+                s.ms = *c->onsetMs[k];
+                s.midiNote = c->parsed.note;
+                s.startMidiNote = *c->parsed.startNote;
+                allS.push_back (s);
+                if (c->parsed.note > *c->parsed.startNote) upS.push_back (s);
+                else dnS.push_back (s);
+            }
+            const auto aggAll = vstdelayest::analysis::aggregateArticulationSamples (allS);
+            const auto aggUp  = vstdelayest::analysis::aggregateArticulationSamples (upS);
+            const auto aggDn  = vstdelayest::analysis::aggregateArticulationSamples (dnS);
+
+            std::cout << std::left << std::setw (10) << shortNames[k]
+                      << std::right << std::setw (8) << allS.size();
+            if (allS.empty())
+            {
+                std::cout << "       (no detections)\n";
+                continue;
+            }
+            const double upMed = upS.empty() ? std::numeric_limits<double>::quiet_NaN() : aggUp.overallMedianMs;
+            const double dnMed = dnS.empty() ? std::numeric_limits<double>::quiet_NaN() : aggDn.overallMedianMs;
+            const double asym  = (upS.empty() || dnS.empty())
+                                     ? std::numeric_limits<double>::quiet_NaN()
+                                     : std::abs (upMed - dnMed);
+
+            std::cout << std::fixed << std::setprecision (1)
+                      << std::setw (10) << aggAll.overallMedianMs
+                      << std::setw (9) << aggAll.overallIqrMs()
+                      << std::setw (9) << aggAll.overallOutlierCount
+                      << std::setw (10) << upMed
+                      << std::setw (10) << dnMed
+                      << std::setw (9) << asym;
+            if (expected.has_value())
+                std::cout << std::showpos << std::setw (11) << (aggAll.overallMedianMs - *expected) << std::noshowpos;
+            else
+                std::cout << std::setw (11) << "N/A";
+            std::cout << "\n";
+        }
+    }
+
+    // Aggregate across all libraries with ground-truth expected delays
+    std::cout << "\n================ OVERALL ACCURACY ACROSS GROUND-TRUTH BUCKETS ================\n";
+    std::cout << std::left << std::setw (10) << "Detector"
+              << std::right << std::setw (9) << "detRate%"
+              << std::setw (10) << "MAE(ms)"
+              << std::setw (11) << "MedBias"
+              << std::setw (10) << "MedIQR"
+              << std::setw (11) << "Med|u-d|"
+              << std::setw (10) << "Max|err|"
+              << "\n";
+    for (std::size_t k = 0; k < kinds.size(); ++k)
+    {
+        std::vector<double> absErrs, signedErrs, iqrs, asyms;
+        int totalDet = 0, totalCells = 0;
+        for (const auto& [key, cells] : buckets)
+        {
+            const auto expected = expectedDelayMsFor (key.lib, key.velocity);
+            if (! expected.has_value()) continue;
+            std::vector<vstdelayest::analysis::ArticulationSample> allS, upS, dnS;
+            for (const auto* c : cells)
+            {
+                ++totalCells;
+                if (! c->onsetMs[k].has_value()) continue;
+                ++totalDet;
+                vstdelayest::analysis::ArticulationSample s;
+                s.velocity = c->parsed.velocity;
+                s.ms = *c->onsetMs[k];
+                allS.push_back (s);
+                if (c->parsed.note > *c->parsed.startNote) upS.push_back (s);
+                else dnS.push_back (s);
+            }
+            if (allS.empty()) continue;
+            const auto aggAll = vstdelayest::analysis::aggregateArticulationSamples (allS);
+            const auto aggUp  = vstdelayest::analysis::aggregateArticulationSamples (upS);
+            const auto aggDn  = vstdelayest::analysis::aggregateArticulationSamples (dnS);
+            const double err = aggAll.overallMedianMs - *expected;
+            signedErrs.push_back (err);
+            absErrs.push_back (std::abs (err));
+            iqrs.push_back (aggAll.overallIqrMs());
+            if (! upS.empty() && ! dnS.empty())
+                asyms.push_back (std::abs (aggUp.overallMedianMs - aggDn.overallMedianMs));
+        }
+        double mae = 0.0, maxAbs = 0.0;
+        for (double e : absErrs) { mae += e; maxAbs = std::max (maxAbs, e); }
+        if (! absErrs.empty()) mae /= static_cast<double> (absErrs.size());
+        const double detRate = totalCells > 0 ? (100.0 * totalDet / totalCells) : 0.0;
+        std::cout << std::left << std::setw (10) << shortNames[k]
+                  << std::right << std::fixed << std::setprecision (1)
+                  << std::setw (9) << detRate
+                  << std::setw (10) << mae
+                  << std::showpos << std::setw (11) << computeMedian (signedErrs) << std::noshowpos
+                  << std::setw (10) << computeMedian (iqrs)
+                  << std::setw (11) << computeMedian (asyms)
+                  << std::setw (10) << maxAbs
+                  << "\n";
+    }
+
+    // Interval-size error breakdown (error vs expected across all GT buckets)
+    std::cout << "\n================ ERROR VS EXPECTED BY INTERVAL SIZE (SEMITONES) ================\n";
+    std::map<int, std::vector<const BenchCellResult*>> byAbsInterval;
+    for (const auto& r : results)
+    {
+        if (! r.valid) continue;
+        if (! expectedDelayMsFor (r.libName, r.parsed.velocity).has_value()) continue;
+        const int iv = std::abs (r.parsed.note - *r.parsed.startNote);
+        byAbsInterval[iv].push_back (&r);
+    }
+    for (const auto& [iv, cells] : byAbsInterval)
+    {
+        std::cout << "\nInterval |" << iv << "| semitones (n=" << cells.size() << "):\n";
+        for (std::size_t k = 0; k < kinds.size(); ++k)
+        {
+            std::vector<double> errs, upErrs, dnErrs;
+            int negCount = 0, early50 = 0, late150 = 0;
+            for (const auto* c : cells)
+            {
+                if (! c->onsetMs[k].has_value()) continue;
+                const double expMs = *expectedDelayMsFor (c->libName, c->parsed.velocity);
+                const double err = *c->onsetMs[k] - expMs;
+                errs.push_back (err);
+                if (c->parsed.note > *c->parsed.startNote) upErrs.push_back (err);
+                else dnErrs.push_back (err);
+                if (*c->onsetMs[k] < 0.0) ++negCount;
+                if (*c->onsetMs[k] < 20.0) ++early50;
+                if (err > 150.0) ++late150;
+            }
+            std::cout << "  " << std::left << std::setw (10) << shortNames[k]
+                      << " n=" << std::setw (4) << errs.size()
+                      << " medErr=" << std::showpos << std::setw (6) << std::fixed << std::setprecision (1) << computeMedian (errs)
+                      << " upErr=" << std::setw (6) << computeMedian (upErrs)
+                      << " dnErr=" << std::setw (6) << computeMedian (dnErrs) << std::noshowpos
+                      << " (<0ms:" << negCount << ", <20ms:" << early50 << ", >+150ms:" << late150 << ")\n";
+        }
+    }
+
+    // Print worst cells per detector (both largest error and largest UP vs DOWN asymmetry)
+    std::cout << "\n================ WORST CELLS PER DETECTOR (TOP 8 BY |ERR|) ================\n";
+    for (std::size_t k = 0; k < kinds.size(); ++k)
+    {
+        struct BadCell { double absErr; double err; double val; double exp; const BenchCellResult* c; };
+        std::vector<BadCell> bad;
+        for (const auto& r : results)
+        {
+            if (! r.valid || ! r.onsetMs[k].has_value()) continue;
+            const auto exp = expectedDelayMsFor (r.libName, r.parsed.velocity);
+            if (! exp.has_value()) continue;
+            const double err = *r.onsetMs[k] - *exp;
+            bad.push_back ({ std::abs (err), err, *r.onsetMs[k], *exp, &r });
+        }
+        std::sort (bad.begin(), bad.end(), [] (const auto& a, const auto& b) { return a.absErr > b.absErr; });
+        std::cout << "\n[" << shortNames[k] << "] worst |err|:\n";
+        for (std::size_t i = 0; i < std::min<std::size_t> (8, bad.size()); ++i)
+        {
+            const auto& b = bad[i];
+            std::cout << "  " << b.c->libName << " / " << b.c->cellId
+                      << " -> " << std::fixed << std::setprecision (1) << b.val
+                      << " ms (exp " << b.exp << ", err " << std::showpos << b.err << std::noshowpos
+                      << ", conf=" << std::setprecision (2) << b.c->postAttackPitchConf.value_or (-1.0) << ")\n";
+        }
+    }
+
+    // Print worst UP vs DOWN matched pairs (same lib, same unordered pitch pair, same vel, cc1, rep)
+    std::cout << "\n================ WORST UP vs DOWN MATCHED PAIRS ================\n";
+    struct PairKey
+    {
+        std::string lib;
+        int loNote, hiNote, vel, cc1;
+        bool operator< (const PairKey& o) const
+        {
+            return std::tie (lib, loNote, hiNote, vel, cc1) < std::tie (o.lib, o.loNote, o.hiNote, o.vel, o.cc1);
+        }
+    };
+    struct PairVals
+    {
+        std::array<std::vector<double>, 6> up, dn;
+    };
+    std::map<PairKey, PairVals> pairs;
+    for (const auto& r : results)
+    {
+        if (! r.valid) continue;
+        const int n1 = *r.parsed.startNote;
+        const int n2 = r.parsed.note;
+        PairKey pk { r.libName, std::min (n1, n2), std::max (n1, n2),
+                     r.parsed.velocity, r.parsed.cc1.value_or (-1) };
+        for (std::size_t k = 0; k < kinds.size(); ++k)
+        {
+            if (! r.onsetMs[k].has_value()) continue;
+            if (n2 > n1) pairs[pk].up[k].push_back (*r.onsetMs[k]);
+            else         pairs[pk].dn[k].push_back (*r.onsetMs[k]);
+        }
+    }
+    for (std::size_t k = 0; k < kinds.size(); ++k)
+    {
+        struct BadPair { double diff; double upM; double dnM; PairKey pk; };
+        std::vector<BadPair> bp;
+        for (const auto& [pk, pv] : pairs)
+        {
+            if (pv.up[k].empty() || pv.dn[k].empty()) continue;
+            const double u = computeMedian (pv.up[k]);
+            const double d = computeMedian (pv.dn[k]);
+            bp.push_back ({ std::abs (u - d), u, d, pk });
+        }
+        std::sort (bp.begin(), bp.end(), [] (const auto& a, const auto& b) { return a.diff > b.diff; });
+        std::cout << "\n[" << shortNames[k] << "] worst |UP - DOWN|:\n";
+        for (std::size_t i = 0; i < std::min<std::size_t> (6, bp.size()); ++i)
+        {
+            const auto& x = bp[i];
+            std::cout << "  " << x.pk.lib << " n" << x.pk.loNote << "<->n" << x.pk.hiNote
+                      << " (iv=" << (x.pk.hiNote - x.pk.loNote) << ") v=" << x.pk.vel
+                      << " cc1=" << x.pk.cc1 << " -> UP=" << std::fixed << std::setprecision (1)
+                      << x.upM << " ms, DN=" << x.dnM << " ms (diff=" << x.diff << " ms)\n";
+        }
+    }
 }

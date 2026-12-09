@@ -1159,8 +1159,9 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="LegatoPitchArrivalChart" id="det-legato-arrival">
     <h3>Pitch arrival</h3>
     <p class="summary">
-      Returns the first frame where the pitch is within ±<em>N</em>
-      cents of note 2 and stays there for the sustain window.
+      Returns the first frame at or after note-on where the pitch is within
+      ±<em>N</em> cents of note 2 and stays there for the sustain window
+      (ignoring any pre-roll reverb tail before note-on).
     </p>
     <p>
       <strong>Use when</strong> note 2 settles cleanly and you want the
@@ -1217,18 +1218,18 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <div class="detector" data-chart="LegatoPitchDepartureChart" id="det-legato-departure">
     <h3>Pitch departure</h3>
     <p class="summary">
-      The mirror of pitch arrival: fires the first frame whose pitch
-      deviates from note 1 by more than the tolerance — or the first
-      loss of pitch confidence once note 1 has been seen, which is the
-      most common signature of a fast slur where YIN drops out during
-      the slide.
+      The mirror of pitch arrival: after interval-aware octave-error
+      filtering, fires at the first frame of a sustained (2+ frames)
+      directional departure from note 1 toward note 2 — or sustained loss
+      of pitch lock once note 1 has been seen — while ignoring
+      single-frame glitches, opposite-direction vibrato, and silent/unmapped
+      note-2 cells.
     </p>
     <p>
-      <strong>Use when</strong> the slide is fast enough that YIN
-      loses lock briefly between note 1 and note 2.
-      <strong>Avoid when</strong> the held note 1 has vibrato that
-      crosses the tolerance band, or when the patch is out of tune —
-      both fire spurious departures.
+      <strong>Use when</strong> you want the <em>start</em> of the legato
+      slide or transition.  <strong>Avoid when</strong> the held note 1 has
+      strong vibrato toward note 2 that crosses the tolerance band, or when
+      the patch is out of tune.
     </p>
     <h4>Parameter</h4>
     <ul class="params">
@@ -1327,22 +1328,26 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
 
   <!-- Targeted spectral flux -->
   <div class="detector" data-chart="LegatoTargetedFluxChart" id="det-legato-flux">
-    <h3>Targeted spectral flux (SuperFlux) <span class="tag rec">recommended default</span></h3>
+    <h3>Targeted spectral flux <span class="tag rec">recommended default</span></h3>
     <p class="summary">
-      <strong>SuperFlux</strong> (search-window peak- and coherent-gain-normalised
-      log-magnitude compression <code>log(1 + 6·|X|/(peak·N/4))</code> + 3-bin
-      frequency max-filter vibrato suppression) accumulated only in note 2's
-      <strong>non-overlapping FFT bins</strong> — excluding at the bin
-      level any bin within <code>±bandwidthCents</code> + 1 bin margin of
-      note 1's harmonics.  Automatically adapts the FFT size up to 4096
-      or 8192 when <code>|f2 − f1| &lt; 2·sr / N</code> (low/mid-register
-      semitones) while keeping the hop size unchanged and centering frame
-      timestamps at <code>start + N/2</code> so time resolution is
-      preserved.  When all of note 2's bins overlap note 1's (e.g.
-      ascending octaves or unison), it falls back to subtracting note 1's
-      pre-transition mean log-magnitude template.  Catches sample-library
-      transition crossfades that have no pitch slide — the kind that
-      defeats all four pitch-based detectors above.
+      Per-harmonic band-energy spectral flux: sums energy
+      <code>√(Σ|X|²)</code> across note 2's <strong>non-overlapping FFT
+      bins</strong> within each harmonic's <code>±bandwidthCents</code>
+      band (excluding any bin within <code>±bandwidthCents</code> + 1 bin
+      margin of note 1's harmonics), applies search-window peak- and
+      coherent-gain-normalised log compression
+      <code>log(1 + 6·E_h/(peak·N/4))</code>, and accumulates positive
+      frame-to-frame differences across harmonics.  Summing within each
+      harmonic band conserves energy during in-band vibrato — eliminating
+      sustain vibrato spikes even on high harmonics (2–11 kHz) — while
+      bounding the peak search to the transition region (stopping once
+      harmonic energy balance settles, capped at 1 s) prevents late
+      sustain bow changes or swells from hijacking onset.  Automatically
+      adapts the FFT size up to 4096 or 8192 when
+      <code>|f2 − f1| &lt; 2·sr / N</code> while keeping hop size
+      unchanged, and falls back to pre-transition template subtraction on
+      ascending octaves or unison.  Catches both crossfaded and glided
+      legato transitions (including ensemble patches).
     </p>
     <p>
       <strong>Use when</strong> the legato patch swaps between
@@ -1385,8 +1390,10 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
       smooths <code>R(t)</code> with a 3-frame moving average, and fires
       when the balance crosses a configurable threshold (default 50 % =
       equal normalised energy between notes).  Normalising by each note's
-      steady-state reference removes bias from unequal bin counts or
-      loudness/timbre differences.  On <strong>descending octaves</strong>
+      swell-resistant steady-state reference (median of active frames in
+      <code>[+250 ms, +1500 ms]</code>) removes bias from unequal bin
+      counts, loudness/timbre differences, and late crescendos.  On
+      <strong>descending octaves</strong>
       (where note 1's harmonics are overlapped by note 2's even
       harmonics), it tracks note 2's clean odd harmonics via
       <code>E2 / E2_steady</code>; on <strong>ascending octaves</strong>,

@@ -182,10 +182,11 @@ struct LegatoTraceFrame
     float  value       { 0.0f };
 };
 
-/** Per-frame Note-2 targeted SuperFlux curve (normalised log-compressed,
- *  3-bin max-filter vibrato-suppressed, bin-level Note-1 harmonic
- *  exclusion with adaptive FFT size for narrow intervals and
- *  pre-transition template subtraction fallback on octaves). */
+/** Per-frame Note-2 targeted harmonic-band spectral flux curve (normalised
+ *  log-compressed per-harmonic band energy summed across non-overlapping
+ *  FFT bins of each partial, invariant to in-band vibrato even on high
+ *  harmonics, with adaptive FFT size for narrow intervals and pre-transition
+ *  template subtraction fallback on octaves/unison). */
 [[nodiscard]] std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
     const juce::AudioBuffer<float>&   buf,
     int                               note1,
