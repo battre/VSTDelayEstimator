@@ -5,6 +5,7 @@ add_executable(VSTDelayEstimatorTest
   smoke/SmokeTest.cpp
   schemas/SchemaRoundTripTest.cpp
   io/YamlIOTest.cpp
+  io/ExpressionMapIOTest.cpp
   project/ProjectTest.cpp
   project/ProjectDuplicatorTest.cpp
   project/PatchIOTest.cpp

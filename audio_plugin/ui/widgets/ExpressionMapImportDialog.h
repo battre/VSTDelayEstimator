@@ -1,0 +1,156 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "../../hosting/HostedPluginManager.h"
+#include "../../io/ExpressionMapIO.h"
+#include "../../project/Project.h"
+
+namespace vstdelayest::ui::widgets
+{
+
+/** Modal import wizard for Cubase `.expressionmap` files.
+ *
+ *  Displays parsed articulation slots with live filtering, bulk selection,
+ *  auto-classified editable types (Short / Sustain / Legato), MIDI prefix
+ *  summaries, Add-or-Replace mode, and optional per-articulation playable-range
+ *  and round-robin probing against the currently loaded plugin. */
+class ExpressionMapImportDialog final : public juce::Component,
+                                        private juce::TableListBoxModel
+{
+public:
+    ExpressionMapImportDialog (project::Project&               project,
+                               hosting::HostedPluginManager*   manager,
+                               io::ParsedExpressionMap         parsedMap,
+                               std::function<void()>           onImportCompleted = {});
+    ~ExpressionMapImportDialog() override;
+
+    void paint   (juce::Graphics& g) override;
+    void resized () override;
+
+    // ── Programmatic / test helpers ──────────────────────────────────────────
+    void setFilterText (const juce::String& text);
+    void selectAll();
+    void selectNone();
+    void selectVisible();
+    void deselectVisible();
+    void setReplaceExistingMode (bool replace);
+    void setProbeRangeEnabled (bool enabled);
+    void setProbeRoundRobinEnabled (bool enabled);
+
+    [[nodiscard]] int getTotalRowCount()   const noexcept { return static_cast<int> (rows.size()); }
+    [[nodiscard]] int getVisibleRowCount() const noexcept { return static_cast<int> (visibleIndices.size()); }
+    [[nodiscard]] int getSelectedCount()   const noexcept;
+
+    /** Run the import synchronously on the calling thread (primarily for unit
+     *  tests; UI clicks use the async step-by-step runner). */
+    void executeImportSynchronously();
+
+private:
+    struct SlotRow
+    {
+        io::ExpressionMapSlot     slot;
+        juce::String              prefixSummary;
+        schemas::ArticulationType chosenType { schemas::ArticulationType::Sustain };
+        bool                      selected   { true };
+        juce::String              status;
+    };
+
+    // ── TableListBoxModel ────────────────────────────────────────────────────
+    int  getNumRows() override;
+    void paintRowBackground (juce::Graphics& g, int row, int w, int h, bool selected) override;
+    void paintCell (juce::Graphics& g, int row, int columnId,
+                    int width, int height, bool selected) override;
+    juce::Component* refreshComponentForCell (int rowNumber, int columnId,
+                                              bool isRowSelected,
+                                              juce::Component* existingComponentToUpdate) override;
+
+    void rebuildFilter();
+    void updateSelectionSummary();
+    void updateControlStates();
+    [[nodiscard]] std::uint32_t firstLoadedPluginId() const;
+
+    void beginAsyncImport();
+    void runNextAsyncStep();
+    void finishImport (bool cancelled);
+    void clearExistingArticulations();
+    bool importOneRow (std::size_t rowIdx, std::uint32_t pluginId);
+    void restoreLiveMuteIfNeeded();
+    void closeModal();
+
+    project::Project&             project;
+    hosting::HostedPluginManager* manager { nullptr };
+    io::ParsedExpressionMap       parsed;
+    std::function<void()>         onImportCompleted;
+
+    std::vector<SlotRow>          rows;
+    std::vector<std::size_t>      visibleIndices;
+
+    // Async execution state
+    bool                          running             { false };
+    std::atomic<bool>             cancelFlag          { false };
+    bool                          mutedByUs           { false };
+    bool                          wasLiveOutputMuted  { false };
+    std::vector<std::size_t>      pendingQueue;
+    std::size_t                   pendingCursor       { 0 };
+    std::uint32_t                 activePluginId      { 0 };
+    int                           importedCount       { 0 };
+    int                           failedCount         { 0 };
+
+    // Header
+    juce::Label                   titleLabel;
+    juce::Label                   subtitleLabel;
+    juce::Label                   multiChannelWarning;
+
+    // Filter & bulk selection toolbar
+    juce::Label                   filterLabel;
+    juce::TextEditor              filterEditor;
+    juce::TextButton              selectAllButton      { "Select All" };
+    juce::TextButton              selectNoneButton     { "Select None" };
+    juce::TextButton              selectVisibleButton  { "Select Visible" };
+    juce::TextButton              deselectVisibleButton { "Deselect Visible" };
+    juce::Label                   selectedCountLabel;
+
+    // Table
+    juce::TableListBox            table { "expression-map-slots", this };
+
+    // Options panel
+    juce::Label                   modeLabel;
+    juce::ComboBox                modeBox;
+    juce::ToggleButton            probeRangeToggle { "Probe playable range per articulation" };
+    juce::ToggleButton            probeRrToggle    { "Probe round robins per articulation" };
+    juce::Label                   probeHintLabel;
+
+    // Footer
+    double                        progressValue { 0.0 };
+    juce::ProgressBar             progressBar   { progressValue };
+    juce::Label                   statusLabel;
+    juce::TextButton              importButton  { "Import Selected" };
+    juce::TextButton              cancelButton  { "Cancel" };
+    juce::TextButton              closeButton   { "Close" };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ExpressionMapImportDialog)
+};
+
+}  // namespace vstdelayest::ui::widgets

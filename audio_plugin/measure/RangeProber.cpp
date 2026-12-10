@@ -1,0 +1,295 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "RangeProber.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <vector>
+
+#include <juce_audio_basics/juce_audio_basics.h>
+
+#include "MidiBuilders.h"
+#include "OfflineRenderer.h"
+
+namespace vstdelayest::measure::RangeProber
+{
+
+namespace
+{
+namespace range_prober_detail
+{
+
+float computeRmsDbfs (const juce::AudioBuffer<float>& buf,
+                      int                             startSample,
+                      int                             endSample,
+                      int                             numChannels)
+{
+    const int clampedStart = std::clamp (startSample, 0, buf.getNumSamples());
+    const int clampedEnd   = std::clamp (endSample, clampedStart, buf.getNumSamples());
+    const int n            = clampedEnd - clampedStart;
+    const int chCount      = std::min (numChannels, buf.getNumChannels());
+    if (n <= 0 || chCount <= 0)
+        return -200.0f;
+
+    double sumSq = 0.0;
+    for (int ch = 0; ch < chCount; ++ch)
+    {
+        const auto* ptr = buf.getReadPointer (ch);
+        for (int i = clampedStart; i < clampedEnd; ++i)
+        {
+            const double s = ptr[i];
+            sumSq += s * s;
+        }
+    }
+    const double rms = std::sqrt (sumSq / (static_cast<double> (n) * chCount));
+    if (rms <= 1.0e-10)
+        return -200.0f;
+    return 20.0f * std::log10 (static_cast<float> (rms));
+}
+
+int chooseStepForSpan (int span) noexcept
+{
+    if (span <= 24) return 4;
+    if (span <= 42) return 6;
+    return 7;
+}
+
+}  // namespace range_prober_detail
+}  // namespace
+
+Result probe (hosting::HostedPluginManager& manager,
+              std::uint32_t                  pluginId,
+              const schemas::Articulation&   art,
+              const Options&                 opts)
+{
+    Result result;
+
+    auto* inst = manager.getPluginInstance (pluginId);
+    if (inst == nullptr)
+        return result;
+
+    const int sampleRate  = std::max (8'000, opts.sampleRate);
+    const int blockSize   = std::max (32, opts.blockSize);
+    const int numChannels = std::min (2, std::max (1, inst->getTotalNumOutputChannels()));
+    const int velocity    = std::clamp (opts.velocity, 1, 127);
+    const int holdSamples = std::max (1, (opts.probeHoldMs * sampleRate) / 1000);
+    const int tailSamples = std::max (1, (opts.probeTailMs * sampleRate) / 1000);
+    const int tailCheckSamples = std::max (1, (20 * sampleRate) / 1000);
+
+    auto isCancelled = [&] () -> bool
+    {
+        if (opts.cancelFlag != nullptr && opts.cancelFlag->load (std::memory_order_acquire))
+        {
+            result.cancelled = true;
+            return true;
+        }
+        return false;
+    };
+
+    std::map<int, bool> cache;
+
+    auto isNoteAudible = [&] (int midiNote) -> bool
+    {
+        if (isCancelled())
+            return false;
+        if (midiNote < 0 || midiNote > 127 || opts.excludedNotes.count (midiNote) > 0)
+            return false;
+
+        if (const auto it = cache.find (midiNote); it != cache.end())
+            return it->second;
+
+        juce::MidiBuffer midi;
+        measure::appendPanic (midi, 0);
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  std::clamp (opts.cc1,  0, 127)), 0);
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, std::clamp (opts.cc11, 0, 127)), 0);
+
+        const int noteOnSample  = measure::appendPrefix (midi, art, 0, sampleRate);
+        const int noteOffSample = noteOnSample + holdSamples;
+        midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, static_cast<juce::uint8> (velocity)), noteOnSample);
+        midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOffSample);
+
+        const int pdcBefore    = std::max (0, inst->getLatencySamples());
+        const int totalSamples = noteOffSample + tailSamples + pdcBefore;
+
+        OfflineRenderer::Options renderOpts;
+        renderOpts.sampleRate  = static_cast<double> (sampleRate);
+        renderOpts.blockSize   = blockSize;
+        renderOpts.numChannels = numChannels;
+
+        const auto buf = OfflineRenderer::render (manager, pluginId, midi, totalSamples, renderOpts);
+        ++result.probesRun;
+
+        const int pdcAfter  = std::max (0, inst->getLatencySamples());
+        const int evalStart = noteOnSample + pdcAfter;
+        const int evalEnd   = noteOffSample + pdcAfter + tailSamples;
+        const float rmsDb   = range_prober_detail::computeRmsDbfs (buf, evalStart, evalEnd, numChannels);
+        const bool audible  = (rmsDb > opts.silenceThresholdDbfs);
+
+        // If the note ended with audible reverb/release, flush briefly so it
+        // cannot bleed into the next probed pitch.
+        const float tailEndDb = range_prober_detail::computeRmsDbfs (
+            buf, buf.getNumSamples() - tailCheckSamples, buf.getNumSamples(), numChannels);
+        if (tailEndDb > opts.silenceThresholdDbfs)
+        {
+            OfflineRenderer::FlushOptions flushOpts;
+            flushOpts.sampleRate    = static_cast<double> (sampleRate);
+            flushOpts.blockSize     = blockSize;
+            flushOpts.numChannels   = numChannels;
+            flushOpts.thresholdDbfs = opts.silenceThresholdDbfs;
+            flushOpts.holdMs        = 20.0;
+            flushOpts.maxFlushMs    = 400.0;
+            OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+        }
+
+        cache[midiNote] = audible;
+        return audible;
+    };
+
+    // 1. Coarse scan: C1 (24) to C8 (108) stepping by 6 semitones.
+    int seedLow                 = -1;
+    int seedHigh                = -1;
+    int prevSilentBelowSeedLow  = -1;
+    int nextSilentAboveSeedHigh = -1;
+
+    int lastSilentCoarse = -1;
+    for (int note = 24; note <= 108; note += 6)
+    {
+        if (isCancelled())
+            return result;
+        if (opts.excludedNotes.count (note) > 0)
+            continue;
+
+        if (isNoteAudible (note))
+        {
+            if (seedLow < 0)
+            {
+                seedLow                = note;
+                prevSilentBelowSeedLow = lastSilentCoarse;
+            }
+            seedHigh                = note;
+            nextSilentAboveSeedHigh = -1;
+        }
+        else
+        {
+            lastSilentCoarse = note;
+            if (seedHigh >= 0 && nextSilentAboveSeedHigh < 0)
+                nextSilentAboveSeedHigh = note;
+        }
+    }
+
+    // Fallback scan if coarse step-6 missed a narrow range: [12..120] step 3.
+    if (seedLow < 0 && ! result.cancelled)
+    {
+        lastSilentCoarse        = -1;
+        prevSilentBelowSeedLow  = -1;
+        nextSilentAboveSeedHigh = -1;
+
+        for (int note = 12; note <= 120; note += 3)
+        {
+            if (isCancelled())
+                return result;
+            if (opts.excludedNotes.count (note) > 0)
+                continue;
+
+            if (isNoteAudible (note))
+            {
+                if (seedLow < 0)
+                {
+                    seedLow                = note;
+                    prevSilentBelowSeedLow = lastSilentCoarse;
+                }
+                seedHigh                = note;
+                nextSilentAboveSeedHigh = -1;
+            }
+            else
+            {
+                lastSilentCoarse = note;
+                if (seedHigh >= 0 && nextSilentAboveSeedHigh < 0)
+                    nextSilentAboveSeedHigh = note;
+            }
+        }
+    }
+
+    if (seedLow < 0 || result.cancelled)
+        return result;
+
+    // 2. Binary search downward in [searchLowStart, seedLow] skipping excluded notes.
+    const int searchLowStart = (prevSilentBelowSeedLow >= 0) ? (prevSilentBelowSeedLow + 1) : 0;
+    std::vector<int> lowCandidates;
+    for (int n = searchLowStart; n <= seedLow; ++n)
+    {
+        if (opts.excludedNotes.count (n) == 0)
+            lowCandidates.push_back (n);
+    }
+
+    int lowNote = seedLow;
+    if (! lowCandidates.empty())
+    {
+        int lo = 0;
+        int hi = static_cast<int> (lowCandidates.size()) - 1;
+        while (lo < hi)
+        {
+            if (isCancelled())
+                return result;
+            const int mid = lo + (hi - lo) / 2;
+            if (isNoteAudible (lowCandidates[static_cast<std::size_t> (mid)]))
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        lowNote = lowCandidates[static_cast<std::size_t> (hi)];
+    }
+
+    // 3. Binary search upward in [seedHigh, searchHighEnd] skipping excluded notes.
+    const int searchHighEnd = (nextSilentAboveSeedHigh >= 0) ? (nextSilentAboveSeedHigh - 1) : 127;
+    std::vector<int> highCandidates;
+    for (int n = seedHigh; n <= searchHighEnd; ++n)
+    {
+        if (opts.excludedNotes.count (n) == 0)
+            highCandidates.push_back (n);
+    }
+
+    int highNote = seedHigh;
+    if (! highCandidates.empty())
+    {
+        int lo = 0;
+        int hi = static_cast<int> (highCandidates.size()) - 1;
+        while (lo < hi)
+        {
+            if (isCancelled())
+                return result;
+            const int mid = lo + (hi - lo + 1) / 2;
+            if (isNoteAudible (highCandidates[static_cast<std::size_t> (mid)]))
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        highNote = highCandidates[static_cast<std::size_t> (lo)];
+    }
+
+    if (result.cancelled)
+        return result;
+
+    result.found = true;
+    result.low   = lowNote;
+    result.high  = highNote;
+    result.step  = range_prober_detail::chooseStepForSpan (highNote - lowNote);
+    return result;
+}
+
+}  // namespace vstdelayest::measure::RangeProber

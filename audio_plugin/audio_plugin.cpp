@@ -28,6 +28,7 @@
 #include "schemas/Project.cpp"
 #include "io/YamlIO.cpp"
 #include "io/AudioIO.cpp"
+#include "io/ExpressionMapIO.cpp"
 
 #include "project/Project.cpp"
 #include "project/ProjectIO.cpp"
@@ -66,6 +67,7 @@
 
 #include "measure/Pipeline.cpp"
 #include "measure/BatchRunner.cpp"
+#include "measure/RangeProber.cpp"
 
 #include "check/PrefixCheck.cpp"
 #include "check/RoundRobinCheck.cpp"
@@ -94,6 +96,7 @@
 #include "ui/widgets/LegatoOnsetDetectorPicker.cpp"
 #include "ui/widgets/SustainOnsetDetectorPicker.cpp"
 #include "ui/pages/ArticulationFormIo.cpp"
+#include "ui/widgets/ExpressionMapImportDialog.cpp"
 #include "ui/pages/ArticulationsPage.cpp"
 
 #include "ui/pages/ChecksPage.cpp"

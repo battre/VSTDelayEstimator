@@ -657,7 +657,7 @@ void AppShell::rebuildPagesForOpenProject()
             }
             case Step::Articulations:
             {
-                auto art = std::make_unique<ui::pages::ArticulationsPage> (*project);
+                auto art = std::make_unique<ui::pages::ArticulationsPage> (*project, &manager);
                 art->onProjectMutated = refreshSidebar;
                 page = std::move (art);
                 break;

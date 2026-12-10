@@ -21,9 +21,11 @@
 #include "../../app/MidiLearn.h"
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
+#include "../../io/ExpressionMapIO.h"
 #include "../../io/YamlIO.h"
 #include "../../project/ProjectIO.h"
 #include "../PageCommon.h"
+#include "../widgets/ExpressionMapImportDialog.h"
 
 namespace vstdelayest::ui::pages
 {
@@ -65,8 +67,9 @@ ArticulationBadgeSpec articulationTypeBadge (schemas::ArticulationType t) noexce
 
 // ── Construction ─────────────────────────────────────────────────────────────
 
-ArticulationsPage::ArticulationsPage (project::Project& p)
-    : project (p)
+ArticulationsPage::ArticulationsPage (project::Project& p,
+                                      hosting::HostedPluginManager* mgr)
+    : project (p), pluginManager (mgr)
 {
     // Left rail
     styleHeader (listHeader, "Articulations");
@@ -77,14 +80,20 @@ ArticulationsPage::ArticulationsPage (project::Project& p)
     list.setMultipleSelectionEnabled (false);
     addAndMakeVisible (list);
 
-    newButton      .onClick = [this] { createNewArticulation(); };
-    duplicateButton.onClick = [this] { duplicateSelected(); };
-    importButton   .onClick = [this] { launchImportDialog(); };
-    deleteButton   .onClick = [this] { deleteSelected(); };
+    newButton          .onClick = [this] { createNewArticulation(); };
+    duplicateButton    .onClick = [this] { duplicateSelected(); };
+    importButton       .onClick = [this] { launchImportDialog(); };
+    deleteButton       .onClick = [this] { deleteSelected(); };
+    importExprMapButton.setButtonText (app::utf8 (u8"Import Expr. Map…"));
+    importExprMapButton.setTooltip (
+        "Import articulations from a Cubase .expressionmap file (Attributes or Directions), "
+        "with optional automatic playable-range and round-robin probing.");
+    importExprMapButton.onClick = [this] { launchExpressionMapImportDialog(); };
     addAndMakeVisible (newButton);
     addAndMakeVisible (duplicateButton);
     addAndMakeVisible (importButton);
     addAndMakeVisible (deleteButton);
+    addAndMakeVisible (importExprMapButton);
 
     // Right form: container + viewport so it scrolls when needed.
     formViewport.setViewedComponent (&formContent, false);
@@ -411,22 +420,26 @@ void ArticulationsPage::resized()
     listHeader.setBounds (sidebar.removeFromTop (24));
     sidebar.removeFromTop (4);
 
-    // Two-row button block at the bottom of the sidebar.  Row 1: New +
-    // Duplicate.  Row 2: Import + Delete.  Both rows use equal-width
-    // halves so the column lines up regardless of label widths.
-    auto buttons      = sidebar.removeFromBottom (32 + 6 + 32);
-    auto buttonRowTop = buttons.removeFromTop (32);
+    // Three-row button block at the bottom of the sidebar.
+    // Row 1: New + Duplicate.  Row 2: Import + Delete.
+    // Row 3: full-width "Import Expr. Map…" so the label never clips.
+    auto buttons       = sidebar.removeFromBottom (32 + 6 + 32 + 6 + 32);
+    auto buttonRowTop  = buttons.removeFromTop (32);
     buttons.removeFromTop (6);
-    auto buttonRowBot = buttons;
+    auto buttonRowMid  = buttons.removeFromTop (32);
+    buttons.removeFromTop (6);
+    auto buttonRowExpr = buttons;
     const int half = (buttonRowTop.getWidth() - 6) / 2;
 
-    newButton      .setBounds (buttonRowTop.removeFromLeft  (half));
+    newButton          .setBounds (buttonRowTop.removeFromLeft (half));
     buttonRowTop.removeFromLeft (6);
-    duplicateButton.setBounds (buttonRowTop);
+    duplicateButton    .setBounds (buttonRowTop);
 
-    importButton   .setBounds (buttonRowBot.removeFromLeft  (half));
-    buttonRowBot.removeFromLeft (6);
-    deleteButton   .setBounds (buttonRowBot);
+    importButton       .setBounds (buttonRowMid.removeFromLeft (half));
+    buttonRowMid.removeFromLeft (6);
+    deleteButton       .setBounds (buttonRowMid);
+
+    importExprMapButton.setBounds (buttonRowExpr);
 
     sidebar.removeFromBottom (8);
     list.setBounds (sidebar);
@@ -1468,6 +1481,67 @@ void ArticulationsPage::importArticulationFiles (const std::vector<juce::File>& 
             + (failed > 0 ? juce::String (" (") + juce::String (failed) + " failed)"
                           : juce::String()) + ".",
         juce::dontSendNotification);
+}
+
+void ArticulationsPage::launchExpressionMapImportDialog()
+{
+    importChooser = std::make_unique<juce::FileChooser> (
+        app::utf8 (u8"Choose a Cubase Expression Map (.expressionmap — A or D maps work identically)"),
+        juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
+        "*.expressionmap;*.xml");
+
+    juce::Component::SafePointer<ArticulationsPage> safeThis (this);
+    importChooser->launchAsync (
+        juce::FileBrowserComponent::openMode
+            | juce::FileBrowserComponent::canSelectFiles,
+        [safeThis] (const juce::FileChooser& fc)
+        {
+            if (safeThis == nullptr)
+                return;
+
+            const auto chosenFile = fc.getResult();
+            if (! chosenFile.existsAsFile())
+                return;
+
+            auto parsed = io::ExpressionMapIO::load (chosenFile);
+            if (! parsed.ok() || parsed.slots.empty())
+            {
+                const auto msg = ! parsed.ok()
+                                     ? parsed.errorMessage
+                                     : juce::String ("No importable articulation slots were found in this expression map.");
+                juce::AlertWindow::showAsync (
+                    juce::MessageBoxOptions()
+                        .withIconType (juce::MessageBoxIconType::WarningIcon)
+                        .withTitle ("Expression Map Import")
+                        .withMessage (msg)
+                        .withButton ("OK", 0),
+                    nullptr);
+                return;
+            }
+
+            auto* dialog = new widgets::ExpressionMapImportDialog (
+                safeThis->project,
+                safeThis->pluginManager,
+                std::move (parsed),
+                [safeThis]
+                {
+                    if (safeThis == nullptr)
+                        return;
+                    safeThis->refreshList();
+                    if (safeThis->onProjectMutated)
+                        safeThis->onProjectMutated();
+                });
+
+            juce::DialogWindow::LaunchOptions opts;
+            opts.dialogTitle                  = "Import Cubase Expression Map";
+            opts.content.setOwned (dialog);
+            opts.componentToCentreAround       = safeThis.getComponent();
+            opts.escapeKeyTriggersCloseButton = true;
+            opts.useNativeTitleBar             = true;
+            opts.resizable                     = true;
+            opts.dialogBackgroundColour        = theme::bg();
+            opts.launchAsync();
+        });
 }
 
 }  // namespace vstdelayest::ui::pages

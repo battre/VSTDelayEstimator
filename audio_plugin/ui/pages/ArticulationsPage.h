@@ -22,6 +22,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "../../hosting/HostedPluginManager.h"
 #include "../../project/Project.h"
 #include "../../schemas/Articulation.h"
 #include "../widgets/LegatoOnsetDetectorPicker.h"
@@ -43,7 +44,8 @@ class ArticulationsPage final : public juce::Component,
                                   private juce::ListBoxModel
 {
 public:
-    explicit ArticulationsPage (project::Project& project);
+    explicit ArticulationsPage (project::Project& project,
+                                hosting::HostedPluginManager* manager = nullptr);
     ~ArticulationsPage() override;
 
     /** Fired after the on-disk articulation list has changed (new file
@@ -85,6 +87,7 @@ private:
     void deleteSelected();
     void copyRangeAndResetCcsToAll();
     void launchImportDialog();
+    void launchExpressionMapImportDialog();
     /** Copy the selected source YAMLs into this project's articulations
      *  directory, auto-renaming on filename collision (`-2`, `-3`, …)
      *  via @ref juce::File::getNonexistentSibling. */
@@ -114,19 +117,20 @@ private:
     };
     std::vector<ListEntry> listEntries;
 
-    project::Project& project;
+    project::Project&             project;
+    hosting::HostedPluginManager* pluginManager { nullptr };
 
     // Left rail
     juce::Label       listHeader;
     juce::ListBox     list { "articulations", this };
-    juce::TextButton  newButton       { "+ New" };
-    juce::TextButton  duplicateButton { "Duplicate" };
-    juce::TextButton  importButton    { "Import..." };
-    juce::TextButton  deleteButton    { "Delete" };
+    juce::TextButton  newButton            { "+ New" };
+    juce::TextButton  duplicateButton      { "Duplicate" };
+    juce::TextButton  importButton         { "Import..." };
+    juce::TextButton  deleteButton         { "Delete" };
+    juce::TextButton  importExprMapButton;
 
-    /** File chooser for "Import": pick another project's root directory.
-     *  Held as a member so the async chooser doesn't outlive its capture
-     *  context. */
+    /** File chooser for "Import" / "Import Expr. Map": held as a member so
+     *  the async chooser doesn't outlive its capture context. */
     std::unique_ptr<juce::FileChooser> importChooser;
 
     // Right form

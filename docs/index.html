@@ -160,6 +160,24 @@
     lists every <code>articulations/*.yaml</code> file in the project;
     the right side is a form bound to whichever row you've selected.
   </p>
+  <h4>Importing a Cubase Expression Map (<em>Import Expr. Map…</em>)</h4>
+  <p>
+    Click <strong>Import Expr. Map…</strong> in the left rail to import
+    articulations directly from any Cubase <code>.expressionmap</code>
+    file (including Babylon Waves Art Conductor maps).  Both
+    <strong>Attributes (A)</strong> and <strong>Directions (D)</strong>
+    variants work identically — keyswitches (including velocity-sensitive
+    keyswitches), CCs, and program changes are imported into each
+    articulation's prefix, and separator slots (<code>---</code>) are
+    skipped automatically.  Multi-channel (<code>-MC</code>) maps are
+    detected and flagged with a banner.
+  </p>
+  <ul>
+    <li><strong>Auto-classification &amp; filtering</strong> — slots are automatically classified as <em>Short</em>, <em>Sustain</em>, or <em>Legato</em> (editable per row), with live substring filtering and <em>Select All / None / Visible</em> controls.</li>
+    <li><strong>Add / update vs. Replace</strong> — choose whether to add/update matching articulation names (preserving any existing measured delays) or replace all existing articulations in the project.</li>
+    <li><strong>Per-articulation playable-range probing</strong> — when a plugin is loaded, runs a fast coarse-then-binary-search probe (~15–22 short offline renders per articulation, automatically excluding keyswitch pitches) to detect each articulation's exact playable note range.</li>
+    <li><strong>Automatic round-robin probing</strong> — optionally probes each articulation's round-robin count at its midpoint pitch and stores both the <code>round_robin:</code> report and suggested <code>repetitions</code> override directly in the YAML.</li>
+  </ul>
   <h4>Top-level fields</h4>
   <ul>
     <li><strong>Name</strong> — used in cell IDs, the report, and as the filename.</li>

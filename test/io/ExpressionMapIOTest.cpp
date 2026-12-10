@@ -1,0 +1,579 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include <gtest/gtest.h>
+
+#include <atomic>
+#include <cmath>
+#include <memory>
+#include <set>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_core/juce_core.h>
+
+#include <audio_plugin/hosting/HostedPluginManager.h>
+#include <audio_plugin/io/ExpressionMapIO.h>
+#include <audio_plugin/io/YamlIO.h>
+#include <audio_plugin/measure/RangeProber.h>
+#include <audio_plugin/project/Project.h>
+#include <audio_plugin/project/ProjectScaffold.h>
+#include <audio_plugin/ui/pages/ArticulationFormIo.h>
+#include <audio_plugin/ui/widgets/ExpressionMapImportDialog.h>
+
+namespace
+{
+
+class ScopedTempDir
+{
+public:
+    ScopedTempDir()
+    {
+        dir = juce::File::createTempFile ("vstdelayest_exprmap").getNonexistentSibling();
+        dir.createDirectory();
+    }
+    ~ScopedTempDir() { dir.deleteRecursively(); }
+    [[nodiscard]] juce::File root() const { return dir; }
+
+private:
+    juce::File dir;
+};
+
+/** Realistic Cubase / Babylon Waves Art Conductor XML fixture. */
+juce::String makeSampleExpressionMapXml (bool multiChannel = false, int articulationTypeAttr = 1)
+{
+    const juce::String chLong = multiChannel ? "0" : "-1";
+    const juce::String chSpic = multiChannel ? "1" : "-1";
+    const juce::String chLeg  = multiChannel ? "2" : "-1";
+
+    return R"(<?xml version="1.0" encoding="utf-8"?>
+<InstrumentMap>
+   <string name="name" value="CSS Violins I" wide="true"/>
+   <member name="slots">
+      <int name="ownership" value="1"/>
+      <list name="obj" type="obj">
+         <obj class="PSoundSlot" ID="1">
+            <obj class="PSlotMidiAction" name="action" ID="10">
+               <member name="midiMessages">
+                  <int name="ownership" value="1"/>
+                  <list name="obj" type="obj">
+                     <obj class="POutputEvent" ID="101">
+                        <int name="status" value="144"/>
+                        <int name="data1" value="24"/>
+                        <int name="data2" value="1"/>
+                     </obj>
+                     <obj class="POutputEvent" ID="102">
+                        <int name="status" value="176"/>
+                        <int name="data1" value="58"/>
+                        <int name="data2" value="81
+"/>
+                     </obj>
+                  </list>
+               </member>
+               <int name="channel" value=")" + chLong + R"("/>
+            </obj>
+            <member name="sv">
+               <list name="obj" type="obj">
+                  <obj class="USlotVisuals" ID="103">
+                     <int name="articulationtype" value=")" + juce::String (articulationTypeAttr) + R"("/>
+                     <string name="description" value="Long" wide="true"/>
+                  </obj>
+               </list>
+            </member>
+            <member name="name">
+               <string name="s" value="Long" wide="true"/>
+            </member>
+         </obj>
+         <obj class="PSoundSlot" ID="2">
+            <obj class="PSlotMidiAction" name="action" ID="20">
+               <member name="midiMessages">
+                  <list name="obj" type="obj"/>
+               </member>
+               <int name="channel" value="-1"/>
+            </obj>
+            <member name="name">
+               <string name="s" value="---" wide="true"/>
+            </member>
+         </obj>
+         <obj class="PSoundSlot" ID="3">
+            <obj class="PSlotMidiAction" name="action" ID="30">
+               <member name="midiMessages">
+                  <list name="obj" type="obj">
+                     <obj class="POutputEvent" ID="301">
+                        <int name="status" value="144"/>
+                        <int name="data1" value="27"/>
+                        <int name="data2" value="100"/>
+                     </obj>
+                  </list>
+               </member>
+               <int name="channel" value=")" + chSpic + R"("/>
+            </obj>
+            <member name="name">
+               <string name="s" value="Spiccato" wide="true"/>
+            </member>
+         </obj>
+         <obj class="PSoundSlot" ID="4">
+            <obj class="PSlotMidiAction" name="action" ID="40">
+               <member name="midiMessages">
+                  <list name="obj" type="obj">
+                     <obj class="POutputEvent" ID="401">
+                        <int name="status" value="144"/>
+                        <int name="data1" value="35"/>
+                        <int name="data2" value="1"/>
+                     </obj>
+                     <obj class="POutputEvent" ID="402">
+                        <int name="status" value="192"/>
+                        <int name="data1" value="7"/>
+                        <int name="data2" value="0"/>
+                     </obj>
+                  </list>
+               </member>
+               <int name="channel" value=")" + chLeg + R"("/>
+            </obj>
+            <member name="name">
+               <string name="s" value="Legato Marcato" wide="true"/>
+            </member>
+         </obj>
+         <obj class="PSoundSlot" ID="5">
+            <obj class="PSlotMidiAction" name="action" ID="50">
+               <member name="midiMessages">
+                  <list name="obj" type="obj"/>
+               </member>
+               <int name="channel" value="-1"/>
+            </obj>
+            <member name="name">
+               <string name="s" value="Empty Slot" wide="true"/>
+            </member>
+         </obj>
+      </list>
+   </member>
+</InstrumentMap>)";
+}
+
+/** Mock instrument plugin that only produces a sine wave for notes in
+ *  [playableLow, playableHigh] and stays completely silent for all other
+ *  notes (including keyswitch notes 24..35) or when silentMode is true. */
+class RangeMockPlugin final : public juce::AudioPluginInstance
+{
+public:
+    RangeMockPlugin (int low, int high, bool silent = false)
+        : juce::AudioPluginInstance (BusesProperties()
+                                         .withOutput ("Out", juce::AudioChannelSet::stereo(), true)),
+          playableLow (low),
+          playableHigh (high),
+          silentMode (silent)
+    {
+    }
+
+    const juce::String getName() const override { return "RangeMockPlugin"; }
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name              = "RangeMockPlugin";
+        d.pluginFormatName  = "RangeMockFormat";
+        d.isInstrument      = true;
+        d.numInputChannels  = 0;
+        d.numOutputChannels = 2;
+    }
+
+    void prepareToPlay (double sampleRate, int) override
+    {
+        sr = sampleRate > 0.0 ? sampleRate : 48000.0;
+        activeNote = -1;
+        phase = 0.0;
+    }
+    void releaseResources() override {}
+
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
+    {
+        buffer.clear();
+        for (const auto metadata : midi)
+        {
+            const auto msg = metadata.getMessage();
+            if (msg.isController()
+                && (msg.getControllerNumber() == 120 || msg.getControllerNumber() == 123))
+            {
+                activeNote = -1;
+            }
+            else if (msg.isNoteOn())
+            {
+                const int n = msg.getNoteNumber();
+                // Ignore keyswitch pitches (24..35)
+                if (n >= 24 && n <= 35)
+                    continue;
+                activeNote = n;
+                phase = 0.0;
+            }
+            else if (msg.isNoteOff())
+            {
+                if (msg.getNoteNumber() == activeNote)
+                    activeNote = -1;
+            }
+        }
+
+        if (silentMode || activeNote < playableLow || activeNote > playableHigh)
+            return;
+
+        const double freq = 440.0 * std::pow (2.0, (activeNote - 69) / 12.0);
+        const double inc  = 2.0 * juce::MathConstants<double>::pi * freq / sr;
+        const int numSamples = buffer.getNumSamples();
+        const int numCh      = buffer.getNumChannels();
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const float sample = 0.35f * static_cast<float> (std::sin (phase));
+            phase += inc;
+            for (int ch = 0; ch < numCh; ++ch)
+                buffer.setSample (ch, i, sample);
+        }
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override  { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+private:
+    int    playableLow  { 55 };
+    int    playableHigh { 88 };
+    bool   silentMode   { false };
+    double sr           { 48000.0 };
+    int    activeNote   { -1 };
+    double phase        { 0.0 };
+};
+
+class RangeMockFormat final : public juce::AudioPluginFormat
+{
+public:
+    RangeMockFormat (int low, int high, bool silent = false)
+        : playableLow (low), playableHigh (high), silentMode (silent) {}
+
+    juce::String getName() const override { return "RangeMockFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("rangemock://"); }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription&,
+                               double, int,
+                               PluginCreationCallback cb) override
+    {
+        cb (std::make_unique<RangeMockPlugin> (playableLow, playableHigh, silentMode), {});
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+
+private:
+    int  playableLow;
+    int  playableHigh;
+    bool silentMode;
+};
+
+}  // namespace
+
+// ── XML Parser Tests ─────────────────────────────────────────────────────────
+
+TEST (ExpressionMapIO, ParsesCubaseBabylonWavesXmlAndSkipsSeparators)
+{
+    using namespace vstdelayest;
+    const auto parsed = io::ExpressionMapIO::parseXml (makeSampleExpressionMapXml (/*multiChannel*/ false));
+    ASSERT_TRUE (parsed.ok()) << parsed.errorMessage;
+    EXPECT_EQ (parsed.mapName, "CSS Violins I");
+    EXPECT_FALSE (parsed.hasMultiChannel);
+
+    // "---" separator and "Empty Slot" (no MIDI, channel -1) must both be skipped.
+    ASSERT_EQ (parsed.slots.size(), 3u);
+
+    // Slot 0: Long (Note 24 v1 + CC58=81 with trailing newline)
+    EXPECT_EQ (parsed.slots[0].name, "Long");
+    EXPECT_EQ (parsed.slots[0].suggestedType, schemas::ArticulationType::Sustain);
+    ASSERT_EQ (parsed.slots[0].prefix.events.size(), 2u);
+    {
+        const auto* ne = std::get_if<schemas::NoteEvent> (&parsed.slots[0].prefix.events[0]);
+        ASSERT_NE (ne, nullptr);
+        EXPECT_EQ (ne->channel, 1);
+        EXPECT_EQ (ne->note, 24);
+        EXPECT_EQ (ne->velocity, 1);
+        EXPECT_EQ (ne->durationMs, 50);
+
+        const auto* cc = std::get_if<schemas::CcEvent> (&parsed.slots[0].prefix.events[1]);
+        ASSERT_NE (cc, nullptr);
+        EXPECT_EQ (cc->channel, 1);
+        EXPECT_EQ (cc->controller, 58);
+        EXPECT_EQ (cc->value, 81);
+    }
+    EXPECT_EQ (io::ExpressionMapIO::formatPrefixSummary (parsed.slots[0].prefix),
+               "Note C0 (24) v1, CC58=81");
+
+    // Slot 1: Spiccato
+    EXPECT_EQ (parsed.slots[1].name, "Spiccato");
+    EXPECT_EQ (parsed.slots[1].suggestedType, schemas::ArticulationType::Short);
+
+    // Slot 2: Legato Marcato (Note 35 v1 + Program Change 7)
+    EXPECT_EQ (parsed.slots[2].name, "Legato Marcato");
+    EXPECT_EQ (parsed.slots[2].suggestedType, schemas::ArticulationType::Legato);
+    ASSERT_EQ (parsed.slots[2].prefix.events.size(), 2u);
+    {
+        const auto* pc = std::get_if<schemas::ProgramChangeEvent> (&parsed.slots[2].prefix.events[1]);
+        ASSERT_NE (pc, nullptr);
+        EXPECT_EQ (pc->program, 7);
+    }
+
+    // Keyswitch notes collected across the whole map
+    const std::set<int> expectedKs { 24, 27, 35 };
+    EXPECT_EQ (parsed.keyswitchNotes, expectedKs);
+}
+
+TEST (ExpressionMapIO, DetectsMultiChannelAndTreatsAttributesAndDirectionsEqually)
+{
+    using namespace vstdelayest::io::ExpressionMapIO;
+
+    const auto mc = parseXml (makeSampleExpressionMapXml (/*multiChannel*/ true));
+    ASSERT_TRUE (mc.ok());
+    EXPECT_TRUE (mc.hasMultiChannel);
+    ASSERT_EQ (mc.slots.size(), 3u);
+    EXPECT_EQ (mc.slots[0].midiChannel, 0);
+    EXPECT_EQ (mc.slots[1].midiChannel, 1);
+    EXPECT_EQ (mc.slots[2].midiChannel, 2);
+
+    // Attributes (articulationtype=0) vs Directions (articulationtype=1) parse identically.
+    const auto attrMap = parseXml (makeSampleExpressionMapXml (false, /*articulationTypeAttr*/ 0));
+    const auto dirMap  = parseXml (makeSampleExpressionMapXml (false, /*articulationTypeAttr*/ 1));
+    ASSERT_TRUE (attrMap.ok());
+    ASSERT_TRUE (dirMap.ok());
+    ASSERT_EQ (attrMap.slots.size(), dirMap.slots.size());
+    for (std::size_t i = 0; i < attrMap.slots.size(); ++i)
+    {
+        EXPECT_EQ (attrMap.slots[i].name,          dirMap.slots[i].name);
+        EXPECT_EQ (attrMap.slots[i].suggestedType, dirMap.slots[i].suggestedType);
+        EXPECT_EQ (attrMap.slots[i].prefix,        dirMap.slots[i].prefix);
+    }
+}
+
+TEST (ExpressionMapIO, RejectsInvalidXml)
+{
+    using namespace vstdelayest::io::ExpressionMapIO;
+    EXPECT_FALSE (parseXml ("").ok());
+    EXPECT_FALSE (parseXml ("<NotAnInstrumentMap/>").ok());
+    EXPECT_FALSE (parseXml ("<InstrumentMap><broken").ok());
+}
+
+// ── Auto-Classifier Tests ────────────────────────────────────────────────────
+
+TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)
+{
+    using namespace vstdelayest::schemas;
+    using vstdelayest::io::ExpressionMapIO::classifyArticulationName;
+
+    // Legato (takes precedence over Marcato / Tremolo / Harmonics)
+    EXPECT_EQ (classifyArticulationName ("Legato"),            ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Leg Expressive"),    ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Leg Marcato"),       ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Legato Marcato"),    ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Leg Trem"),          ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Legato Harmonics"),  ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Portamento"),        ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Port Expressive"),   ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Glissando"),         ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Slurred Fast"),      ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Fingered"),          ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Lyrical"),           ArticulationType::Legato);
+
+    // Short (including Col Legno / Col Leg guard!)
+    EXPECT_EQ (classifyArticulationName ("Col Legno"),         ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Col Leg Cs"),        ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Spiccato"),          ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Spicc"),             ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Staccato"),          ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Staccatissimo"),     ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Pizzicato"),         ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Bartok Pizz"),       ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Marcato"),           ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Martele"),           ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Sforzando"),         ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("sfz"),               ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("fp"),                ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Ricochet"),          ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Detache"),           ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Double Tongue"),     ArticulationType::Short);
+
+    // Sustain (default + explicit long/sustain articulations)
+    EXPECT_EQ (classifyArticulationName ("Long"),              ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Sustain Con Sord"),  ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Harmonics"),         ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Tremolo"),           ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Trill Half"),        ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Flautando"),         ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Sul Ponticello"),    ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Non Vibrato"),       ArticulationType::Sustain);
+}
+
+// ── RangeProber Tests ────────────────────────────────────────────────────────
+
+TEST (RangeProber, FindsExactPlayableRangeFastAndSkipsKeyswitches)
+{
+    using namespace vstdelayest;
+
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<RangeMockFormat> (55, 88, /*silent*/ false));
+    mgr.prepareToPlay (48000.0, 512);
+
+    juce::PluginDescription desc;
+    desc.name             = "RangeMockPlugin";
+    desc.pluginFormatName = "RangeMockFormat";
+    desc.fileOrIdentifier = "rangemock://strings";
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    schemas::Articulation art;
+    art.name = "Long";
+    art.type = schemas::ArticulationType::Sustain;
+    art.prefix.settleMs = 20;
+
+    measure::RangeProber::Options opts;
+    opts.sampleRate = 48000;
+    opts.blockSize  = 512;
+    for (int ks = 24; ks <= 35; ++ks)
+        opts.excludedNotes.insert (ks);
+
+    const auto res = measure::RangeProber::probe (mgr, pluginId, art, opts);
+    EXPECT_TRUE (res.found);
+    EXPECT_FALSE (res.cancelled);
+    EXPECT_EQ (res.low, 55);
+    EXPECT_EQ (res.high, 88);
+    EXPECT_LE (res.probesRun, 25);
+    EXPECT_GT (res.probesRun, 0);
+}
+
+TEST (RangeProber, ReportsNotFoundOnSilentArticulation)
+{
+    using namespace vstdelayest;
+
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<RangeMockFormat> (55, 88, /*silent*/ true));
+    mgr.prepareToPlay (48000.0, 512);
+
+    juce::PluginDescription desc;
+    desc.name             = "RangeMockPlugin";
+    desc.pluginFormatName = "RangeMockFormat";
+    desc.fileOrIdentifier = "rangemock://silent";
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    schemas::Articulation art;
+    art.name = "Unmapped";
+    art.prefix.settleMs = 10;
+
+    measure::RangeProber::Options opts;
+    opts.sampleRate = 48000;
+    opts.blockSize  = 512;
+
+    const auto res = measure::RangeProber::probe (mgr, pluginId, art, opts);
+    EXPECT_FALSE (res.found);
+    EXPECT_FALSE (res.cancelled);
+}
+
+// ── ExpressionMapImportDialog Tests ──────────────────────────────────────────
+
+TEST (ExpressionMapImportDialog, FilteringSelectionAndAddVsReplace)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "CSS Violins");
+
+    // Pre-existing articulation with a measured delay (should be preserved in Add/Update mode)
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+    {
+        schemas::Articulation existing;
+        existing.name                    = "Long";
+        existing.type                    = schemas::ArticulationType::Sustain;
+        existing.recommendedTrackDelayMs = 142;
+        existing.chosenTrackDelayMs      = 140;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("Long.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (existing));
+
+        schemas::Articulation extra;
+        extra.name = "OldCustom";
+        extra.type = schemas::ArticulationType::Short;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("OldCustom.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (extra));
+    }
+
+    auto parsed = io::ExpressionMapIO::parseXml (makeSampleExpressionMapXml (/*multiChannel*/ false));
+    ASSERT_TRUE (parsed.ok());
+
+    int callbackCount = 0;
+    ui::widgets::ExpressionMapImportDialog dlg (proj, nullptr, parsed, [&] { ++callbackCount; });
+    dlg.setBounds (0, 0, 820, 585);
+    dlg.resized();
+
+    EXPECT_EQ (dlg.getTotalRowCount(), 3);
+    EXPECT_EQ (dlg.getVisibleRowCount(), 3);
+    EXPECT_EQ (dlg.getSelectedCount(), 3);
+
+    // Filter to "spic" → only Spiccato visible
+    dlg.setFilterText ("spic");
+    EXPECT_EQ (dlg.getVisibleRowCount(), 1);
+    dlg.deselectVisible();
+    EXPECT_EQ (dlg.getSelectedCount(), 2);
+
+    // Clear filter → 3 visible, 2 selected (Long + Legato Marcato)
+    dlg.setFilterText ("");
+    EXPECT_EQ (dlg.getVisibleRowCount(), 3);
+    EXPECT_EQ (dlg.getSelectedCount(), 2);
+
+    // Mode 1: Add / update matching names (preserve existing delays)
+    dlg.setReplaceExistingMode (false);
+    dlg.executeImportSynchronously();
+
+    EXPECT_EQ (callbackCount, 1);
+    // OldCustom still exists, Long updated (preserving delays!), Legato Marcato created
+    EXPECT_TRUE (artDir.getChildFile ("OldCustom.yaml").existsAsFile());
+    EXPECT_TRUE (artDir.getChildFile ("Long.yaml").existsAsFile());
+    EXPECT_TRUE (artDir.getChildFile ("Legato Marcato.yaml").existsAsFile());
+    EXPECT_FALSE (artDir.getChildFile ("Spiccato.yaml").existsAsFile());
+
+    const auto updatedLong = ui::pages::ArticulationFormIo::load (artDir.getChildFile ("Long.yaml"));
+    EXPECT_EQ (updatedLong.recommendedTrackDelayMs, 142);
+    EXPECT_EQ (updatedLong.chosenTrackDelayMs, 140);
+    EXPECT_EQ (updatedLong.prefix.events.size(), 2u);
+
+    // Mode 2: Replace all existing articulations
+    dlg.selectAll();
+    dlg.setReplaceExistingMode (true);
+    dlg.executeImportSynchronously();
+
+    EXPECT_EQ (callbackCount, 2);
+    EXPECT_FALSE (artDir.getChildFile ("OldCustom.yaml").existsAsFile());
+    EXPECT_TRUE (artDir.getChildFile ("Long.yaml").existsAsFile());
+    EXPECT_TRUE (artDir.getChildFile ("Spiccato.yaml").existsAsFile());
+    EXPECT_TRUE (artDir.getChildFile ("Legato Marcato.yaml").existsAsFile());
+}
