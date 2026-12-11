@@ -33,6 +33,7 @@
 
 #include "../PageCommon.h"
 #include "../../analysis/Aggregate.h"
+#include "../../analysis/HtmlReport.h"
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
 #include "../../io/YamlIO.h"
@@ -355,10 +356,15 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     browseButton.onClick      = [this] { browseRunDir(); };
     reloadButton.onClick      = [this] { reload(); };
     runAnalysisButton.onClick = [this] { runAnalysis(); };
+    exportReportButton.setButtonText (app::utf8 (u8"Export Report…"));
+    exportReportButton.setTooltip (
+        "Export a self-contained HTML analysis report with overview charts and per-articulation drilldowns.");
+    exportReportButton.onClick = [this] { exportHtmlReport(); };
     inspectButton.onClick     = [this] { openInspectorForSelectedRow(); };
     contentHolder.addAndMakeVisible (browseButton);
     contentHolder.addAndMakeVisible (reloadButton);
     contentHolder.addAndMakeVisible (runAnalysisButton);
+    contentHolder.addAndMakeVisible (exportReportButton);
     contentHolder.addAndMakeVisible (inspectButton);
 
     statusLabel.setColour (juce::Label::textColourId, theme::textDim());
@@ -666,10 +672,11 @@ void AnalyzePage::layoutContent()
         bounds.removeFromTop (4);
     }
 
-    // *Run analysis* sits directly under the detector pickers — it
-    // commits whatever the user just configured above.
+    // *Run analysis* and *Export Report…* sit directly under the detector pickers.
     auto runRow = bounds.removeFromTop (32);
     runAnalysisButton.setBounds (runRow.removeFromLeft (140));
+    runRow.removeFromLeft (8);
+    exportReportButton.setBounds (runRow.removeFromLeft (140));
     bounds.removeFromTop (8);
 
     auto statusRow = bounds.removeFromTop (22);
@@ -787,6 +794,7 @@ void AnalyzePage::refreshState()
                               && currentRunDir().getChildFile ("manifest.yaml").existsAsFile();
     reloadButton.setEnabled (dirValid);
     runAnalysisButton.setEnabled (dirValid && ! rows.empty());
+    exportReportButton.setEnabled (dirValid && ! rows.empty());
 
     if (! dirValid)
         statusLabel.setText ("Pick a run directory containing manifest.yaml.",
@@ -1900,6 +1908,7 @@ void AnalyzePage::applyReloadOutput (ReloadOutput out, int generation)
                 : juce::String()),
         juce::dontSendNotification);
     runAnalysisButton.setEnabled (! rows.empty());
+    exportReportButton.setEnabled (! rows.empty());
 
     // Push fresh detector params to an open inspector so the lines + the
     // recommendation track the sliders / combo without the user having
@@ -2525,6 +2534,63 @@ void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
 
     g.drawText (text, pad, 0, width - 2 * pad, height,
                   justify, true);
+}
+
+void AnalyzePage::exportHtmlReport()
+{
+    const auto runDir = currentRunDir();
+    if (! runDir.isDirectory() || ! runDir.getChildFile ("manifest.yaml").existsAsFile())
+    {
+        statusLabel.setText ("Pick a valid run directory before exporting a report.",
+                              juce::dontSendNotification);
+        return;
+    }
+
+    const auto defaultFile = project.root().getChildFile ("report.html");
+    reportChooser = std::make_unique<juce::FileChooser> (
+        "Export HTML Analysis Report",
+        defaultFile,
+        "*.html");
+
+    const auto flags = juce::FileBrowserComponent::saveMode
+                       | juce::FileBrowserComponent::canSelectFiles
+                       | juce::FileBrowserComponent::warnAboutOverwriting;
+
+    juce::Component::SafePointer<AnalyzePage> safeSelf (this);
+    reportChooser->launchAsync (flags, [safeSelf, runDir] (const juce::FileChooser& fc)
+    {
+        if (safeSelf == nullptr)
+            return;
+        auto target = fc.getResult();
+        if (target == juce::File())
+            return;
+        if (! target.hasFileExtension (".html") && ! target.hasFileExtension (".htm"))
+            target = target.withFileExtension (".html");
+
+        analysis::HtmlReportOptions opts;
+        if (const auto k = safeSelf->currentDetectorKind(); k.has_value())
+            opts.shortDetectorOverride = measure::toString (*k);
+        if (const auto k = safeSelf->currentLegatoDetectorKind(); k.has_value())
+            opts.legatoDetectorOverride = measure::toString (*k);
+        if (const auto k = safeSelf->currentSustainDetectorKind(); k.has_value())
+            opts.sustainDetectorOverride = measure::toString (*k);
+
+        const auto res = analysis::writeHtmlReport (safeSelf->project, runDir, target, opts);
+        if (! res.ok)
+        {
+            safeSelf->log.appendLine ("Report export failed: " + res.errorMessage);
+            safeSelf->statusLabel.setText ("Report export failed.", juce::dontSendNotification);
+            return;
+        }
+
+        safeSelf->log.appendLine ("Exported HTML report ("
+                                  + juce::String (res.articulationRowCount) + " rows, "
+                                  + juce::String (res.totalCellsIncluded) + " cells): "
+                                  + res.outputFile.getFullPathName());
+        safeSelf->statusLabel.setText ("Exported " + res.outputFile.getFileName(),
+                                       juce::dontSendNotification);
+        res.outputFile.startAsProcess();
+    });
 }
 
 }  // namespace vstdelayest::ui::pages

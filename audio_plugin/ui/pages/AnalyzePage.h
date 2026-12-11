@@ -138,6 +138,7 @@ private:
     void browseRunDir();
     void reload();
     void runAnalysis();
+    void exportHtmlReport();
     /** Persist per-articulation recommendations (and the active detector
      *  kinds, when explicit) back to each article's YAML.  Called by
      *  `applyReloadOutput` once the staleness-aware reload triggered by
@@ -166,6 +167,7 @@ private:
     juce::TextButton browseButton  { "Browse" };
     juce::TextButton reloadButton  { "Reload" };
     juce::TextButton runAnalysisButton { "Run analysis" };
+    juce::TextButton exportReportButton;
     juce::TextButton inspectButton { "View cells" };
     juce::Label      statusLabel;
 
@@ -368,6 +370,7 @@ private:
     void                              applyReloadOutput (ReloadOutput out, int generation);
 
     std::unique_ptr<juce::FileChooser>             runDirChooser;
+    std::unique_ptr<juce::FileChooser>             reportChooser;
     std::unique_ptr<widgets::CellInspectorWindow>  inspectorWindow;
     hosting::PreviewAudioPlayer*                   previewPlayer { nullptr };
 

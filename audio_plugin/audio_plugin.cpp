@@ -56,6 +56,7 @@
 #include "analysis/Thresholds.cpp"
 #include "analysis/Aggregate.cpp"
 #include "analysis/Recommend.cpp"
+#include "analysis/HtmlReport.cpp"
 
 #include "measure/Cell.cpp"
 #include "measure/MidiBuilders.cpp"
