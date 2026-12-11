@@ -916,14 +916,14 @@ public:
         // selection around the anchor in cell A, that selection follows the
         // anchor when they Next → into cell B, so they can keep auditioning
         // the same musical region as the manual-anchor click chimes in.
-        // On the very first cell opened in the inspector, pre-select a ~1.0 s
-        // (60 BPM) default loop region so pressing Play immediately loops the
-        // attack or legato transition at a steady pulse without a manual drag:
-        //   - Short / Sustain / Legato attack: [0.0 s, 1.0 s] (starts at t=0 ms
-        //     with the pre-roll before Note 1; if Note 1 is unusually late,
-        //     shifts to start 200 ms before Note 1).
-        //   - Legato transition: 1.0 s window centred on the midpoint between
-        //     Note 2 and the estimated transition point.
+        // On the very first cell opened in the inspector, pre-select a sensible
+        // default loop region so pressing Play immediately loops the attack or
+        // legato transition without a manual drag:
+        //   - Short / Sustain / Legato attack: [0.0 s, 1.0 s] (60 BPM pulse
+        //     starting at t=0 ms with the pre-roll before Note 1; if Note 1 is
+        //     unusually late, shifts to start 200 ms before Note 1).
+        //   - Legato transition: [Note 2 - 500 ms, max(Note 2, est. transition) + 1.0 s]
+        //     so Note 1 is heard for at least 500 ms and Note 2 for at least ~1 s.
         loopStart.reset();
         loopEnd  .reset();
         if (savedRelLoop.has_value() && analysis != nullptr)
@@ -939,7 +939,7 @@ public:
         }
         else if (! hadAnalysis && analysis != nullptr && total > 1e-4)
         {
-            constexpr double kDefaultLoopSec = 1.0;  // 60 BPM pulse
+            constexpr double kDefaultAttackLoopSec = 1.0;  // 60 BPM pulse
             const double anchor = offsetAnchorSec();
             double s = 0.0;
             double e = 0.0;
@@ -955,26 +955,15 @@ public:
                         estEndBase = std::max (anchor, it->second);
                     }
                 }
-                const double mid = 0.5 * (anchor + estEndBase);
-                s = mid - 0.5 * kDefaultLoopSec;
-                e = mid + 0.5 * kDefaultLoopSec;
-                if (s < 0.0)
-                {
-                    s = 0.0;
-                    e = std::min (total, kDefaultLoopSec);
-                }
-                else if (e > total)
-                {
-                    e = total;
-                    s = std::max (0.0, total - kDefaultLoopSec);
-                }
+                s = juce::jlimit (0.0, total, anchor - 0.5);
+                e = juce::jlimit (0.0, total, estEndBase + 1.0);
             }
             else
             {
                 // Start at t=0 ms so the pre-roll before Note 1 is included;
                 // only shift later if Note 1 sits unusually far into the file.
                 s = (anchor <= 0.5) ? 0.0 : juce::jlimit (0.0, total, anchor - 0.2);
-                e = std::min (total, s + kDefaultLoopSec);
+                e = std::min (total, s + kDefaultAttackLoopSec);
             }
             if (e - s > 1e-4)
             {
