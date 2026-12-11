@@ -71,12 +71,6 @@ public:
      *  MeasurePage. */
     void loadLatestRun();
 
-private:
-    void timerCallback() override;  // polls reload progress + repaints the bar
-
-public:
-
-private:
     /** A row groups N samples into one (articulation × optional split keys)
      *  bucket.  The split-key optionals are populated only when their
      *  corresponding toggle is on, so the table can stay compact when the
@@ -114,6 +108,22 @@ private:
         bool                    hasWarnings      { false };
     };
 
+    [[nodiscard]] const std::vector<Row>& getRows() const noexcept { return rows; }
+    void setRowsForTesting (std::vector<Row> testRows)
+    {
+        rows = std::move (testRows);
+        sortRows();
+        table.updateContent();
+    }
+    void sortByColumn (int columnId, bool isForwards)
+    {
+        table.getHeader().setSortColumnId (columnId, isForwards);
+        sortOrderChanged (columnId, isForwards);
+    }
+
+private:
+    void timerCallback() override;  // polls reload progress + repaints the bar
+
     // ── TableListBoxModel ────────────────────────────────────────────────────
     int  getNumRows() override;
     void paintRowBackground (juce::Graphics&, int row, int w, int h, bool selected) override;
@@ -121,6 +131,9 @@ private:
                     int width, int height, bool selected) override;
     void cellDoubleClicked (int rowNumber, int columnId,
                               const juce::MouseEvent& e) override;
+    void sortOrderChanged (int newSortColumnId, bool isForwards) override;
+
+    void sortRows();
 
     void browseRunDir();
     void reload();
@@ -242,6 +255,8 @@ private:
     juce::TooltipWindow tooltipWindow { this, /*delayMs*/ 400 };
 
     std::vector<Row> rows;
+    int              sortColumnId { 1 };
+    bool             sortForwards { true };
 
     /** Per-articulation aggregation that ignores the UI split toggles —
      *  used for write-back so the persisted recommendation is always the
@@ -302,6 +317,8 @@ private:
     struct ReloadOutput
     {
         std::vector<Row> rows;
+    int              sortColumnId { 1 };
+    bool             sortForwards { true };
         /** Per-article recommendation computed from the page-override
          *  values (or = perArticulationArticle when no overrides are
          *  active).  These are what the table on screen reflects, and

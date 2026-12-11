@@ -440,6 +440,7 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     header.addColumn ("Manual avg (ms)",  kColManualAvg, 120);
     header.addColumn ("Manual N",         kColManualN,    70);
     header.addColumn ("Notes",            kColNotes,    280);
+    header.setSortColumnId (kColName, true);
 
     table.setColour (juce::ListBox::backgroundColourId, theme::surface());
     table.setHeaderHeight (24);
@@ -1870,6 +1871,7 @@ void AnalyzePage::applyReloadOutput (ReloadOutput out, int generation)
     rows                  = std::move (out.rows);
     perArticulation       = std::move (out.perArticulation);
     perArticulationArticle = std::move (out.perArticulationArticle);
+    sortRows();
     table.updateContent();
     table.repaint();
     // Row count drives table height inside the scrollable canvas; re-run
@@ -2268,6 +2270,161 @@ void AnalyzePage::cellDoubleClicked (int rowNumber, int /*columnId*/,
     // dispatching the double-click, so the shared inspector helper
     // picks up the correct row on its own.
     openInspectorForSelectedRow();
+}
+
+void AnalyzePage::sortOrderChanged (int newSortColumnId, bool isForwards)
+{
+    if (newSortColumnId <= 0)
+        return;
+    sortColumnId = newSortColumnId;
+    sortForwards = isForwards;
+    sortRows();
+    table.updateContent();
+    table.repaint();
+}
+
+void AnalyzePage::sortRows()
+{
+    const int  col = sortColumnId;
+    const bool asc = sortForwards;
+
+    auto cmpDouble = [] (double a, double b) noexcept -> int
+    {
+        return (a < b) ? -1 : ((a > b) ? 1 : 0);
+    };
+    auto cmpInt = [] (int a, int b) noexcept -> int
+    {
+        return (a < b) ? -1 : ((a > b) ? 1 : 0);
+    };
+
+    std::stable_sort (rows.begin(), rows.end(), [&] (const Row& a, const Row& b)
+    {
+        // Keep missing / empty values at the bottom regardless of sort direction.
+        auto cmpOptInt = [&] (const std::optional<int>& oa, const std::optional<int>& ob) -> std::optional<bool>
+        {
+            if (oa.has_value() != ob.has_value())
+                return oa.has_value();
+            if (! oa.has_value())
+                return std::nullopt;
+            const int c = cmpInt (*oa, *ob);
+            if (c != 0)
+                return asc ? (c < 0) : (c > 0);
+            return std::nullopt;
+        };
+
+        auto cmpMetric = [&] (bool hasA, double va, bool hasB, double vb) -> std::optional<bool>
+        {
+            if (hasA != hasB)
+                return hasA;
+            if (! hasA)
+                return std::nullopt;
+            const int c = cmpDouble (va, vb);
+            if (c != 0)
+                return asc ? (c < 0) : (c > 0);
+            return std::nullopt;
+        };
+
+        int primary = 0;
+        switch (col)
+        {
+            case kColName:
+                primary = a.displayName.compareIgnoreCase (b.displayName);
+                if (primary == 0 && a.isLegatoAttack != b.isLegatoAttack)
+                    primary = a.isLegatoAttack ? -1 : 1;
+                break;
+            case kColType:
+                primary = juce::String (schemas::toString (a.type))
+                              .compareIgnoreCase (schemas::toString (b.type));
+                break;
+            case kColVelocity:
+                if (auto r = cmpOptInt (a.velocity, b.velocity); r.has_value()) return *r;
+                break;
+            case kColCc1:
+                if (auto r = cmpOptInt (a.cc1, b.cc1); r.has_value()) return *r;
+                break;
+            case kColCc11:
+                if (auto r = cmpOptInt (a.cc11, b.cc11); r.has_value()) return *r;
+                break;
+            case kColNote:
+                if (a.note.has_value() != b.note.has_value())
+                    return a.note.has_value();
+                if (a.note.has_value())
+                {
+                    int c = cmpInt (a.noteStart.value_or (-1), b.noteStart.value_or (-1));
+                    if (c == 0)
+                        c = cmpInt (*a.note, *b.note);
+                    primary = c;
+                }
+                break;
+            case kColDir:
+            {
+                const bool ha = a.direction.has_value() && ! a.direction->empty();
+                const bool hb = b.direction.has_value() && ! b.direction->empty();
+                if (ha != hb)
+                    return ha;
+                if (ha)
+                    primary = a.direction->compare (*b.direction);
+                break;
+            }
+            case kColN:
+                primary = cmpInt (a.totalN, b.totalN);
+                break;
+            case kColMedian:
+                if (auto r = cmpMetric (a.totalN > 0, a.medianMs, b.totalN > 0, b.medianMs); r.has_value())
+                    return *r;
+                break;
+            case kColIqr:
+                if (auto r = cmpMetric (a.totalN > 0, a.iqrMs, b.totalN > 0, b.iqrMs); r.has_value())
+                    return *r;
+                break;
+            case kColCi95:
+                if (auto r = cmpMetric (a.totalN > 0, a.ci95HighMs - a.ci95LowMs,
+                                        b.totalN > 0, b.ci95HighMs - b.ci95LowMs); r.has_value())
+                    return *r;
+                break;
+            case kColRec:
+                if (auto r = cmpMetric (a.totalN > 0, static_cast<double> (a.recommendedDelayMs),
+                                        b.totalN > 0, static_cast<double> (b.recommendedDelayMs)); r.has_value())
+                    return *r;
+                break;
+            case kColManualAvg:
+                if (auto r = cmpMetric (a.manualAvgMs.has_value(), a.manualAvgMs.value_or (0.0),
+                                        b.manualAvgMs.has_value(), b.manualAvgMs.value_or (0.0)); r.has_value())
+                    return *r;
+                break;
+            case kColManualN:
+                primary = cmpInt (a.manualN, b.manualN);
+                break;
+            case kColNotes:
+            {
+                const bool ha = a.notes.isNotEmpty();
+                const bool hb = b.notes.isNotEmpty();
+                if (ha != hb)
+                    return ha;
+                if (ha)
+                    primary = a.notes.compareIgnoreCase (b.notes);
+                break;
+            }
+            default:
+                break;
+        }
+
+        if (primary != 0)
+            return asc ? (primary < 0) : (primary > 0);
+
+        // Deterministic tie-break: articulation name, attack-before-transition, split keys.
+        if (const int c = a.displayName.compareIgnoreCase (b.displayName); c != 0)
+            return c < 0;
+        if (a.isLegatoAttack != b.isLegatoAttack)
+            return a.isLegatoAttack;
+        if (a.velocity != b.velocity)
+            return a.velocity.value_or (-1) < b.velocity.value_or (-1);
+        if (a.noteStart != b.noteStart)
+            return a.noteStart.value_or (-1) < b.noteStart.value_or (-1);
+        if (a.note != b.note)
+            return a.note.value_or (-1) < b.note.value_or (-1);
+        return a.direction.value_or (std::string{}) < b.direction.value_or (std::string{});
+    });
 }
 
 void AnalyzePage::paintRowBackground (juce::Graphics& g, int row, int w, int h, bool selected)

@@ -28,6 +28,7 @@
 #include <audio_plugin/project/ProjectIO.h>
 #include <audio_plugin/project/ProjectScaffold.h>
 #include <audio_plugin/schemas/Articulation.h>
+#include <audio_plugin/ui/pages/AnalyzePage.h>
 #include <audio_plugin/ui/pages/ArticulationFormIo.h>
 #include <audio_plugin/ui/pages/AuditionPage.h>
 #include <audio_plugin/ui/pages/ChecksPage.h>
@@ -359,4 +360,104 @@ TEST (AuditionPage, LegatoSeedsAndSavesDualAttackAndTransitionDelays)
     const auto reloaded = ui::pages::ArticulationFormIo::load (legFile);
     EXPECT_EQ (reloaded.chosenAttackDelayMs.value_or (0), -110);
     EXPECT_EQ (reloaded.chosenTrackDelayMs.value_or (0),  -240);
+}
+
+// ── AnalyzePage sorting ──────────────────────────────────────────────────────
+
+TEST (AnalyzePage, SortsByColumnHeadersAndKeepsMissingValuesLast)
+{
+    using namespace vstdelayest;
+    using Row = ui::pages::AnalyzePage::Row;
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "AnalyzeSort");
+
+    ui::pages::AnalyzePage page (proj);
+
+    Row rSpic;
+    rSpic.displayName        = "Spiccato";
+    rSpic.type               = schemas::ArticulationType::Short;
+    rSpic.totalN             = 12;
+    rSpic.medianMs           = 40.0;
+    rSpic.recommendedDelayMs = -40;
+    rSpic.manualAvgMs        = 42.0;
+    rSpic.manualN            = 2;
+
+    Row rLegAtk;
+    rLegAtk.displayName        = "Legato";
+    rLegAtk.type               = schemas::ArticulationType::Legato;
+    rLegAtk.isLegatoAttack     = true;
+    rLegAtk.totalN             = 16;
+    rLegAtk.medianMs           = 120.0;
+    rLegAtk.recommendedDelayMs = -120;
+
+    Row rLegTr;
+    rLegTr.displayName        = "Legato";
+    rLegTr.type               = schemas::ArticulationType::Legato;
+    rLegTr.isLegatoAttack     = false;
+    rLegTr.totalN             = 16;
+    rLegTr.medianMs           = 250.0;
+    rLegTr.recommendedDelayMs = -250;
+    rLegTr.manualAvgMs        = 245.0;
+    rLegTr.manualN            = 3;
+    rLegTr.notes              = "wide CI";
+
+    Row rEmpty;
+    rEmpty.displayName = "Tremolo";
+    rEmpty.type        = schemas::ArticulationType::Sustain;
+    rEmpty.totalN      = 0;
+
+    page.setRowsForTesting ({ rSpic, rLegTr, rEmpty, rLegAtk });
+
+    // Default sort: Articulation ascending (Legato attack before transition, then Spiccato, Tremolo).
+    {
+        const auto& rows = page.getRows();
+        ASSERT_EQ (rows.size(), 4u);
+        EXPECT_EQ (rows[0].displayName, "Legato");
+        EXPECT_TRUE (rows[0].isLegatoAttack);
+        EXPECT_EQ (rows[1].displayName, "Legato");
+        EXPECT_FALSE (rows[1].isLegatoAttack);
+        EXPECT_EQ (rows[2].displayName, "Spiccato");
+        EXPECT_EQ (rows[3].displayName, "Tremolo");
+    }
+
+    // Sort by Median (column 9) descending: 250, 120, 40, then empty (N=0) last!
+    page.sortByColumn (9, false);
+    {
+        const auto& rows = page.getRows();
+        EXPECT_EQ (rows[0].medianMs, 250.0);
+        EXPECT_EQ (rows[1].medianMs, 120.0);
+        EXPECT_EQ (rows[2].medianMs, 40.0);
+        EXPECT_EQ (rows[3].displayName, "Tremolo");
+    }
+
+    // Sort by Median (column 9) ascending: 40, 120, 250, empty (N=0) STILL last!
+    page.sortByColumn (9, true);
+    {
+        const auto& rows = page.getRows();
+        EXPECT_EQ (rows[0].medianMs, 40.0);
+        EXPECT_EQ (rows[1].medianMs, 120.0);
+        EXPECT_EQ (rows[2].medianMs, 250.0);
+        EXPECT_EQ (rows[3].displayName, "Tremolo");
+    }
+
+    // Sort by Recommended (column 12) ascending: -250, -120, -40, empty last.
+    page.sortByColumn (12, true);
+    {
+        const auto& rows = page.getRows();
+        EXPECT_EQ (rows[0].recommendedDelayMs, -250);
+        EXPECT_EQ (rows[1].recommendedDelayMs, -120);
+        EXPECT_EQ (rows[2].recommendedDelayMs, -40);
+        EXPECT_EQ (rows[3].displayName, "Tremolo");
+    }
+
+    // Sort by Manual avg (column 13) descending: 245, 42, then rows without manual anchor last.
+    page.sortByColumn (13, false);
+    {
+        const auto& rows = page.getRows();
+        EXPECT_EQ (rows[0].manualAvgMs.value_or (0.0), 245.0);
+        EXPECT_EQ (rows[1].manualAvgMs.value_or (0.0), 42.0);
+        EXPECT_FALSE (rows[2].manualAvgMs.has_value());
+        EXPECT_FALSE (rows[3].manualAvgMs.has_value());
+    }
 }
