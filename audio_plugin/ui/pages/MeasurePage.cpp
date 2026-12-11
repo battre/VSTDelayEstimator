@@ -535,7 +535,7 @@ void MeasurePage::chooseOutDir()
                 if (measure_page_detail::isNonEmptyOrFile (dir))
                 {
                     safeThis->statusLabel.setText (
-                        "Selected existing folder — Start will merge/append into it (click New for a fresh run).",
+                        app::utf8 (u8"Selected existing folder — Start will merge/append into it (click New for a fresh run)."),
                         juce::dontSendNotification);
                 }
             }
