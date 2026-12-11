@@ -916,6 +916,11 @@ public:
         // selection around the anchor in cell A, that selection follows the
         // anchor when they Next → into cell B, so they can keep auditioning
         // the same musical region as the manual-anchor click chimes in.
+        // On the very first cell opened in the inspector, pre-select a sensible
+        // default loop region so pressing Play immediately loops the attack or
+        // legato transition without requiring a manual drag first:
+        //   - Short / Sustain / Legato attack: [0 ms, +500 ms] relative to Note 1
+        //   - Legato transition: [-500 ms before Note 2, +500 ms past max(Note 2, est. transition)]
         loopStart.reset();
         loopEnd  .reset();
         if (savedRelLoop.has_value() && analysis != nullptr)
@@ -923,6 +928,37 @@ public:
             const double newAnchor = offsetAnchorSec();
             const double s = juce::jlimit (0.0, total, newAnchor + savedRelLoop->first);
             const double e = juce::jlimit (0.0, total, newAnchor + savedRelLoop->second);
+            if (e - s > 1e-4)
+            {
+                loopStart = s;
+                loopEnd   = e;
+            }
+        }
+        else if (! hadAnalysis && analysis != nullptr && total > 1e-4)
+        {
+            const double anchor = offsetAnchorSec();
+            double s = 0.0;
+            double e = 0.0;
+            if (analysis->isLegato)
+            {
+                double estEndBase = anchor;
+                if (! analysis->activeLegatoOnsetDetector.empty())
+                {
+                    if (const auto it = analysis->legatoOnsetByDetectorSec.find (
+                            analysis->activeLegatoOnsetDetector);
+                        it != analysis->legatoOnsetByDetectorSec.end())
+                    {
+                        estEndBase = std::max (anchor, it->second);
+                    }
+                }
+                s = juce::jlimit (0.0, total, anchor - 0.5);
+                e = juce::jlimit (0.0, total, estEndBase + 0.5);
+            }
+            else
+            {
+                s = juce::jlimit (0.0, total, anchor);
+                e = juce::jlimit (0.0, total, anchor + 0.5);
+            }
             if (e - s > 1e-4)
             {
                 loopStart = s;
