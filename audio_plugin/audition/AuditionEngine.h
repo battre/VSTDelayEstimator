@@ -118,8 +118,9 @@ private:
         Phrase                                phrase;
         std::vector<schemas::MidiPrefixEvent> prefixEvents;
         std::vector<schemas::ResetCc>         resetCcs;
-        double                                settleMs   { 0.0 };
-        std::int64_t                          generation { 0 };
+        double                                settleMs               { 0.0 };
+        std::int64_t                          generation             { 0 };
+        std::int64_t                          articulationGeneration { 0 };
     };
 
     // Message-thread state & snapshot handoff (protected by stateMutex).
@@ -127,13 +128,15 @@ private:
     Phrase                                      stagedPhrase;
     std::vector<schemas::MidiPrefixEvent>       stagedPrefixEvents;
     std::vector<schemas::ResetCc>               stagedResetCcs;
-    double                                      stagedSettleMs { 0.0 };
-    std::int64_t                                nextGeneration { 1 };
+    double                                      stagedSettleMs             { 0.0 };
+    std::int64_t                                nextGeneration             { 1 };
+    std::int64_t                                nextArticulationGeneration { 1 };
     std::shared_ptr<const Snapshot>             publishedSnapshot;
     std::vector<std::shared_ptr<const Snapshot>> retiredSnapshots;
 
     // Audio-thread state (only touched in processBlock).
-    std::int64_t                    lastGenerationSeen { 0 };
+    std::int64_t                    lastGenerationSeen             { 0 };
+    std::int64_t                    lastArticulationGenerationSeen { 0 };
     std::shared_ptr<const Snapshot> activeSnapshot;
     bool                            prefixEmitted      { false };
 

@@ -237,12 +237,16 @@ TEST (PhraseBuilder, TwoNoteSlurAppliesPerEventDelayOffsetToPartner)
     opts.note2DelayOffsetMs = 17.0;
     const auto p = buildPhrase (art, opts);
 
-    // Note 1 events keep delayOffsetMs == 0; note 2 (partner) events
-    // carry the user-picked offset on both note-on and note-off.
+    // Note 1's note-on keeps delayOffsetMs == 0; Note 1's note-off and Note 2's
+    // note-on/note-off all carry the Note-2 offset so Note 1 always overlaps
+    // Note 2 by 0.5 beats to trigger a true legato transition regardless of
+    // relative Note-1 / Note-2 delay offsets.
     for (const auto& e : p.events)
     {
-        if (e.note == 60)
+        if (e.note == 60 && e.noteOn)
             EXPECT_DOUBLE_EQ (e.delayOffsetMs, 0.0);
+        else if (e.note == 60 && ! e.noteOn)
+            EXPECT_DOUBLE_EQ (e.delayOffsetMs, 17.0);
         else if (e.note == 62)
             EXPECT_DOUBLE_EQ (e.delayOffsetMs, 17.0);
     }

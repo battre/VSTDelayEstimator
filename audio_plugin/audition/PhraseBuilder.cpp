@@ -159,9 +159,15 @@ Phrase buildSlurPhrase (const std::vector<int>& notes,
     for (const auto note : notes)
     {
         const int partner = juce::jlimit (kClampedLow, kClampedHigh, note + delta);
+        // Note 1 turns on at `t` (using master / Note-1 delay).
+        // Note 2 turns on at `t + kSecondStart` shifted by `offs` (Note-2 delay).
+        // Note 1's note-off ALSO carries `offs` so it is guaranteed to land
+        // `kFirstHold - kSecondStart` (0.5 beats) AFTER Note 2's note-on
+        // regardless of the relative Note-1 / Note-2 delay offsets or BPM —
+        // ensuring the hosted instrument always sees a true legato overlap.
         p.events.push_back ({ t,                  true,  note,    opts.velocity, 0.0  });
         p.events.push_back ({ t + kSecondStart,   true,  partner, opts.velocity, offs });
-        p.events.push_back ({ t + kFirstHold,     false, note,    0,             0.0  });
+        p.events.push_back ({ t + kFirstHold,     false, note,    0,             offs });
         p.events.push_back ({ t + kSecondStart + kSecondHold, false, partner, 0, offs });
         t += kCellBeats;
     }

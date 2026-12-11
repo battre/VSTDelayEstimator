@@ -37,18 +37,20 @@ AuditionEngine::AuditionEngine()
     stagedPhrase = defaultPhraseFor (schemas::ArticulationType::Sustain);
     std::scoped_lock lock (stateMutex);
     publishSnapshotLocked();
-    activeSnapshot     = publishedSnapshot;
-    lastGenerationSeen = activeSnapshot->generation;
+    activeSnapshot                 = publishedSnapshot;
+    lastGenerationSeen             = activeSnapshot->generation;
+    lastArticulationGenerationSeen = activeSnapshot->articulationGeneration;
 }
 
 void AuditionEngine::publishSnapshotLocked()
 {
-    auto snap          = std::make_shared<Snapshot>();
-    snap->phrase       = stagedPhrase;
-    snap->prefixEvents = stagedPrefixEvents;
-    snap->resetCcs     = stagedResetCcs;
-    snap->settleMs     = stagedSettleMs;
-    snap->generation   = nextGeneration++;
+    auto snap                    = std::make_shared<Snapshot>();
+    snap->phrase                 = stagedPhrase;
+    snap->prefixEvents           = stagedPrefixEvents;
+    snap->resetCcs               = stagedResetCcs;
+    snap->settleMs               = stagedSettleMs;
+    snap->generation             = nextGeneration++;
+    snap->articulationGeneration = nextArticulationGeneration;
 
     if (publishedSnapshot != nullptr)
         retiredSnapshots.push_back (std::move (publishedSnapshot));
@@ -69,6 +71,7 @@ void AuditionEngine::setArticulation (const schemas::Articulation& art)
     stagedPrefixEvents = art.prefix.events;
     stagedResetCcs     = art.resetCcs;
     stagedSettleMs     = art.prefix.settleMs;
+    ++nextArticulationGeneration;
     publishSnapshotLocked();
 }
 
@@ -128,12 +131,28 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
             && publishedSnapshot != nullptr
             && publishedSnapshot->generation != lastGenerationSeen)
         {
-            activeSnapshot         = publishedSnapshot;
-            lastGenerationSeen     = activeSnapshot->generation;
-            samplePosInLoop        = 0;
-            prefixEmitted          = false;
-            settleSamplesRemaining = 0;
-            clickRemainingSamples  = 0;
+            const bool articulationChanged =
+                (publishedSnapshot->articulationGeneration != lastArticulationGenerationSeen);
+            const bool lengthChanged =
+                (activeSnapshot == nullptr
+                 || std::abs (publishedSnapshot->phrase.lengthBeats
+                              - activeSnapshot->phrase.lengthBeats) > 1e-6);
+
+            activeSnapshot                 = publishedSnapshot;
+            lastGenerationSeen             = activeSnapshot->generation;
+            lastArticulationGenerationSeen = activeSnapshot->articulationGeneration;
+
+            // Only restart the loop and re-emit the keyswitch prefix when the
+            // articulation or phrase length actually changed.  Tweaking the
+            // Note-1 / Note-2 delay sliders updates the phrase in place without
+            // resetting samplePosInLoop or dropping Note 1.
+            if (articulationChanged || lengthChanged)
+            {
+                samplePosInLoop        = 0;
+                prefixEmitted          = false;
+                settleSamplesRemaining = 0;
+                clickRemainingSamples  = 0;
+            }
         }
     }
 
