@@ -500,8 +500,22 @@ Node convert<Articulation>::encode (const Articulation& rhs)
         node["recommended_track_delay_ms_by_velocity"] = m;
     }
 
+    if (rhs.recommendedAttackDelayMs.has_value())
+        node["recommended_attack_delay_ms"] = *rhs.recommendedAttackDelayMs;
+
+    if (! rhs.recommendedAttackDelayMsByVelocity.empty())
+    {
+        Node m (NodeType::Map);
+        for (const auto& [vel, delay] : rhs.recommendedAttackDelayMsByVelocity)
+            m[vel] = delay;
+        node["recommended_attack_delay_ms_by_velocity"] = m;
+    }
+
     if (rhs.chosenTrackDelayMs.has_value())
         node["chosen_track_delay_ms"] = *rhs.chosenTrackDelayMs;
+
+    if (rhs.chosenAttackDelayMs.has_value())
+        node["chosen_attack_delay_ms"] = *rhs.chosenAttackDelayMs;
 
     return node;
 }
@@ -577,8 +591,22 @@ bool convert<Articulation>::decode (const Node& node, Articulation& rhs)
                 it->first.as<int>(), it->second.as<int>());
     }
 
+    if (node["recommended_attack_delay_ms"])
+        rhs.recommendedAttackDelayMs = node["recommended_attack_delay_ms"].as<int>();
+
+    if (const auto m = node["recommended_attack_delay_ms_by_velocity"]; m && m.IsMap())
+    {
+        rhs.recommendedAttackDelayMsByVelocity.clear();
+        for (auto it = m.begin(); it != m.end(); ++it)
+            rhs.recommendedAttackDelayMsByVelocity.emplace (
+                it->first.as<int>(), it->second.as<int>());
+    }
+
     if (node["chosen_track_delay_ms"])
         rhs.chosenTrackDelayMs = node["chosen_track_delay_ms"].as<int>();
+
+    if (node["chosen_attack_delay_ms"])
+        rhs.chosenAttackDelayMs = node["chosen_attack_delay_ms"].as<int>();
 
     return true;
 }

@@ -69,6 +69,8 @@ public:
     [[nodiscard]] juce::String getSelectedArticulationText() const          { return articulationCombo.getText(); }
     [[nodiscard]] juce::String getNote2DelayLabelText()      const          { return delayLabel2.getText(); }
     [[nodiscard]] juce::String getNote2DelayTooltip()                       { return delaySlider2.getTooltip(); }
+    [[nodiscard]] double       getNote1DelayValue()          const noexcept { return delaySlider.getValue(); }
+    [[nodiscard]] double       getNote2DelayValue()          const noexcept { return delaySlider2.getValue(); }
 
 private:
     void refreshArticulationCombo();

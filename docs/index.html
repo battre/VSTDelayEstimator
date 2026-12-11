@@ -215,10 +215,20 @@
   <h4>Onset detector blocks</h4>
   <p>
     Three pickers — Short, Sustain, Legato — let you choose the
-    detector kind and tune its parameters per articulation.  These
-    drive what gets baked into the per-cell feature YAML at measure
-    time.  See the <a href="#detectors">Onset detectors</a> section
-    for a per-detector explanation.
+    detector kind and tune its parameters per articulation.  For
+    <strong>Legato</strong> articulations, <em>both</em> pickers are shown:
+    <strong>Legato attack detector (Note 1)</strong> (using the Sustain
+    detector family on the phrase-start note) and
+    <strong>Legato transition detector (Note 2)</strong> (using the Legato
+    pitch/spectral transition family).  On the Analyze tab each Legato
+    articulation appears as two rows — <code>(attack)</code> and
+    <code>(transition)</code> — writing back both
+    <code>recommended_attack_delay_ms</code> and
+    <code>recommended_track_delay_ms</code>, and the Audition tab seeds its
+    Note 1 (attack) and Note 2 (transition) delay sliders from both values
+    so you can verify and save both independently.  See the
+    <a href="#detectors">Onset detectors</a> section for a per-detector
+    explanation.
   </p>
   <div class="callout warn">
     <strong>Unsaved-edit prompt.</strong> The form tracks dirty state.

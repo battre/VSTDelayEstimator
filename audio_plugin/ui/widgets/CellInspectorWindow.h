@@ -77,6 +77,10 @@ struct CellInspectorEntry
     /** YAML key of the active sustain detector (e.g. "rms_derivative_peak");
      *  determines which line is highlighted as the recommendation. */
     std::string activeSustainOnsetDetector;
+    /** Legato-only: when true, the inspector anchors on Note 1 (the initial
+     *  phrase-start attack, clamped to Note 2's onset) and runs the Sustain
+     *  detector family instead of Note 2's Legato transition detectors. */
+    bool inspectLegatoAttack { false };
 };
 
 /** Free-standing DocumentWindow that hosts the cell-inspector view.  The

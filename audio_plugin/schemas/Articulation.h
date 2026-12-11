@@ -259,9 +259,18 @@ struct Articulation
     std::optional<int>           recommendedTrackDelayMs {};
     std::map<int, int>           recommendedTrackDelayMsByVelocity {};
 
+    /** Legato-only: recommended delay for phrase-start Note 1 attacks
+     *  (while `recommendedTrackDelayMs` holds the Note 2 transition delay).
+     *  Omitted from YAML for non-legato articulations. */
+    std::optional<int>           recommendedAttackDelayMs {};
+    std::map<int, int>           recommendedAttackDelayMsByVelocity {};
+
     /** Optionally written by audition; the audition tool prefers this over the
      *  recommendation if present.  Read-only on form save. */
     std::optional<int>           chosenTrackDelayMs {};
+
+    /** Legato-only: user-chosen Note 1 attack delay written by AuditionPage. */
+    std::optional<int>           chosenAttackDelayMs {};
 
     friend bool operator== (const Articulation&, const Articulation&) = default;
 };

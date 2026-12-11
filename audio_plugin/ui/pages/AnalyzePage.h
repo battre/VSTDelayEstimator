@@ -86,6 +86,9 @@ private:
         juce::File              articulationFile;
         juce::String            displayName;
         schemas::ArticulationType type { schemas::ArticulationType::Sustain };
+        /** Legato-only: true for the phrase-start Note-1 attack row, false for
+         *  the Note-2 transition row (and for all non-legato articulations). */
+        bool                    isLegatoAttack { false };
         std::optional<int>      velocity;     ///< present iff splitByVelocity
         std::optional<int>      cc1;          ///< present iff splitByCc1
         std::optional<int>      cc11;         ///< present iff splitByCc11
@@ -225,6 +228,11 @@ private:
         measure::SustainOnsetDetectorKind kind,
         const measure::SustainOnsetDetectorConfig& cfg,
         int midiNote, float sustainLevelDbfs);
+    static std::optional<double> recomputeLegatoAttackOnsetMs (
+        const CachedCell& cell,
+        measure::SustainOnsetDetectorKind kind,
+        const measure::SustainOnsetDetectorConfig& cfg,
+        int note1MidiNote, int holdFirstMs);
 
     juce::TableListBox table { "analyze", this };
     widgets::LogView   log;
@@ -244,6 +252,10 @@ private:
         juce::String            displayName;
         analysis::Recommendation rec;
         int                     totalN { 0 };
+        /** Legato-only: Note-1 attack recommendation, written to
+         *  `recommended_attack_delay_ms` alongside the transition delay. */
+        std::optional<analysis::Recommendation> attackRec;
+        int                     attackTotalN { 0 };
     };
     std::vector<ArticulationResult> perArticulation;
     /** Recommendation computed strictly from each cell's stored

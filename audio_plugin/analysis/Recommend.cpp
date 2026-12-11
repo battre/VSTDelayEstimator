@@ -117,4 +117,24 @@ void writeBackRecommendation (const juce::File& path, const Recommendation& rec)
     });
 }
 
+void writeBackAttackRecommendation (const juce::File& path, const Recommendation& rec)
+{
+    io::YamlIO::mutate (path, [&] (YAML::Node& n)
+    {
+        n["recommended_attack_delay_ms"] = rec.recommendedTrackDelayMs;
+
+        if (rec.recommendedTrackDelayMsByVelocity.empty())
+        {
+            n.remove ("recommended_attack_delay_ms_by_velocity");
+        }
+        else
+        {
+            YAML::Node m (YAML::NodeType::Map);
+            for (const auto& [vel, delay] : rec.recommendedTrackDelayMsByVelocity)
+                m[vel] = delay;
+            n["recommended_attack_delay_ms_by_velocity"] = m;
+        }
+    });
+}
+
 }  // namespace vstdelayest::analysis

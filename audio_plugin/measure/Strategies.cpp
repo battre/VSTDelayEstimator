@@ -409,6 +409,7 @@ public:
         appendNote (out.midi, 1, cell.midiNote, cell.velocity, secondOnS, secondOffS);
 
         out.measurementNoteOnSample  = secondOnS;
+        out.note1OnSample            = firstOnS;
         out.measurementNoteOffSample = secondOffS;
         out.targetMidiNote           = cell.midiNote;
         out.note1MidiNote            = prevNote;
@@ -515,6 +516,52 @@ public:
                         *idx, prepared.measurementNoteOnSample,
                         cfg.pdcSamples, sr);
                     m.legatoOnsetMsByDetector.emplace (detector->name(), ms);
+                }
+            }
+
+            // Note-1 (phrase-start attack) measurement using the Sustain
+            // onset detectors, strictly bounded to [note1Ref, note2Ref) so
+            // Note 2's transition energy never bleeds into Note 1's plateau
+            // or onset search.
+            const int note1OnS = (prepared.note1OnSample > 0)
+                                     ? prepared.note1OnSample
+                                     : msToSamples (kPreRollMs, sr);
+            const int note1Ref = note1OnS + cfg.pdcSamples;
+            if (reference > note1Ref && note1Ref < audio.getNumSamples())
+            {
+                const int note1EndRef    = std::min (reference, audio.getNumSamples());
+                const int note1SearchLen = std::max (1, note1EndRef - note1Ref);
+                const auto note1Plateau  = findSustainPlateau (audio, note1Ref, note1EndRef, sr);
+
+                SustainOnsetDetectorConfig sdcfg;
+                if (cfg.articulation.sustainOnset.has_value())
+                {
+                    const auto& cs = *cfg.articulation.sustainOnset;
+                    sdcfg.rmsWindowMs           = cs.rmsWindowMs;
+                    sdcfg.sustainPercent        = cs.sustainPercent;
+                    sdcfg.rmsDtPeakFraction     = cs.rmsDtPeakFraction;
+                    sdcfg.rmsPeakFloorDb        = cs.rmsPeakFloorDb;
+                    sdcfg.pitchConfidence       = cs.pitchConfidence;
+                    sdcfg.arrivalCentsTolerance = cs.arrivalCentsTolerance;
+                    sdcfg.arrivalSustainMs      = cs.arrivalSustainMs;
+                    sdcfg.spectralFftSize       = cs.spectralFftSize;
+                    sdcfg.spectralHopSize       = cs.spectralHopSize;
+                    sdcfg.fluxDtPeakFraction    = cs.fluxDtPeakFraction;
+                }
+
+                for (const auto kind : allSustainOnsetDetectorKinds())
+                {
+                    const auto detector = makeSustainOnsetDetector (kind, sdcfg);
+                    if (const auto idx = detector->findOnset (
+                            audio, frames, prepared.note1MidiNote,
+                            note1Ref, note1SearchLen, sr,
+                            note1Plateau.levelDbfs);
+                        idx.has_value())
+                    {
+                        const auto ms = sampleToMsAfterNoteOn (
+                            *idx, note1OnS, cfg.pdcSamples, sr);
+                        m.sustainOnsetMsByDetector.emplace (detector->name(), ms);
+                    }
                 }
             }
         }

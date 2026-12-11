@@ -131,6 +131,8 @@ YAML::Node metricsToYaml (const CellMetrics&            m,
         case AT::Legato:
             metrics["legato_onset_config"]
                 = art.legatoOnset.value_or (schemas::LegatoOnsetConfig{});
+            metrics["sustain_onset_config"]
+                = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
             break;
     }
     n["metrics"] = metrics;

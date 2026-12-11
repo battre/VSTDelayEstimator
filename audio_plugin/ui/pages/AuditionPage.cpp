@@ -203,14 +203,41 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     playButton.setClickingTogglesState (true);
     playButton.onClick = [this] { togglePlay(); };
 
-    resetZero.onClick = [this] { resetDelayTo (0); };
+    resetZero.onClick = [this]
+    {
+        resetDelayTo (0);
+        delaySlider2.setValue (0.0, juce::dontSendNotification);
+        rebuildPhrase();
+    };
     resetRec .onClick = [this]
     {
         if (currentIndex < 0) return;
-        if (const auto rec = articulations[static_cast<std::size_t> (currentIndex)]
-                                .data.recommendedTrackDelayMs;
-            rec.has_value())
+        const auto& art = articulations[static_cast<std::size_t> (currentIndex)].data;
+        if (art.type == schemas::ArticulationType::Legato)
+        {
+            const auto recTrans = art.recommendedTrackDelayMs;
+            const auto recAtk   = art.recommendedAttackDelayMs.has_value()
+                                      ? art.recommendedAttackDelayMs
+                                      : recTrans;
+            if (! recTrans.has_value() && ! recAtk.has_value())
+            {
+                statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
+                                      juce::dontSendNotification);
+                return;
+            }
+            const int note1Ms = recAtk.value_or (0);
+            const int note2Ms = recTrans.value_or (note1Ms);
+            resetDelayTo (note1Ms);
+            delaySlider2.setValue (static_cast<double> (note2Ms), juce::dontSendNotification);
+            rebuildPhrase();
+            return;
+        }
+        if (const auto rec = art.recommendedTrackDelayMs; rec.has_value())
+        {
             resetDelayTo (*rec);
+            delaySlider2.setValue (static_cast<double> (*rec), juce::dontSendNotification);
+            rebuildPhrase();
+        }
         else
             statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
                                   juce::dontSendNotification);
@@ -472,27 +499,62 @@ void AuditionPage::onArticulationChanged()
     refreshLegatoIntervalCombo();
     refreshControlVisibility();
 
-    // Seed the delay slider with chosen → recommended → 0.  Note 2 starts
-    // at the same value so the slur is in-phase until the user offsets it.
-    int initial = 0;
-    if (entry.data.chosenTrackDelayMs.has_value())
-        initial = *entry.data.chosenTrackDelayMs;
-    else if (entry.data.recommendedTrackDelayMs.has_value())
-        initial = *entry.data.recommendedTrackDelayMs;
-    resetDelayTo (initial);
-    delaySlider2.setValue (static_cast<double> (initial), juce::dontSendNotification);
+    // Seed the delay slider(s).
+    // For Legato: Note 1 (attack) uses chosenAttack → recommendedAttack →
+    // chosenTrack → recommendedTrack → 0; Note 2 (transition) uses
+    // chosenTrack → recommendedTrack → 0 so both measured delays can be
+    // verified against the click simultaneously.
+    int initialNote1 = 0;
+    int initialNote2 = 0;
+    if (entry.data.type == schemas::ArticulationType::Legato)
+    {
+        if (entry.data.chosenTrackDelayMs.has_value())
+            initialNote2 = *entry.data.chosenTrackDelayMs;
+        else if (entry.data.recommendedTrackDelayMs.has_value())
+            initialNote2 = *entry.data.recommendedTrackDelayMs;
+
+        if (entry.data.chosenAttackDelayMs.has_value())
+            initialNote1 = *entry.data.chosenAttackDelayMs;
+        else if (entry.data.recommendedAttackDelayMs.has_value())
+            initialNote1 = *entry.data.recommendedAttackDelayMs;
+        else
+            initialNote1 = initialNote2;
+    }
+    else
+    {
+        if (entry.data.chosenTrackDelayMs.has_value())
+            initialNote1 = *entry.data.chosenTrackDelayMs;
+        else if (entry.data.recommendedTrackDelayMs.has_value())
+            initialNote1 = *entry.data.recommendedTrackDelayMs;
+        initialNote2 = initialNote1;
+    }
+    resetDelayTo (initialNote1);
+    delaySlider2.setValue (static_cast<double> (initialNote2), juce::dontSendNotification);
 
     rebuildPhrase();
 
-    statusLabel.setText (entry.displayName
-                             + (entry.data.chosenTrackDelayMs.has_value()
-                                    ? app::utf8 (u8" — chosen ")
-                                          + juce::String (*entry.data.chosenTrackDelayMs) + " ms"
-                                    : (entry.data.recommendedTrackDelayMs.has_value()
-                                          ? app::utf8 (u8" — recommended ")
-                                                + juce::String (*entry.data.recommendedTrackDelayMs) + " ms"
-                                          : app::utf8 (u8" — no delay set"))),
-                          juce::dontSendNotification);
+    if (entry.data.type == schemas::ArticulationType::Legato
+        && (entry.data.recommendedAttackDelayMs.has_value()
+            || entry.data.chosenAttackDelayMs.has_value()))
+    {
+        statusLabel.setText (
+            entry.displayName
+                + app::utf8 (u8" — attack ") + juce::String (initialNote1) + " ms, transition "
+                + juce::String (initialNote2) + " ms",
+            juce::dontSendNotification);
+    }
+    else
+    {
+        statusLabel.setText (entry.displayName
+                                 + (entry.data.chosenTrackDelayMs.has_value()
+                                        ? app::utf8 (u8" — chosen ")
+                                              + juce::String (*entry.data.chosenTrackDelayMs) + " ms"
+                                        : (entry.data.recommendedTrackDelayMs.has_value()
+                                              ? app::utf8 (u8" — recommended ")
+                                                    + juce::String (*entry.data.recommendedTrackDelayMs) + " ms"
+                                              : app::utf8 (u8" — no delay set"))),
+                              juce::dontSendNotification);
+    }
     updateAuditionOverview();
 }
 
@@ -530,6 +592,11 @@ void AuditionPage::refreshControlVisibility()
 
     // Note-2 delay slider only makes sense when there's a partner note
     // in flight — hide it for SingleNote / non-pattern articulations.
+    const bool isLegatoSlur = (type == schemas::ArticulationType::Legato && showSlurControls);
+    delayLabel .setText (isLegatoSlur ? "Note 1 (attack) delay" : "Track delay (ms)",
+                         juce::dontSendNotification);
+    delayLabel2.setText (isLegatoSlur ? "Note 2 (transition) delay" : "Note 2 offset (preview only)",
+                         juce::dontSendNotification);
     delayLabel2 .setVisible (showSlurControls);
     delaySlider2.setVisible (showSlurControls);
 
@@ -638,22 +705,43 @@ void AuditionPage::saveChosenDelay()
     if (currentIndex < 0)
         return;
 
-    const int ms = static_cast<int> (std::round (delaySlider.getValue()));
-    auto& entry  = articulations[static_cast<std::size_t> (currentIndex)];
+    auto& entry = articulations[static_cast<std::size_t> (currentIndex)];
+    const bool isLegatoSlur = (entry.data.type == schemas::ArticulationType::Legato
+                               && delaySlider2.isVisible());
+
+    const int ms1 = static_cast<int> (std::round (delaySlider.getValue()));
+    const int ms2 = static_cast<int> (std::round (delaySlider2.getValue()));
 
     try
     {
-        io::YamlIO::mutate (entry.file, [ms] (YAML::Node& n)
+        if (isLegatoSlur)
         {
-            n["chosen_track_delay_ms"] = ms;
-        });
-        entry.data.chosenTrackDelayMs = ms;
+            io::YamlIO::mutate (entry.file, [ms1, ms2] (YAML::Node& n)
+            {
+                n["chosen_attack_delay_ms"] = ms1;
+                n["chosen_track_delay_ms"]  = ms2;
+            });
+            entry.data.chosenAttackDelayMs = ms1;
+            entry.data.chosenTrackDelayMs  = ms2;
+            statusLabel.setText (entry.displayName
+                                     + ": chosen_attack_delay_ms = " + juce::String (ms1)
+                                     + ", chosen_track_delay_ms = " + juce::String (ms2) + " written.",
+                                 juce::dontSendNotification);
+        }
+        else
+        {
+            io::YamlIO::mutate (entry.file, [ms1] (YAML::Node& n)
+            {
+                n["chosen_track_delay_ms"] = ms1;
+            });
+            entry.data.chosenTrackDelayMs = ms1;
+            statusLabel.setText (entry.displayName + ": chosen_track_delay_ms = "
+                                     + juce::String (ms1) + " written.",
+                                 juce::dontSendNotification);
+        }
         articulationCombo.changeItemText (currentIndex + 1, formatArticulationItem (entry.data));
         articulationCombo.setSelectedId (currentIndex + 1, juce::dontSendNotification);
         updateAuditionOverview();
-        statusLabel.setText (entry.displayName + ": chosen_track_delay_ms = "
-                                  + juce::String (ms) + " written.",
-                              juce::dontSendNotification);
         if (onProjectMutated)
             onProjectMutated();
     }

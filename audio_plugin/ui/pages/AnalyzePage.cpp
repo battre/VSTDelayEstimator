@@ -181,6 +181,8 @@ struct CellMetricsRead
     /** Hand-set anchor in ms-since-cell-anchor.  None when the user
      *  hasn't dropped a manual marker on this cell yet. */
     std::optional<double> manualAnchorMs;
+    /** Legato-only: hand-set anchor for Note 1 (attack) in ms-since-note-1-on. */
+    std::optional<double> manualAttackAnchorMs;
 };
 
 std::optional<CellMetricsRead> readFeatures (const juce::File& f)
@@ -235,6 +237,8 @@ std::optional<CellMetricsRead> readFeatures (const juce::File& f)
         // `metrics`, because it's user-supplied, not measured.
         if (root["manual_anchor_ms"])
             r.manualAnchorMs = root["manual_anchor_ms"].as<double>();
+        if (root["manual_attack_anchor_ms"])
+            r.manualAttackAnchorMs = root["manual_attack_anchor_ms"].as<double>();
         return r;
     }
     catch (...)
@@ -309,6 +313,21 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
             return m.pitch;
         }
     }
+    return std::nullopt;
+}
+
+/** Pick the Legato Note-1 (attack) metric from `m.sustainOnsetByDetector`. */
+std::optional<double> pickLegatoAttackMetric (const schemas::Articulation& art,
+                                              const CellMetricsRead&       m,
+                                              const std::string&           sustainDetectorOverride)
+{
+    std::string kindName = sustainDetectorOverride;
+    if (kindName.empty())
+        kindName = art.sustainOnset.has_value() ? art.sustainOnset->kind
+                                                : std::string ("perceptual_attack_time");
+    if (const auto it = m.sustainOnsetByDetector.find (kindName);
+        it != m.sustainOnsetByDetector.end())
+        return it->second;
     return std::nullopt;
 }
 
@@ -537,6 +556,36 @@ std::optional<double> AnalyzePage::recomputeSustainOnsetMs (
     const auto idx = det->findOnset (cell.audio, cell.pitchFrames,
                                         midiNote, reference, searchLen,
                                         cell.sampleRate, sustainLevelDbfs);
+    if (! idx.has_value())
+        return std::nullopt;
+    return (static_cast<double> (*idx) - reference) * 1'000.0 / cell.sampleRate;
+}
+
+std::optional<double> AnalyzePage::recomputeLegatoAttackOnsetMs (
+    const CachedCell& cell,
+    measure::SustainOnsetDetectorKind kind,
+    const measure::SustainOnsetDetectorConfig& cfg,
+    int note1MidiNote, int holdFirstMs)
+{
+    if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
+        return std::nullopt;
+    constexpr int kPreRollMs = 100;
+    const int note1OnSample = (kPreRollMs * cell.sampleRate) / 1'000;
+    const int note2OnSample = ((kPreRollMs + std::max (50, holdFirstMs)) * cell.sampleRate) / 1'000;
+    const int reference     = note1OnSample + cell.pdcSamples;
+    const int endSample     = std::clamp (note2OnSample + cell.pdcSamples,
+                                          reference + 1, cell.audio.getNumSamples());
+    if (reference >= cell.audio.getNumSamples())
+        return std::nullopt;
+    const int searchLen     = std::max (1, endSample - reference);
+    const float levelDbfs   = measure::findSustainPlateau (
+                                  cell.audio, reference, endSample, cell.sampleRate)
+                                  .levelDbfs;
+
+    const auto det = measure::makeSustainOnsetDetector (kind, cfg);
+    const auto idx = det->findOnset (cell.audio, cell.pitchFrames,
+                                     note1MidiNote, reference, searchLen,
+                                     cell.sampleRate, levelDbfs);
     if (! idx.has_value())
         return std::nullopt;
     return (static_cast<double> (*idx) - reference) * 1'000.0 / cell.sampleRate;
@@ -857,10 +906,12 @@ public:
         // Zero values stand in for "this split axis is off" — the
         // CellResult builder zeroes those positions when the corresponding
         // toggle is unchecked so cells collapse into one bucket on that
-        // axis.
-        using GroupKey = std::tuple<std::string, int, int, int, std::string, int, int>;
+        // axis.  The 2nd tuple element (`bool isLegatoAttack`) separates
+        // Legato Note-1 attack rows from Note-2 transition rows.
+        using GroupKey = std::tuple<std::string, bool, int, int, int, std::string, int, int>;
         struct GroupValue
         {
+            bool isLegatoAttack { false };
             std::vector<analysis::ArticulationSample> samples;
             std::vector<double> manualAnchorMs;
             std::optional<int>  velocity;
@@ -879,6 +930,8 @@ public:
         // value, so the persistent YAML reflects what's actually on
         // disk under `metrics.*_onset_ms`.
         std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> samplesPerArtArticle;
+        std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> attackSamplesPerArt;
+        std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> attackSamplesPerArtArticle;
 
         // ── Phase 2: parallel per-cell processing ─────────────────────
         //
@@ -921,6 +974,15 @@ public:
             std::optional<int>        groupVelocity;
             std::optional<int>        groupCc1;
             std::optional<int>        groupCc11;
+
+            // Legato Note-1 attack parallel contribution
+            bool                  contributedAttack      { false };
+            GroupKey              attackKey;
+            double                attackMetric           { 0.0 };
+            double                attackArticleMetric    { 0.0 };
+            bool                  hasAttackArticleMetric { false };
+            std::optional<double> manualAttackAnchorMs;
+            std::optional<int>    attackGroupNote;
         };
 
         struct CellTask
@@ -1204,6 +1266,65 @@ public:
                                 catch (...) {}
                             }
                         }
+
+                        // Also check Note-1 (attack) sustain-onset staleness / backfill.
+                        const auto curSus = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
+                        if (m->sustainOnsetByDetector.empty() || m->sustainOnsetConfigSnapshot != curSus)
+                        {
+                            if (auto cc = fetchCached();
+                                cc != nullptr && cc->audio.getNumSamples() > 0)
+                            {
+                                ensurePitchFrames (cc);
+                                const int holdFirstMs = art.legato.has_value() ? art.legato->holdFirstMs : 1'000;
+                                const auto scfg = toSustainCfg (curSus);
+                                std::map<std::string, double> freshSus;
+                                for (auto kind : measure::allSustainOnsetDetectorKinds())
+                                    if (auto ms = AnalyzePage::recomputeLegatoAttackOnsetMs (
+                                            *cc, kind, scfg, *parsed->startNote, holdFirstMs);
+                                        ms.has_value())
+                                        freshSus.emplace (measure::toString (kind), *ms);
+                                try
+                                {
+                                    io::YamlIO::mutate (featPath, [&] (YAML::Node& n)
+                                    {
+                                        if (! n["metrics"])
+                                            n["metrics"] = YAML::Node (YAML::NodeType::Map);
+                                        YAML::Node sus (YAML::NodeType::Map);
+                                        for (const auto& [k, v] : freshSus) sus[k] = v;
+                                        n["metrics"]["sustain_onset_ms"]     = sus;
+                                        n["metrics"]["sustain_onset_config"] = curSus;
+                                    });
+                                    m->sustainOnsetByDetector     = std::move (freshSus);
+                                    m->sustainOnsetConfigSnapshot = curSus;
+                                }
+                                catch (...) {}
+                            }
+                        }
+                    }
+                }
+
+                // For legacy Legato runs that pre-date Note-1 attack storage,
+                // lazily compute Note-1 sustain_onset_ms in-memory during reload
+                // so the Attack row works retroactively without re-measuring.
+                if (artIt->second.art.type == schemas::ArticulationType::Legato
+                    && parsed->startNote.has_value()
+                    && m->sustainOnsetByDetector.empty())
+                {
+                    if (auto cc = fetchCached(); cc != nullptr && cc->audio.getNumSamples() > 0)
+                    {
+                        const auto& art = artIt->second.art;
+                        const auto curSus = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
+                        const auto kindOpt = measure::sustainOnsetDetectorKindFromString (curSus.kind);
+                        const auto kind = kindOpt.value_or (measure::SustainOnsetDetectorKind::PerceptualAttackTime);
+                        if (kind == measure::SustainOnsetDetectorKind::PitchArrival)
+                            ensurePitchFrames (cc);
+                        const int holdFirstMs = art.legato.has_value() ? art.legato->holdFirstMs : 1'000;
+                        if (auto ms = AnalyzePage::recomputeLegatoAttackOnsetMs (
+                                *cc, kind, toSustainCfg (curSus), *parsed->startNote, holdFirstMs);
+                            ms.has_value())
+                        {
+                            m->sustainOnsetByDetector[measure::toString (kind)] = *ms;
+                        }
                     }
                 }
 
@@ -1219,6 +1340,15 @@ public:
                 {
                     result.articleMetric    = *art;
                     result.hasArticleMetric = true;
+                }
+                if (artIt->second.art.type == schemas::ArticulationType::Legato)
+                {
+                    if (const auto atk = pickLegatoAttackMetric (artIt->second.art, *m, std::string{});
+                        atk.has_value())
+                    {
+                        result.attackArticleMetric    = *atk;
+                        result.hasAttackArticleMetric = true;
+                    }
                 }
 
                 if (! parent.input.shortDetectorName.empty()
@@ -1286,27 +1416,53 @@ public:
                     }
                 }
 
+                if (! parent.input.sustainDetectorName.empty()
+                    && artIt->second.art.type == schemas::ArticulationType::Legato
+                    && parsed->startNote.has_value()
+                    && parent.input.sustainKind.has_value())
+                {
+                    auto cc = fetchCached();
+                    if (cc != nullptr && cc->audio.getNumSamples() > 0)
+                    {
+                        if (cc->pitchFrames.empty()
+                            && *parent.input.sustainKind == measure::SustainOnsetDetectorKind::PitchArrival)
+                        {
+                            ensurePitchFrames (cc);
+                        }
+                        if (shouldExit()) return;
+                        const int holdFirstMs = artIt->second.art.legato.has_value()
+                                                    ? artIt->second.art.legato->holdFirstMs
+                                                    : 1'000;
+                        if (const auto ms = AnalyzePage::recomputeLegatoAttackOnsetMs (
+                                *cc, *parent.input.sustainKind, parent.input.sustainCfg,
+                                *parsed->startNote, holdFirstMs);
+                            ms.has_value())
+                        {
+                            m->sustainOnsetByDetector[parent.input.sustainDetectorName] = *ms;
+                        }
+                    }
+                }
+
                 const auto val = pickPrimaryMetric (artIt->second.art, *m,
                                                         parent.input.shortDetectorName,
                                                         parent.input.legatoDetectorName,
                                                         parent.input.sustainDetectorName);
-                if (! val.has_value()) { result.missing = true; return; }
+                const std::optional<double> attackVal =
+                    (artIt->second.art.type == schemas::ArticulationType::Legato)
+                        ? pickLegatoAttackMetric (artIt->second.art, *m,
+                                                  parent.input.sustainDetectorName)
+                        : std::nullopt;
+
+                if (! val.has_value() && ! attackVal.has_value())
+                {
+                    result.missing = true;
+                    return;
+                }
 
                 const int keyStart = parent.input.byPit ? parsed->startNote.value_or (0) : 0;
                 const int keyDest  = parent.input.byPit ? parsed->note                    : 0;
                 const int keyCc1   = parent.input.byCc1  ? parsed->cc1 .value_or (0)      : 0;
                 const int keyCc11  = parent.input.byCc11 ? parsed->cc11.value_or (0)      : 0;
-                result.contributed     = true;
-                result.key             = { parsed->articulationKey,
-                                           parent.input.byVel ? parsed->velocity : 0,
-                                           keyStart, keyDest,
-                                           parent.input.byDir ? parsed->direction.value_or (std::string{})
-                                                              : std::string{},
-                                           keyCc1, keyCc11 };
-                result.metric                    = *val;
-                result.manualAnchorMs            = m->manualAnchorMs;
-                result.postAttackPitchConfidence = m->postAttackPitchConfidence;
-                result.timeToSilenceMs           = m->timeToSilenceMs;
                 result.articulationKey = parsed->articulationKey;
                 result.velocity        = parsed->velocity;
                 result.cellNote        = parsed->note;
@@ -1318,14 +1474,47 @@ public:
                     && parsed->cc1.has_value())  result.groupCc1  = parsed->cc1;
                 if (parent.input.byCc11
                     && parsed->cc11.has_value()) result.groupCc11 = parsed->cc11;
-                if (parent.input.byPit)
+
+                if (val.has_value())
                 {
-                    result.groupNote = parsed->note;
-                    if (parsed->startNote.has_value())
-                        result.groupNoteStart = parsed->startNote;
+                    result.contributed     = true;
+                    result.key             = { parsed->articulationKey,
+                                               /*isLegatoAttack*/ false,
+                                               parent.input.byVel ? parsed->velocity : 0,
+                                               keyStart, keyDest,
+                                               parent.input.byDir ? parsed->direction.value_or (std::string{})
+                                                                  : std::string{},
+                                               keyCc1, keyCc11 };
+                    result.metric                    = *val;
+                    result.manualAnchorMs            = m->manualAnchorMs;
+                    result.postAttackPitchConfidence = m->postAttackPitchConfidence;
+                    result.timeToSilenceMs           = m->timeToSilenceMs;
+                    if (parent.input.byPit)
+                    {
+                        result.groupNote = parsed->note;
+                        if (parsed->startNote.has_value())
+                            result.groupNoteStart = parsed->startNote;
+                    }
+                    if (parent.input.byDir && parsed->direction.has_value())
+                        result.groupDirection = parsed->direction;
                 }
-                if (parent.input.byDir && parsed->direction.has_value())
-                    result.groupDirection = parsed->direction;
+
+                if (attackVal.has_value())
+                {
+                    const int atkNote = parsed->startNote.value_or (parsed->note);
+                    result.contributedAttack    = true;
+                    result.attackKey            = { parsed->articulationKey,
+                                                    /*isLegatoAttack*/ true,
+                                                    parent.input.byVel ? parsed->velocity : 0,
+                                                    /*keyStart*/ 0,
+                                                    parent.input.byPit ? atkNote : 0,
+                                                    /*direction*/ std::string{},
+                                                    keyCc1, keyCc11 };
+                    result.attackMetric         = *attackVal;
+                    result.manualAttackAnchorMs = m->manualAttackAnchorMs;
+                    if (parent.input.byPit)
+                        result.attackGroupNote = atkNote;
+                }
             }
 
             ReloadJob& parent;
@@ -1365,32 +1554,60 @@ public:
         {
             if (r.warmup)  ++out.droppedWarmup;
             if (r.missing) ++out.missing;
-            if (! r.contributed) continue;
-            auto& g = groups[r.key];
-            analysis::ArticulationSample sample;
-            sample.velocity      = r.velocity;
-            sample.ms            = r.metric;
-            sample.midiNote      = r.cellNote;
-            sample.startMidiNote = r.cellStartNote;
-            sample.cc1                       = r.cellCc1;
-            sample.cc11                      = r.cellCc11;
-            sample.postAttackPitchConfidence = r.postAttackPitchConfidence;
-            sample.timeToSilenceMs           = r.timeToSilenceMs;
-            g.samples.push_back (sample);
-            if (r.manualAnchorMs.has_value())
-                g.manualAnchorMs.push_back (*r.manualAnchorMs);
-            if (r.groupVelocity .has_value()) g.velocity  = r.groupVelocity;
-            if (r.groupCc1      .has_value()) g.cc1       = r.groupCc1;
-            if (r.groupCc11     .has_value()) g.cc11      = r.groupCc11;
-            if (r.groupNote     .has_value()) g.note      = r.groupNote;
-            if (r.groupNoteStart.has_value()) g.noteStart = r.groupNoteStart;
-            if (r.groupDirection.has_value()) g.direction = r.groupDirection;
-            samplesPerArt[r.articulationKey].push_back (sample);
-            if (r.hasArticleMetric)
+            if (r.contributed)
             {
-                auto artSample = sample;
-                artSample.ms = r.articleMetric;
-                samplesPerArtArticle[r.articulationKey].push_back (artSample);
+                auto& g = groups[r.key];
+                g.isLegatoAttack = false;
+                analysis::ArticulationSample sample;
+                sample.velocity      = r.velocity;
+                sample.ms            = r.metric;
+                sample.midiNote      = r.cellNote;
+                sample.startMidiNote = r.cellStartNote;
+                sample.cc1                       = r.cellCc1;
+                sample.cc11                      = r.cellCc11;
+                sample.postAttackPitchConfidence = r.postAttackPitchConfidence;
+                sample.timeToSilenceMs           = r.timeToSilenceMs;
+                g.samples.push_back (sample);
+                if (r.manualAnchorMs.has_value())
+                    g.manualAnchorMs.push_back (*r.manualAnchorMs);
+                if (r.groupVelocity .has_value()) g.velocity  = r.groupVelocity;
+                if (r.groupCc1      .has_value()) g.cc1       = r.groupCc1;
+                if (r.groupCc11     .has_value()) g.cc11      = r.groupCc11;
+                if (r.groupNote     .has_value()) g.note      = r.groupNote;
+                if (r.groupNoteStart.has_value()) g.noteStart = r.groupNoteStart;
+                if (r.groupDirection.has_value()) g.direction = r.groupDirection;
+                samplesPerArt[r.articulationKey].push_back (sample);
+                if (r.hasArticleMetric)
+                {
+                    auto artSample = sample;
+                    artSample.ms = r.articleMetric;
+                    samplesPerArtArticle[r.articulationKey].push_back (artSample);
+                }
+            }
+            if (r.contributedAttack)
+            {
+                auto& ga = groups[r.attackKey];
+                ga.isLegatoAttack = true;
+                analysis::ArticulationSample atkSample;
+                atkSample.velocity = r.velocity;
+                atkSample.ms       = r.attackMetric;
+                atkSample.midiNote = r.cellStartNote.value_or (r.cellNote);
+                atkSample.cc1      = r.cellCc1;
+                atkSample.cc11     = r.cellCc11;
+                ga.samples.push_back (atkSample);
+                if (r.manualAttackAnchorMs.has_value())
+                    ga.manualAnchorMs.push_back (*r.manualAttackAnchorMs);
+                if (r.groupVelocity  .has_value()) ga.velocity = r.groupVelocity;
+                if (r.groupCc1       .has_value()) ga.cc1      = r.groupCc1;
+                if (r.groupCc11      .has_value()) ga.cc11     = r.groupCc11;
+                if (r.attackGroupNote.has_value()) ga.note     = r.attackGroupNote;
+                attackSamplesPerArt[r.articulationKey].push_back (atkSample);
+                if (r.hasAttackArticleMetric)
+                {
+                    auto atkArtSample = atkSample;
+                    atkArtSample.ms = r.attackArticleMetric;
+                    attackSamplesPerArtArticle[r.articulationKey].push_back (atkArtSample);
+                }
             }
         }
 
@@ -1410,6 +1627,14 @@ public:
                 ar.totalN = agg.totalN;
                 ar.rec    = analysis::computeRecommendation (agg, {}, entry.art.type);
             }
+            if (const auto itAtk = attackSamplesPerArt.find (key);
+                itAtk != attackSamplesPerArt.end() && ! itAtk->second.empty())
+            {
+                const auto agg = analysis::aggregateArticulationSamples (itAtk->second);
+                ar.attackTotalN = agg.totalN;
+                ar.attackRec    = analysis::computeRecommendation (
+                    agg, {}, schemas::ArticulationType::Sustain);
+            }
             out.perArticulation.push_back (std::move (ar));
 
             ArticulationResult arArt;
@@ -1421,6 +1646,14 @@ public:
                 const auto agg = analysis::aggregateArticulationSamples (itA->second);
                 arArt.totalN = agg.totalN;
                 arArt.rec    = analysis::computeRecommendation (agg, {}, entry.art.type);
+            }
+            if (const auto itAtkA = attackSamplesPerArtArticle.find (key);
+                itAtkA != attackSamplesPerArtArticle.end() && ! itAtkA->second.empty())
+            {
+                const auto agg = analysis::aggregateArticulationSamples (itAtkA->second);
+                arArt.attackTotalN = agg.totalN;
+                arArt.attackRec    = analysis::computeRecommendation (
+                    agg, {}, schemas::ArticulationType::Sustain);
             }
             out.perArticulationArticle.push_back (std::move (arArt));
         }
@@ -1441,6 +1674,7 @@ public:
             r.articulationFile = entry.file;
             r.displayName      = juce::String (entry.art.name);
             r.type             = entry.art.type;
+            r.isLegatoAttack   = g.isLegatoAttack;
             r.velocity         = g.velocity;
             r.cc1              = g.cc1;
             r.cc11             = g.cc11;
@@ -1449,7 +1683,9 @@ public:
             r.direction        = g.direction;
 
             const auto agg = analysis::aggregateArticulationSamples (g.samples);
-            const auto rec = analysis::computeRecommendation (agg, {}, entry.art.type);
+            const auto recType = g.isLegatoAttack ? schemas::ArticulationType::Sustain
+                                                  : entry.art.type;
+            const auto rec = analysis::computeRecommendation (agg, {}, recType);
             r.totalN             = agg.totalN;
             r.medianMs           = agg.overallMedianMs;
             r.iqrMs              = agg.overallIqrMs();
@@ -1487,6 +1723,8 @@ public:
         {
             if (auto c = a.displayName.compareIgnoreCase (b.displayName); c != 0)
                 return c < 0;
+            if (a.isLegatoAttack != b.isLegatoAttack)
+                return a.isLegatoAttack;
             if (a.velocity  != b.velocity)
                 return a.velocity .value_or (-1) < b.velocity .value_or (-1);
             if (a.noteStart != b.noteStart)
@@ -1759,14 +1997,23 @@ void AnalyzePage::openInspectorForSelectedRow()
             continue;
         if (r.velocity.has_value() && parsed->velocity != *r.velocity)
             continue;
-        if (r.note.has_value() && parsed->note != *r.note)
-            continue;
-        if (r.noteStart.has_value()
-            && parsed->startNote.value_or (-1) != *r.noteStart)
-            continue;
-        if (r.direction.has_value()
-            && parsed->direction.value_or (std::string{}) != *r.direction)
-            continue;
+        if (r.isLegatoAttack)
+        {
+            if (r.note.has_value()
+                && parsed->startNote.value_or (parsed->note) != *r.note)
+                continue;
+        }
+        else
+        {
+            if (r.note.has_value() && parsed->note != *r.note)
+                continue;
+            if (r.noteStart.has_value()
+                && parsed->startNote.value_or (-1) != *r.noteStart)
+                continue;
+            if (r.direction.has_value()
+                && parsed->direction.value_or (std::string{}) != *r.direction)
+                continue;
+        }
 
         widgets::CellInspectorEntry e;
         e.wavFile         = runDir.getChildFile (cell.audioPath);
@@ -1783,6 +2030,7 @@ void AnalyzePage::openInspectorForSelectedRow()
         e.legatoDetectorConfig       = currentLegatoDetectorConfig();
         e.activeSustainOnsetDetector = activeSustain;
         e.sustainDetectorConfig      = currentSustainDetectorConfig();
+        e.inspectLegatoAttack        = r.isLegatoAttack;
         entries.push_back (std::move (e));
     }
 
@@ -1803,6 +2051,10 @@ void AnalyzePage::openInspectorForSelectedRow()
             noteTitle = " note=" + midiNoteName (*r.note);
     }
     const juce::String title = r.displayName
+                                  + (r.type == schemas::ArticulationType::Legato
+                                        ? (r.isLegatoAttack ? juce::String (" (attack)")
+                                                            : juce::String (" (transition)"))
+                                        : juce::String())
                                   + (r.velocity.has_value()
                                         ? " vel=" + juce::String (*r.velocity) : juce::String())
                                   + noteTitle
@@ -1908,7 +2160,7 @@ void AnalyzePage::writeRecommendations()
         // Skip articulations that didn't produce any cells in the run —
         // we don't want to wipe a previously-good recommendation just
         // because the user re-analyzed a different run dir.
-        if (arArt.totalN == 0)
+        if (arArt.totalN == 0 && arArt.attackTotalN == 0)
             continue;
         try
         {
@@ -1918,11 +2170,22 @@ void AnalyzePage::writeRecommendations()
             // already reflects after the staleness pass.  Page-level
             // overrides influence the on-screen table but never touch
             // disk, per the page-level "no persist" contract.
-            analysis::writeBackRecommendation (arArt.file, arArt.rec);
-            log.appendLine (arArt.displayName
-                                + app::utf8 (u8" — articulation config: recommended_track_delay_ms = ")
-                                + juce::String (arArt.rec.recommendedTrackDelayMs)
-                                + " (written to YAML)");
+            if (arArt.totalN > 0)
+            {
+                analysis::writeBackRecommendation (arArt.file, arArt.rec);
+                log.appendLine (arArt.displayName
+                                    + app::utf8 (u8" — articulation config: recommended_track_delay_ms = ")
+                                    + juce::String (arArt.rec.recommendedTrackDelayMs)
+                                    + " (written to YAML)");
+            }
+            if (arArt.attackTotalN > 0 && arArt.attackRec.has_value())
+            {
+                analysis::writeBackAttackRecommendation (arArt.file, *arArt.attackRec);
+                log.appendLine (arArt.displayName
+                                    + app::utf8 (u8" (attack) — articulation config: recommended_attack_delay_ms = ")
+                                    + juce::String (arArt.attackRec->recommendedTrackDelayMs)
+                                    + " (written to YAML)");
+            }
             if (! arArt.rec.warnings.empty() || arArt.rec.medianTimeToSilenceMs.has_value())
             {
                 juce::StringArray parts;
@@ -2034,7 +2297,11 @@ void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
 
     switch (columnId)
     {
-        case kColName:    text = r.displayName; break;
+        case kColName:
+            text = r.displayName;
+            if (r.type == schemas::ArticulationType::Legato)
+                text += r.isLegatoAttack ? " (attack)" : " (transition)";
+            break;
         case kColType:    text = juce::String (schemas::toString (r.type)); break;
         case kColVelocity:
             if (r.velocity.has_value())

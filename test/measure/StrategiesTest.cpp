@@ -548,6 +548,61 @@ TEST (LegatoStrategy, DetectsPitchArrivalAfterTransition)
     EXPECT_LT (*m.timeToPitchArrivalMs, 200.0);
 }
 
+TEST (LegatoStrategy, ExtractsNote1AttackAndNote2TransitionIndependently)
+{
+    using namespace vstdelayest::measure;
+    auto art = makeArticulation ("leg", vstdelayest::schemas::ArticulationType::Legato);
+    StrategyConfig cfg { art, kSampleRate, /*pdc*/ 0 };
+
+    Cell cell;
+    cell.articulationName = "leg";
+    cell.midiNote         = 69;       // A4 (440 Hz)
+    cell.previousNote     = 60;       // C4 (~261.6 Hz)
+    cell.direction        = vstdelayest::schemas::LegatoDirection::Up;
+    cell.velocity         = 100;
+
+    auto strat = makeStrategy (vstdelayest::schemas::ArticulationType::Legato);
+    const auto prepared = strat->prepare (cell, cfg);
+    EXPECT_GT (prepared.note1OnSample, 0);
+    EXPECT_GT (prepared.measurementNoteOnSample, prepared.note1OnSample);
+
+    // Synthesize a clean Note 1 (261.6 Hz) starting 60 ms after note1OnSample
+    // with a 40 ms linear ramp, then switching to Note 2 (440 Hz) 120 ms after
+    // measurementNoteOnSample.
+    juce::AudioBuffer<float> audio (2, prepared.totalSamples);
+    audio.clear();
+    const int n1Start    = prepared.note1OnSample + (kSampleRate * 60) / 1'000;
+    const int n1RampLen  = (kSampleRate * 40) / 1'000;
+    const int n2Switch   = prepared.measurementNoteOnSample + (kSampleRate * 120) / 1'000;
+    double phase = 0.0;
+    for (int i = n1Start; i < prepared.measurementNoteOffSample && i < prepared.totalSamples; ++i)
+    {
+        const double freq = (i < n2Switch) ? 261.6256 : 440.0;
+        const float env   = (i < n1Start + n1RampLen)
+                                ? static_cast<float> (i - n1Start) / static_cast<float> (n1RampLen)
+                                : 1.0f;
+        const float s = 0.5f * env * static_cast<float> (std::sin (phase));
+        phase += 2.0 * juce::MathConstants<double>::pi * freq / kSampleRate;
+        audio.setSample (0, i, s);
+        audio.setSample (1, i, s);
+    }
+
+    const auto m = strat->extract (audio, prepared, cfg);
+    // Note 1 attack detectors (Sustain family) populated and near ~60-100 ms
+    ASSERT_FALSE (m.sustainOnsetMsByDetector.empty());
+    ASSERT_TRUE (m.sustainOnsetMsByDetector.count ("perceptual_attack_time") > 0);
+    const double atkMs = m.sustainOnsetMsByDetector.at ("perceptual_attack_time");
+    EXPECT_GE (atkMs, 40.0);
+    EXPECT_LE (atkMs, 150.0);
+
+    // Note 2 transition detectors (Legato family) populated and near ~120 ms
+    ASSERT_FALSE (m.legatoOnsetMsByDetector.empty());
+    ASSERT_TRUE (m.legatoOnsetMsByDetector.count ("targeted_spectral_flux") > 0);
+    const double trMs = m.legatoOnsetMsByDetector.at ("targeted_spectral_flux");
+    EXPECT_GE (trMs, 80.0);
+    EXPECT_LE (trMs, 200.0);
+}
+
 TEST (Strategies, FactoryReturnsCorrectTypes)
 {
     using namespace vstdelayest::measure;

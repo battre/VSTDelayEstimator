@@ -103,6 +103,11 @@ struct StrategyOutput
      *  transitioning note (the second note). */
     int measurementNoteOnSample { 0 };
 
+    /** Legato-only: sample index in @ref midi at which Note 1 (the held
+     *  phrase-start note) turns on.  Used by LegatoStrategy::extract to
+     *  measure Note 1's initial attack separately from Note 2's transition. */
+    int note1OnSample { 0 };
+
     /** Sample index of the corresponding note-off, or 0 if the strategy
      *  doesn't compute a release-time metric. */
     int measurementNoteOffSample { 0 };

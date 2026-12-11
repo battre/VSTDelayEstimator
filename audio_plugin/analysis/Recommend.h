@@ -86,4 +86,11 @@ struct Recommendation
 void writeBackRecommendation (const juce::File&     articulationPath,
                                 const Recommendation& rec);
 
+/** Write @a rec back as the Legato Note-1 attack recommendation
+ *  (`recommended_attack_delay_ms` and optional
+ *  `recommended_attack_delay_ms_by_velocity`).  Leaves
+ *  `recommended_track_delay_ms` and all other keys untouched. */
+void writeBackAttackRecommendation (const juce::File&     articulationPath,
+                                    const Recommendation& rec);
+
 }  // namespace vstdelayest::analysis

@@ -321,3 +321,42 @@ TEST (AuditionPage, PrevNextNavigationSavePreservesSelectionAndNote2Label)
         artDir.getChildFile ("02_sustain.yaml"));
     EXPECT_EQ (reloaded.chosenTrackDelayMs.value_or (0), -65);
 }
+
+TEST (AuditionPage, LegatoSeedsAndSavesDualAttackAndTransitionDelays)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "LegatoDual");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+    const auto legFile = artDir.getChildFile ("legato.yaml");
+    {
+        schemas::Articulation a;
+        a.name = "Legato";
+        a.type = schemas::ArticulationType::Legato;
+        schemas::LegatoConfig leg;
+        leg.intervals = { 2 };
+        a.legato = leg;
+        a.recommendedAttackDelayMs = -110;
+        a.recommendedTrackDelayMs  = -240;
+        io::YamlIO::saveAtomic (legFile, YAML::convert<schemas::Articulation>::encode (a));
+    }
+    proj.refresh();
+
+    audition::AuditionEngine engine;
+    ui::pages::AuditionPage page (engine, proj);
+    page.setBounds (0, 0, 880, 700);
+
+    EXPECT_EQ (page.getNote2DelayLabelText(), "Note 2 (transition) delay");
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -110.0);
+    EXPECT_DOUBLE_EQ (page.getNote2DelayValue(), -240.0);
+
+    auto* saveBtn = findButtonByText (page, "Save chosen delay");
+    ASSERT_NE (saveBtn, nullptr);
+    saveBtn->onClick();
+
+    const auto reloaded = ui::pages::ArticulationFormIo::load (legFile);
+    EXPECT_EQ (reloaded.chosenAttackDelayMs.value_or (0), -110);
+    EXPECT_EQ (reloaded.chosenTrackDelayMs.value_or (0),  -240);
+}

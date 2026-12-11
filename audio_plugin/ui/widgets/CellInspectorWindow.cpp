@@ -374,8 +374,9 @@ struct CellAnalysis
      *  cellId metadata) — the pitch lane then falls back to its tight
      *  ±100 ¢ window around the destination. */
     double  startHz    { 0.0 };
-    bool    isLegato   { false };
-    bool    isSustain  { false };
+    bool    isLegato       { false };
+    bool    isSustain      { false };
+    bool    isLegatoAttack { false };
     juce::String headerLabel;
     /** Name of the detector whose onset represents the recommendation
      *  for this row; drawn as a thicker yellow line over the regular
@@ -418,12 +419,16 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
                               juce::AudioFormatManager& formats)
 {
     CellAnalysis a;
-    a.targetHz = midiToHz (cell.destinationNote);
-    if (cell.startNote.has_value())
+    a.isLegatoAttack = (cell.type == schemas::ArticulationType::Legato && cell.inspectLegatoAttack);
+    a.isLegato       = (cell.type == schemas::ArticulationType::Legato && ! cell.inspectLegatoAttack);
+    a.isSustain      = (cell.type == schemas::ArticulationType::Sustain
+                        || cell.type == schemas::ArticulationType::FromPrefix
+                        || a.isLegatoAttack);
+    a.targetHz = a.isLegatoAttack
+                     ? midiToHz (cell.startNote.value_or (cell.destinationNote))
+                     : midiToHz (cell.destinationNote);
+    if (cell.startNote.has_value() && ! a.isLegatoAttack)
         a.startHz = midiToHz (*cell.startNote);
-    a.isLegato = cell.type == schemas::ArticulationType::Legato;
-    a.isSustain = (cell.type == schemas::ArticulationType::Sustain
-                   || cell.type == schemas::ArticulationType::FromPrefix);
     a.headerLabel = cell.label;
     a.activeOnsetDetector        = cell.activeOnsetDetector;
     a.detectorConfig             = cell.detectorConfig;
@@ -459,8 +464,9 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
     {
         const auto root = io::YamlIO::load (cell.featuresFile);
         if (root["pdc_samples"]) a.pdcSamples = root["pdc_samples"].as<int>();
-        if (root["manual_anchor_ms"])
-            manualAnchorMs = root["manual_anchor_ms"].as<double>();
+        const char* manualKey = a.isLegatoAttack ? "manual_attack_anchor_ms" : "manual_anchor_ms";
+        if (root[manualKey])
+            manualAnchorMs = root[manualKey].as<double>();
         if (auto m = root["metrics"]; m)
         {
             if (m["time_to_90pct_sustain_ms"]) { timeTo90Ms    = m["time_to_90pct_sustain_ms"].as<double>(); has90    = true; }
@@ -492,10 +498,10 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
     // places note-1 at kPreRollMs; note-2 at kPreRollMs + hold_first_ms.
     a.note1OnSec = kPreRollMs / 1000.0;
     a.note2OnSec = (kPreRollMs + cell.holdFirstMs) / 1000.0;
-    if (! a.isLegato)
+    if (! a.isLegato && ! a.isLegatoAttack)
         a.note2OnSec = a.note1OnSec;   // single-note cells have no note-1
 
-    const double anchorSec = a.note2OnSec
+    const double anchorSec = (a.isLegato ? a.note2OnSec : a.note1OnSec)
                                 + (a.pdcSamples / static_cast<double> (a.sampleRate));
     if (has90)
         a.time90PctSec        = anchorSec + timeTo90Ms / 1000.0;
@@ -581,12 +587,27 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
             for (int ch = 0; ch < a.audio.getNumChannels(); ++ch)
                 monoForPitch.addFrom (0, 0, a.audio, ch, 0, a.audio.getNumSamples(),
                                          1.0f / static_cast<float> (channels));
+            const int sustainMidiNote = a.isLegatoAttack ? a.note1MidiNote : a.note2MidiNote;
             const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
-                a.note2MidiNote, a.sampleRate);
+                sustainMidiNote, a.sampleRate);
             analysis::YinPitchDetector det (yinWindow);
             const int hopSamples = std::max (1, (10 * a.sampleRate) / 1'000);
             const auto sustainPitchFrames = det.analyse (monoForPitch, a.sampleRate, hopSamples);
-            const float levelDbfs = static_cast<float> (sustainLevelDbfs.value_or (0.0));
+
+            int sustainSearchLen = searchLength;
+            float levelDbfs      = static_cast<float> (sustainLevelDbfs.value_or (0.0));
+            if (a.isLegatoAttack)
+            {
+                const int note2RefSample = static_cast<int> (
+                    std::round ((a.note2OnSec + (a.pdcSamples / static_cast<double> (a.sampleRate)))
+                                * a.sampleRate));
+                const int clampedEnd = std::clamp (note2RefSample, referenceSample + 1,
+                                                   a.audio.getNumSamples());
+                sustainSearchLen = std::max (1, clampedEnd - referenceSample);
+                levelDbfs = measure::findSustainPlateau (
+                                a.audio, referenceSample, clampedEnd, a.sampleRate)
+                                .levelDbfs;
+            }
 
             for (const auto kind : measure::allSustainOnsetDetectorKinds())
             {
@@ -594,7 +615,7 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
                     kind, a.sustainDetectorConfig);
                 const auto idx = detector->findOnset (
                     a.audio, sustainPitchFrames,
-                    a.note2MidiNote, referenceSample, searchLength,
+                    sustainMidiNote, referenceSample, sustainSearchLen,
                     a.sampleRate, levelDbfs);
                 if (idx.has_value())
                     a.sustainOnsetByDetectorSec.emplace (
@@ -1602,10 +1623,19 @@ private:
                           juce::Justification::topLeft);
         };
 
-        if (analysis->isLegato)
-            vline (analysis->note1OnSec, juce::Colours::orange,    "note 1 on");
-        vline (analysis->note2OnSec,   juce::Colours::orange.brighter (0.3f),
-                                                                     analysis->isLegato ? "note 2 on" : "note on");
+        if (analysis->isLegato || analysis->isLegatoAttack)
+        {
+            vline (analysis->note1OnSec,
+                   analysis->isLegatoAttack ? juce::Colours::orange.brighter (0.3f) : juce::Colours::orange,
+                   "note 1 on");
+            vline (analysis->note2OnSec,
+                   analysis->isLegato ? juce::Colours::orange.brighter (0.3f) : juce::Colours::orange,
+                   "note 2 on");
+        }
+        else
+        {
+            vline (analysis->note1OnSec, juce::Colours::orange.brighter (0.3f), "note on");
+        }
         // Per-detector onset markers for short cells.  Distinct colours
         // so the user can tell at a glance which detector lands where.
         auto detectorColour = [] (const std::string& name) -> juce::Colour
@@ -3077,11 +3107,13 @@ private:
         const double anchorSec = baseSec + pdcSec;
         const double ms = (*hover - anchorSec) * 1000.0;
 
+        const char* manualKey = analysis.isLegatoAttack ? "manual_attack_anchor_ms"
+                                                        : "manual_anchor_ms";
         try
         {
-            io::YamlIO::mutate (cellEntry.featuresFile, [ms] (YAML::Node& n)
+            io::YamlIO::mutate (cellEntry.featuresFile, [ms, manualKey] (YAML::Node& n)
             {
-                n["manual_anchor_ms"] = ms;
+                n[manualKey] = ms;
             });
             analysis.manualAnchorSec = *hover;
             plot.repaint();
@@ -3100,11 +3132,13 @@ private:
     {
         if (cells.empty()) return;
         const auto& cellEntry = cells[static_cast<std::size_t> (currentIndex)];
+        const char* manualKey = analysis.isLegatoAttack ? "manual_attack_anchor_ms"
+                                                        : "manual_anchor_ms";
         try
         {
-            io::YamlIO::mutate (cellEntry.featuresFile, [] (YAML::Node& n)
+            io::YamlIO::mutate (cellEntry.featuresFile, [manualKey] (YAML::Node& n)
             {
-                n.remove ("manual_anchor_ms");
+                n.remove (manualKey);
             });
             analysis.manualAnchorSec.reset();
             plot.repaint();

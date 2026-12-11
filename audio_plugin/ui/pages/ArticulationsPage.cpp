@@ -390,17 +390,20 @@ void ArticulationsPage::updateFormState()
     shortOnsetHeader.setVisible (isShort);
     shortOnsetPicker.setVisible (isShort);
 
-    // Legato-onset block: only Legato articulations need pitch-transition
-    // detector knobs.
+    // Legato-onset block: Note-2 transition detector knobs.
+    legatoOnsetHeader.setText ("Legato transition detector (Note 2)", juce::dontSendNotification);
     legatoOnsetHeader.setVisible (legato);
     legatoOnsetPicker.setVisible (legato);
 
-    // Sustain-onset block: only Sustain articulations.  FromPrefix maps
-    // to a sustain-style strategy in v1; show the picker there too.
+    // Sustain-onset block: Sustain articulations AND Note-1 attack detection
+    // on Legato articulations.
     const bool isSustain = (typeBox.getText() == "sustain"
                                 || typeBox.getText() == "from-prefix");
-    sustainOnsetHeader.setVisible (isSustain);
-    sustainOnsetPicker.setVisible (isSustain);
+    sustainOnsetHeader.setText (
+        legato ? "Legato attack detector (Note 1)" : "Sustain onset detector",
+        juce::dontSendNotification);
+    sustainOnsetHeader.setVisible (isSustain || legato);
+    sustainOnsetPicker.setVisible (isSustain || legato);
 }
 
 ArticulationsPage::~ArticulationsPage() = default;
@@ -874,7 +877,10 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
     if (art.type == schemas::ArticulationType::Short)
         art.shortOnset = shortOnsetPicker.toSchema();
     if (art.type == schemas::ArticulationType::Legato)
-        art.legatoOnset = legatoOnsetPicker.toSchema();
+    {
+        art.legatoOnset  = legatoOnsetPicker.toSchema();
+        art.sustainOnset = sustainOnsetPicker.toSchema();
+    }
     if (art.type == schemas::ArticulationType::Sustain
             || art.type == schemas::ArticulationType::FromPrefix)
         art.sustainOnset = sustainOnsetPicker.toSchema();
