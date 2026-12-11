@@ -30,6 +30,7 @@
 #include <audio_plugin/hosting/HostedPluginManager.h>
 #include <audio_plugin/io/ExpressionMapIO.h>
 #include <audio_plugin/io/YamlIO.h>
+#include <audio_plugin/measure/DynamicsProber.h>
 #include <audio_plugin/measure/RangeProber.h>
 #include <audio_plugin/project/Project.h>
 #include <audio_plugin/project/ProjectScaffold.h>
@@ -641,4 +642,225 @@ TEST (ExpressionMapImportDialog, FilteringSelectionAndAddVsReplace)
     EXPECT_FALSE (spicc.cc11Override.has_value());
     EXPECT_TRUE (dlg.getStatusText().contains ("Imported 3 articulations ("));
     EXPECT_TRUE (dlg.getStatusText().contains ("samples to measure)"));
+
+    // Per-row AxisChoice::One collapses Vel / CC1 to the maximum of the list.
+    dlg.setRowVelChoice (1, ui::widgets::ExpressionMapImportDialog::AxisChoice::One);
+    dlg.setRowCc1Choice (1, ui::widgets::ExpressionMapImportDialog::AxisChoice::One);
+    dlg.executeImportSynchronously();
+    const auto spiccCollapsed = ui::pages::ArticulationFormIo::load (artDir.getChildFile ("Spiccato.yaml"));
+    ASSERT_TRUE (spiccCollapsed.velocitiesOverride.has_value());
+    EXPECT_EQ (*spiccCollapsed.velocitiesOverride, (std::vector<int> { 127 }));
+    ASSERT_TRUE (spiccCollapsed.cc1Override.has_value());
+    EXPECT_EQ (*spiccCollapsed.cc1Override, (std::vector<int> { 127 }));
+}
+
+// ── DynamicsProber Tests ─────────────────────────────────────────────────────
+
+namespace
+{
+
+enum class DynMockMode
+{
+    VelocityOnly,
+    Cc1Only,
+    LegatoVelocitySpeedOnly,
+};
+
+class DynamicsMockPlugin final : public juce::AudioPluginInstance
+{
+public:
+    explicit DynamicsMockPlugin (DynMockMode m)
+        : juce::AudioPluginInstance (
+              BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+          mode (m)
+    {}
+
+    const juce::String getName() const override { return "DynamicsMockPlugin"; }
+    void prepareToPlay (double sr, int) override { sampleRateHz = sr; }
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
+    {
+        buffer.clear();
+        const int numSamples = buffer.getNumSamples();
+        const int numCh      = buffer.getNumChannels();
+
+        // Simple 4-step RR jitter (±0.35 dB)
+        static constexpr float kRrGains[4] = { 0.96f, 1.00f, 1.04f, 0.98f };
+
+        for (const auto meta : midi)
+        {
+            const auto msg = meta.getMessage();
+            if (msg.isController() && msg.getControllerNumber() == 1)
+                currentCc1 = msg.getControllerValue();
+            else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+            {
+                activeNotes = 0;
+                delayRemaining = 0;
+            }
+            else if (msg.isNoteOn() && msg.getVelocity() > 0)
+            {
+                const bool isLegatoTransition = (activeNotes > 0);
+                ++activeNotes;
+                currentVel = msg.getVelocity();
+                rrGain     = kRrGains[rrCounter++ % 4];
+                if (mode == DynMockMode::LegatoVelocitySpeedOnly && isLegatoTransition)
+                {
+                    // Same loudness, but slow (90 ms) at low velocity vs fast (15 ms) at high velocity
+                    const int delayMs = (currentVel < 70) ? 90 : 15;
+                    delayRemaining = static_cast<int> ((delayMs * sampleRateHz) / 1000.0);
+                }
+                else
+                {
+                    delayRemaining = 0;
+                }
+            }
+            else if (msg.isNoteOff())
+            {
+                activeNotes = std::max (0, activeNotes - 1);
+            }
+        }
+
+        if (activeNotes <= 0)
+            return;
+
+        float amp = 0.25f * rrGain;
+        if (mode == DynMockMode::VelocityOnly)
+            amp *= (0.15f + 0.85f * (static_cast<float> (currentVel) / 127.0f));
+        else if (mode == DynMockMode::Cc1Only)
+            amp *= (0.15f + 0.85f * (static_cast<float> (currentCc1) / 127.0f));
+
+        const double phaseInc = 2.0 * juce::MathConstants<double>::pi * 440.0 / sampleRateHz;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            float sample = 0.0f;
+            if (delayRemaining > 0)
+            {
+                --delayRemaining;
+            }
+            else
+            {
+                sample = amp * static_cast<float> (std::sin (phase));
+                phase += phaseInc;
+            }
+            for (int ch = 0; ch < numCh; ++ch)
+                buffer.setSample (ch, i, sample);
+        }
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name             = "DynamicsMockPlugin";
+        d.pluginFormatName = "DynamicsMockFormat";
+        d.fileOrIdentifier = "dynmock://test";
+        d.isInstrument     = true;
+    }
+
+private:
+    DynMockMode mode;
+    double      sampleRateHz   { 48000.0 };
+    double      phase          { 0.0 };
+    int         activeNotes    { 0 };
+    int         currentVel     { 100 };
+    int         currentCc1     { 100 };
+    int         delayRemaining { 0 };
+    int         rrCounter      { 0 };
+    float       rrGain         { 1.0f };
+};
+
+class DynamicsMockFormat final : public juce::AudioPluginFormat
+{
+public:
+    explicit DynamicsMockFormat (DynMockMode m) : mode (m) {}
+    juce::String getName() const override { return "DynamicsMockFormat"; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("dynmock://"); }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription&, double, int,
+                               PluginCreationCallback cb) override
+    {
+        cb (std::make_unique<DynamicsMockPlugin> (mode), {});
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override
+    {
+        return false;
+    }
+
+private:
+    DynMockMode mode;
+};
+
+}  // namespace
+
+TEST (DynamicsProber, DetectsVelocityOnlyAndCc1OnlyDespiteRoundRobins)
+{
+    using namespace vstdelayest;
+
+    auto runWithMode = [] (DynMockMode mode, schemas::ArticulationType type)
+    {
+        hosting::HostedPluginManager mgr;
+        mgr.getFormatManager().addFormat (std::make_unique<DynamicsMockFormat> (mode));
+        mgr.prepareToPlay (48000.0, 512);
+
+        juce::PluginDescription desc;
+        desc.name             = "DynamicsMockPlugin";
+        desc.pluginFormatName = "DynamicsMockFormat";
+        desc.fileOrIdentifier = "dynmock://test";
+        const auto pluginId = mgr.loadPlugin (desc);
+        EXPECT_NE (pluginId, 0u);
+
+        schemas::Articulation art;
+        art.name            = "TestArt";
+        art.type            = type;
+        art.range           = schemas::PlayableRange { 55, 79, 6 };
+        art.prefix.settleMs = 10;
+
+        measure::DynamicsProber::Options opts;
+        opts.sampleRate      = 48000;
+        opts.blockSize       = 512;
+        opts.roundRobinCount = 4;
+        opts.velocities      = { 30, 80, 120 };
+        opts.cc1Values       = { 25, 75, 125 };
+        return measure::DynamicsProber::probe (mgr, pluginId, art, opts);
+    };
+
+    // Velocity-only Short patch
+    const auto velOnly = runWithMode (DynMockMode::VelocityOnly, schemas::ArticulationType::Short);
+    EXPECT_TRUE  (velOnly.velocityProbed);
+    EXPECT_TRUE  (velOnly.velocitySensitive);
+    EXPECT_TRUE  (velOnly.cc1Probed);
+    EXPECT_FALSE (velOnly.cc1Sensitive);
+
+    // CC1-only Sustain patch
+    const auto cc1Only = runWithMode (DynMockMode::Cc1Only, schemas::ArticulationType::Sustain);
+    EXPECT_TRUE  (cc1Only.velocityProbed);
+    EXPECT_FALSE (cc1Only.velocitySensitive);
+    EXPECT_TRUE  (cc1Only.cc1Probed);
+    EXPECT_TRUE  (cc1Only.cc1Sensitive);
+
+    // Legato velocity-to-speed patch (same loudness, different transition delay)
+    const auto legSpeed = runWithMode (DynMockMode::LegatoVelocitySpeedOnly, schemas::ArticulationType::Legato);
+    EXPECT_TRUE  (legSpeed.velocityProbed);
+    EXPECT_TRUE  (legSpeed.velocitySensitive);
+    EXPECT_TRUE  (legSpeed.cc1Probed);
+    EXPECT_FALSE (legSpeed.cc1Sensitive);
 }

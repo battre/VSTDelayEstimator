@@ -69,6 +69,7 @@
 #include "measure/Pipeline.cpp"
 #include "measure/BatchRunner.cpp"
 #include "measure/RangeProber.cpp"
+#include "measure/DynamicsProber.cpp"
 
 #include "check/PrefixCheck.cpp"
 #include "check/RoundRobinCheck.cpp"

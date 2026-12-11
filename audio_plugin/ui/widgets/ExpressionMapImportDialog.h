@@ -40,6 +40,13 @@ class ExpressionMapImportDialog final : public juce::Component,
                                         private juce::TableListBoxModel
 {
 public:
+    enum class AxisChoice
+    {
+        Auto,   ///< Probe sensitivity when auto-pruning is enabled, else keep all
+        All,    ///< Always measure all configured values
+        One,    ///< Collapse to a single value (maximum of the configured list)
+    };
+
     ExpressionMapImportDialog (project::Project&               project,
                                hosting::HostedPluginManager*   manager,
                                io::ParsedExpressionMap         parsedMap,
@@ -58,12 +65,15 @@ public:
     void setReplaceExistingMode (bool replace);
     void setProbeRangeEnabled (bool enabled);
     void setProbeRoundRobinEnabled (bool enabled);
+    void setPruneDynamicsEnabled (bool enabled);
     /** Override the imported PlayableRange step size in semitones (`<= 0` = Auto). */
     void setRangeStepOverride (int semitones);
     /** Set optional comma-separated override lists (blank = inherit project defaults). */
     void setVelocitiesText (const juce::String& text);
     void setCc1Text        (const juce::String& text);
     void setCc11Text       (const juce::String& text);
+    void setRowVelChoice   (int rowIndex, AxisChoice choice);
+    void setRowCc1Choice   (int rowIndex, AxisChoice choice);
 
     [[nodiscard]] int getTotalRowCount()   const noexcept { return static_cast<int> (rows.size()); }
     [[nodiscard]] int getVisibleRowCount() const noexcept { return static_cast<int> (visibleIndices.size()); }
@@ -80,6 +90,8 @@ private:
         io::ExpressionMapSlot     slot;
         juce::String              prefixSummary;
         schemas::ArticulationType chosenType { schemas::ArticulationType::Sustain };
+        AxisChoice                velChoice  { AxisChoice::Auto };
+        AxisChoice                cc1Choice  { AxisChoice::Auto };
         bool                      selected   { true };
         juce::String              status;
     };
@@ -154,8 +166,9 @@ private:
     juce::TextEditor              cc1Editor;
     juce::Label                   cc11Label;
     juce::TextEditor              cc11Editor;
-    juce::ToggleButton            probeRangeToggle { "Probe playable range per articulation" };
-    juce::ToggleButton            probeRrToggle    { "Probe round robins per articulation" };
+    juce::ToggleButton            probeRangeToggle    { "Probe playable range" };
+    juce::ToggleButton            probeRrToggle       { "Probe round robins" };
+    juce::ToggleButton            pruneDynamicsToggle { "Auto-prune unused Vel / CC1" };
     juce::Label                   probeHintLabel;
 
     // Footer

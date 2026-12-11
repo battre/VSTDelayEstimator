@@ -23,6 +23,7 @@
 #include "../../app/Utf8.h"
 #include "../../check/RoundRobinCheck.h"
 #include "../../io/YamlIO.h"
+#include "../../measure/DynamicsProber.h"
 #include "../../measure/PlanExpansion.h"
 #include "../../measure/RangeProber.h"
 #include "../../project/ProjectIO.h"
@@ -39,9 +40,66 @@ namespace expr_map_dialog_detail
 constexpr int kColCheck  = 1;
 constexpr int kColName   = 2;
 constexpr int kColType   = 3;
-constexpr int kColPrefix = 4;
-constexpr int kColStatus = 5;
+constexpr int kColVel    = 4;
+constexpr int kColCc1    = 5;
+constexpr int kColPrefix = 6;
+constexpr int kColStatus = 7;
 constexpr int kStepAutoId = 100;
+
+int axisChoiceToId (ExpressionMapImportDialog::AxisChoice c) noexcept
+{
+    using AC = ExpressionMapImportDialog::AxisChoice;
+    switch (c)
+    {
+        case AC::All: return 2;
+        case AC::One: return 3;
+        case AC::Auto:
+        default:      return 1;
+    }
+}
+
+ExpressionMapImportDialog::AxisChoice idToAxisChoice (int id) noexcept
+{
+    using AC = ExpressionMapImportDialog::AxisChoice;
+    switch (id)
+    {
+        case 2:  return AC::All;
+        case 3:  return AC::One;
+        default: return AC::Auto;
+    }
+}
+
+class AxisChoiceCell final : public juce::Component
+{
+public:
+    AxisChoiceCell()
+    {
+        combo.addItem ("Auto",      1);
+        combo.addItem ("All",       2);
+        combo.addItem ("One (max)", 3);
+        combo.onChange = [this]
+        {
+            if (onChange)
+                onChange (idToAxisChoice (combo.getSelectedId()));
+        };
+        addAndMakeVisible (combo);
+    }
+
+    void setState (ExpressionMapImportDialog::AxisChoice choice, bool enabled,
+                   std::function<void (ExpressionMapImportDialog::AxisChoice)> cb)
+    {
+        onChange = nullptr;
+        combo.setSelectedId (axisChoiceToId (choice), juce::dontSendNotification);
+        combo.setEnabled (enabled);
+        onChange = std::move (cb);
+    }
+
+    void resized() override { combo.setBounds (getLocalBounds().reduced (2, 2)); }
+
+private:
+    juce::ComboBox combo;
+    std::function<void (ExpressionMapImportDialog::AxisChoice)> onChange;
+};
 
 int typeToComboId (schemas::ArticulationType t) noexcept
 {
@@ -262,10 +320,12 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     // Table
     auto& header = table.getHeader();
     header.addColumn ("",            expr_map_dialog_detail::kColCheck,   34);
-    header.addColumn ("Name",        expr_map_dialog_detail::kColName,   190);
-    header.addColumn ("Type",        expr_map_dialog_detail::kColType,    96);
-    header.addColumn ("MIDI Prefix", expr_map_dialog_detail::kColPrefix, 240);
-    header.addColumn ("Status",      expr_map_dialog_detail::kColStatus, 180);
+    header.addColumn ("Name",        expr_map_dialog_detail::kColName,   175);
+    header.addColumn ("Type",        expr_map_dialog_detail::kColType,    90);
+    header.addColumn ("Vel",         expr_map_dialog_detail::kColVel,     86);
+    header.addColumn ("CC1",         expr_map_dialog_detail::kColCc1,     86);
+    header.addColumn ("MIDI Prefix", expr_map_dialog_detail::kColPrefix, 195);
+    header.addColumn ("Status",      expr_map_dialog_detail::kColStatus, 170);
     table.setColour (juce::ListBox::backgroundColourId, theme::surface());
     table.setHeaderHeight (24);
     table.setRowHeight (26);
@@ -331,12 +391,18 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
         "Optional comma-separated CC11 (Expression) values (0-127), e.g. 64, 127. Leave blank to inherit project defaults.");
 
     const bool hasPlugin = (firstLoadedPluginId() != 0);
-    probeRangeToggle.setColour (juce::ToggleButton::textColourId, theme::text());
-    probeRrToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
-    probeRangeToggle.setToggleState (hasPlugin, juce::dontSendNotification);
-    probeRrToggle   .setToggleState (hasPlugin, juce::dontSendNotification);
+    probeRangeToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
+    probeRrToggle      .setColour (juce::ToggleButton::textColourId, theme::text());
+    pruneDynamicsToggle.setColour (juce::ToggleButton::textColourId, theme::text());
+    probeRangeToggle   .setToggleState (hasPlugin, juce::dontSendNotification);
+    probeRrToggle      .setToggleState (hasPlugin, juce::dontSendNotification);
+    pruneDynamicsToggle.setToggleState (hasPlugin, juce::dontSendNotification);
+    pruneDynamicsToggle.setTooltip (
+        "Probes 3 notes with repeated hits to detect whether Velocity and CC1 actually affect each "
+        "articulation. Unused axes collapse to a single (maximum) value; in doubt, all values are kept.");
     addAndMakeVisible (probeRangeToggle);
     addAndMakeVisible (probeRrToggle);
+    addAndMakeVisible (pruneDynamicsToggle);
 
     probeHintLabel.setColour (juce::Label::textColourId, theme::textDim());
     probeHintLabel.setFont (juce::FontOptions (12.0f));
@@ -437,10 +503,12 @@ void ExpressionMapImportDialog::resized()
     b.removeFromBottom (4);
 
     auto probeRow = b.removeFromBottom (24);
-    const int halfProbeW = (probeRow.getWidth() - 12) / 2;
-    probeRangeToggle.setBounds (probeRow.removeFromLeft (halfProbeW));
-    probeRow.removeFromLeft (12);
-    probeRrToggle.setBounds (probeRow);
+    const int thirdProbeW = (probeRow.getWidth() - 16) / 3;
+    probeRangeToggle   .setBounds (probeRow.removeFromLeft (thirdProbeW));
+    probeRow.removeFromLeft (8);
+    probeRrToggle      .setBounds (probeRow.removeFromLeft (thirdProbeW));
+    probeRow.removeFromLeft (8);
+    pruneDynamicsToggle.setBounds (probeRow);
     b.removeFromBottom (6);
 
     auto dynamicsRow = b.removeFromBottom (26);
@@ -471,9 +539,9 @@ void ExpressionMapImportDialog::resized()
     table.setBounds (b);
 
     // Stretch Prefix + Status columns cleanly if dialog is resized wider
-    const int fixedW = 34 + 190 + 96 + 18;
+    const int fixedW = 34 + 175 + 90 + 86 + 86 + 18;
     const int avail  = std::max (200, table.getWidth() - fixedW);
-    const int prefW  = (avail * 55) / 100;
+    const int prefW  = (avail * 52) / 100;
     const int statW  = std::max (120, avail - prefW);
     table.getHeader().setColumnWidth (expr_map_dialog_detail::kColPrefix, prefW);
     table.getHeader().setColumnWidth (expr_map_dialog_detail::kColStatus, statW);
@@ -542,6 +610,11 @@ void ExpressionMapImportDialog::setProbeRoundRobinEnabled (bool enabled)
     probeRrToggle.setToggleState (enabled, juce::dontSendNotification);
 }
 
+void ExpressionMapImportDialog::setPruneDynamicsEnabled (bool enabled)
+{
+    pruneDynamicsToggle.setToggleState (enabled, juce::dontSendNotification);
+}
+
 void ExpressionMapImportDialog::setRangeStepOverride (int semitones)
 {
     if (semitones <= 0)
@@ -563,6 +636,24 @@ void ExpressionMapImportDialog::setCc1Text (const juce::String& text)
 void ExpressionMapImportDialog::setCc11Text (const juce::String& text)
 {
     cc11Editor.setText (text, juce::dontSendNotification);
+}
+
+void ExpressionMapImportDialog::setRowVelChoice (int rowIndex, AxisChoice choice)
+{
+    if (rowIndex >= 0 && static_cast<std::size_t> (rowIndex) < rows.size())
+    {
+        rows[static_cast<std::size_t> (rowIndex)].velChoice = choice;
+        table.updateContent();
+    }
+}
+
+void ExpressionMapImportDialog::setRowCc1Choice (int rowIndex, AxisChoice choice)
+{
+    if (rowIndex >= 0 && static_cast<std::size_t> (rowIndex) < rows.size())
+    {
+        rows[static_cast<std::size_t> (rowIndex)].cc1Choice = choice;
+        table.updateContent();
+    }
 }
 
 int ExpressionMapImportDialog::getSelectedCount() const noexcept
@@ -674,6 +765,27 @@ juce::Component* ExpressionMapImportDialog::refreshComponentForCell (
         return cell;
     }
 
+    if (columnId == expr_map_dialog_detail::kColVel || columnId == expr_map_dialog_detail::kColCc1)
+    {
+        auto* cell = dynamic_cast<expr_map_dialog_detail::AxisChoiceCell*> (existingComponentToUpdate);
+        if (cell == nullptr)
+        {
+            delete existingComponentToUpdate;
+            cell = new expr_map_dialog_detail::AxisChoiceCell();
+        }
+        const bool isVel = (columnId == expr_map_dialog_detail::kColVel);
+        const auto current = isVel ? rows[dataIdx].velChoice : rows[dataIdx].cc1Choice;
+        cell->setState (current, ! running, [this, dataIdx, isVel] (AxisChoice c)
+        {
+            if (dataIdx < rows.size())
+            {
+                if (isVel) rows[dataIdx].velChoice = c;
+                else       rows[dataIdx].cc1Choice = c;
+            }
+        });
+        return cell;
+    }
+
     delete existingComponentToUpdate;
     return nullptr;
 }
@@ -725,6 +837,7 @@ void ExpressionMapImportDialog::updateControlStates()
     cc11Editor           .setEnabled (canEdit);
     probeRangeToggle     .setEnabled (canEdit && hasPlugin);
     probeRrToggle        .setEnabled (canEdit && hasPlugin);
+    pruneDynamicsToggle  .setEnabled (canEdit && hasPlugin);
 
     importButton         .setEnabled (canEdit && getSelectedCount() > 0);
     cancelButton         .setEnabled (running);
@@ -856,6 +969,82 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
     if (cancelFlag.load (std::memory_order_acquire))
         return false;
 
+    // ── Velocity / CC1 pruning (per-row One / All / Auto) ────────────────
+    const auto& projDefs = project.data().measurementDefaults;
+    const auto effectiveVels = art.velocitiesOverride.has_value()
+                                   ? *art.velocitiesOverride
+                                   : projDefs.velocities;
+    const auto effectiveCc1s = art.cc1Override.has_value()
+                                   ? *art.cc1Override
+                                   : projDefs.cc1Values;
+    const auto effectiveCc11s = art.cc11Override.has_value()
+                                    ? *art.cc11Override
+                                    : projDefs.cc11Values;
+
+    const bool canAutoPrune = pruneDynamicsToggle.getToggleState()
+                              && manager != nullptr && pluginId != 0
+                              && (! doRange || rangeFound);
+    const bool wantProbeVel = canAutoPrune && row.velChoice == AxisChoice::Auto && effectiveVels.size() > 1;
+    const bool wantProbeCc1 = canAutoPrune && row.cc1Choice == AxisChoice::Auto && effectiveCc1s.size() > 1;
+
+    bool collapseVelToMax = (row.velChoice == AxisChoice::One);
+    bool collapseCc1ToMax = (row.cc1Choice == AxisChoice::One);
+
+    if (wantProbeVel || wantProbeCc1)
+    {
+        try
+        {
+            measure::DynamicsProber::Options dynOpts;
+            dynOpts.sampleRate      = static_cast<int> (manager->getCurrentSampleRate());
+            dynOpts.blockSize       = std::max (64, manager->getCurrentBlockSize());
+            dynOpts.roundRobinCount = art.roundRobin.has_value() ? art.roundRobin->count : 0;
+            dynOpts.velocities      = effectiveVels;
+            dynOpts.cc1Values       = effectiveCc1s;
+            dynOpts.fixedCc11       = effectiveCc11s.empty()
+                                          ? 127
+                                          : *std::max_element (effectiveCc11s.begin(), effectiveCc11s.end());
+            dynOpts.probeVelocity   = wantProbeVel;
+            dynOpts.probeCc1        = wantProbeCc1;
+            dynOpts.excludedNotes   = parsed.keyswitchNotes;
+            dynOpts.cancelFlag      = &cancelFlag;
+
+            const auto dyn = measure::DynamicsProber::probe (*manager, pluginId, art, dynOpts);
+            if (dyn.cancelled)
+                return false;
+
+            if (dyn.velocityProbed)
+            {
+                collapseVelToMax = ! dyn.velocitySensitive;
+                row.velChoice    = collapseVelToMax ? AxisChoice::One : AxisChoice::All;
+                statusParts.add (collapseVelToMax ? "Vel=1" : "Vel=all");
+            }
+            if (dyn.cc1Probed)
+            {
+                collapseCc1ToMax = ! dyn.cc1Sensitive;
+                row.cc1Choice    = collapseCc1ToMax ? AxisChoice::One : AxisChoice::All;
+                statusParts.add (collapseCc1ToMax ? "CC1=1" : "CC1=all");
+            }
+        }
+        catch (const std::exception& e)
+        {
+            statusParts.add (juce::String ("Dyn err: ") + e.what());
+        }
+    }
+
+    if (collapseVelToMax && ! effectiveVels.empty())
+    {
+        const int maxVel = *std::max_element (effectiveVels.begin(), effectiveVels.end());
+        art.velocitiesOverride = std::vector<int> { maxVel };
+    }
+    if (collapseCc1ToMax && ! effectiveCc1s.empty())
+    {
+        const int maxCc1 = *std::max_element (effectiveCc1s.begin(), effectiveCc1s.end());
+        art.cc1Override = std::vector<int> { maxCc1 };
+    }
+
+    if (cancelFlag.load (std::memory_order_acquire))
+        return false;
+
     const auto artDir = project.root().getChildFile ("articulations");
     artDir.createDirectory();
 
@@ -965,7 +1154,9 @@ void ExpressionMapImportDialog::beginAsyncImport()
     activePluginId = firstLoadedPluginId();
 
     const bool willProbe = activePluginId != 0
-                           && (probeRangeToggle.getToggleState() || probeRrToggle.getToggleState());
+                           && (probeRangeToggle.getToggleState()
+                               || probeRrToggle.getToggleState()
+                               || pruneDynamicsToggle.getToggleState());
     if (willProbe && manager != nullptr)
     {
         wasLiveOutputMuted = manager->isLiveOutputMuted();
@@ -999,7 +1190,9 @@ void ExpressionMapImportDialog::runNextAsyncStep()
 
     const auto rowIdx = pendingQueue[pendingCursor];
     const bool willProbe = activePluginId != 0
-                           && (probeRangeToggle.getToggleState() || probeRrToggle.getToggleState());
+                           && (probeRangeToggle.getToggleState()
+                               || probeRrToggle.getToggleState()
+                               || pruneDynamicsToggle.getToggleState());
     rows[rowIdx].status = willProbe ? app::utf8 (u8"Probing…") : app::utf8 (u8"Importing…");
 
     statusLabel.setText (
