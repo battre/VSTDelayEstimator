@@ -30,6 +30,7 @@
 #include <audio_plugin/ui/pages/ArticulationFormIo.h>
 #include <audio_plugin/ui/widgets/LegatoOnsetDetectorPicker.h>
 #include <audio_plugin/ui/widgets/MidiEventListEditor.h>
+#include <audio_plugin/ui/widgets/RangeNotePicker.h>
 #include <audio_plugin/ui/widgets/OnsetDetectorPicker.h>
 #include <audio_plugin/ui/widgets/SustainOnsetDetectorPicker.h>
 
@@ -718,5 +719,32 @@ TEST (MidiEventListEditor, NoteRowLayoutFitsAt590PxAndParsesNoteNames)
     EXPECT_DOUBLE_EQ (noteSlider->getValueFromText ("Bb1"),        34.0);
     EXPECT_DOUBLE_EQ (noteSlider->getValueFromText ("C-1"),         0.0);
     EXPECT_DOUBLE_EQ (noteSlider->getValueFromText ("not-a-note"), 24.0);
+}
+
+TEST (RangeNotePicker, ParsesTypedNoteNamesWithoutResettingToCMinus1)
+{
+    using namespace vstdelayest;
+    ui::widgets::RangeNotePicker picker;
+    picker.setRange ({ 55, 98, 4 });
+
+    juce::Slider* lowSlider  = nullptr;
+    juce::Slider* highSlider = nullptr;
+    for (int i = 0; i < picker.getNumChildComponents(); ++i)
+    {
+        if (auto* s = dynamic_cast<juce::Slider*> (picker.getChildComponent (i)))
+        {
+            if (s->getTextFromValue (s->getValue()) == "G3")  lowSlider  = s;
+            if (s->getTextFromValue (s->getValue()) == "D7")  highSlider = s;
+        }
+    }
+    ASSERT_NE (lowSlider,  nullptr);
+    ASSERT_NE (highSlider, nullptr);
+
+    EXPECT_DOUBLE_EQ (lowSlider ->getValueFromText ("F3"),      53.0);
+    EXPECT_DOUBLE_EQ (lowSlider ->getValueFromText ("f#3"),     54.0);
+    EXPECT_DOUBLE_EQ (lowSlider ->getValueFromText ("60"),      60.0);
+    EXPECT_DOUBLE_EQ (lowSlider ->getValueFromText ("invalid"), 55.0);
+    EXPECT_DOUBLE_EQ (highSlider->getValueFromText ("E6"),      88.0);
+    EXPECT_DOUBLE_EQ (highSlider->getValueFromText ("invalid"), 98.0);
 }
 

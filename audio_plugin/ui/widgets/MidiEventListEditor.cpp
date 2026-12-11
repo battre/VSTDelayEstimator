@@ -59,6 +59,7 @@ void styleLabel (juce::Label& l, const juce::String& t)
     l.setText (t, juce::dontSendNotification);
     l.setColour (juce::Label::textColourId, theme::textDim());
     l.setFont (juce::FontOptions (12.0f));
+    l.setBorderSize (juce::BorderSize<int> (0, 2, 0, 2));
 }
 
 }  // namespace
@@ -154,8 +155,8 @@ public:
         kindLabel.setBounds (fieldRow.removeFromLeft (36));
         fieldRow.removeFromLeft (kEventFieldGap);
 
-        chLabel .setBounds (fieldRow.removeFromLeft (18).withTrimmedTop (4));
-        chSlider->setBounds (fieldRow.removeFromLeft (68));
+        chLabel .setBounds (fieldRow.removeFromLeft (24).withTrimmedTop (4));
+        chSlider->setBounds (fieldRow.removeFromLeft (64));
         fieldRow.removeFromLeft (kEventFieldGap);
 
         for (auto& f : extraFields)
@@ -269,15 +270,15 @@ private:
 
     void buildKindSpecific (const schemas::CcEvent& cc)
     {
-        addExtraField ("Ctrl", 0, 127, cc.controller, 28, 76,
+        addExtraField ("Ctrl", 0, 127, cc.controller, 30, 76,
                         [this] (int v) { std::get<schemas::CcEvent> (event).controller = v; });
-        addExtraField ("Val",  0, 127, cc.value, 24, 76,
+        addExtraField ("Val",  0, 127, cc.value, 26, 76,
                         [this] (int v) { std::get<schemas::CcEvent> (event).value = v; });
     }
 
     void buildKindSpecific (const schemas::NoteEvent& n)
     {
-        noteSlider = addExtraField ("Note", 0, 127, n.note, 30, kEventNoteSliderW,
+        noteSlider = addExtraField ("Note", 0, 127, n.note, 34, kEventNoteSliderW,
                         [this] (int v) { std::get<schemas::NoteEvent> (event).note = v; });
         noteSlider->textFromValueFunction = [] (double v)
         {
@@ -298,15 +299,15 @@ private:
         addChildComponent (*learnButton);
         learnButton->setVisible (owner.getMidiLearn() != nullptr);
 
-        addExtraField ("Vel",  1, 127, n.velocity, 22, 68,
+        addExtraField ("Vel",  1, 127, n.velocity, 24, 66,
                         [this] (int v) { std::get<schemas::NoteEvent> (event).velocity = v; });
-        addExtraField ("Dur",  1, 5'000, n.durationMs, 24, 78,
+        addExtraField ("Dur",  1, 5'000, n.durationMs, 26, 76,
                         [this] (int v) { std::get<schemas::NoteEvent> (event).durationMs = v; });
     }
 
     void buildKindSpecific (const schemas::ProgramChangeEvent& pc)
     {
-        addExtraField ("Prog", 0, 127, pc.program, 32, 76,
+        addExtraField ("Prog", 0, 127, pc.program, 34, 76,
                         [this] (int v) { std::get<schemas::ProgramChangeEvent> (event).program = v; });
     }
 

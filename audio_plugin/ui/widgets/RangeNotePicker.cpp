@@ -16,6 +16,7 @@
  */
 #include "RangeNotePicker.h"
 
+#include "MidiEventListEditor.h"
 #include "../../app/MidiLearn.h"
 #include "../../app/Theme.h"
 
@@ -49,6 +50,18 @@ RangeNotePicker::RangeNotePicker()
     // first Learn or scrub).
     lowSlider .textFromValueFunction = [] (double v) { return midiNoteName (v); };
     highSlider.textFromValueFunction = [] (double v) { return midiNoteName (v); };
+    lowSlider .valueFromTextFunction = [this] (const juce::String& text)
+    {
+        if (const auto parsed = MidiEventListEditor::parseMidiNote (text); parsed.has_value())
+            return static_cast<double> (*parsed);
+        return lowSlider.getValue();
+    };
+    highSlider.valueFromTextFunction = [this] (const juce::String& text)
+    {
+        if (const auto parsed = MidiEventListEditor::parseMidiNote (text); parsed.has_value())
+            return static_cast<double> (*parsed);
+        return highSlider.getValue();
+    };
     stepSlider.textFromValueFunction = [] (double v)
     {
         return juce::String (juce::roundToInt (v)) + " st";
