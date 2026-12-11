@@ -2199,10 +2199,12 @@ public:
         {
             t.setColour (juce::ToggleButton::textColourId, theme::textDim());
             t.setToggleState (defaultOn, juce::dontSendNotification);
+            t.setWantsKeyboardFocus (false);
             t.setTooltip (tip);
             plot.setTraceVisible (kind, defaultOn);
             t.onClick = [this, &t, kind]
             {
+                userSelectedTraces = true;
                 plot.setTraceVisible (kind, t.getToggleState());
             };
             addAndMakeVisible (t);
@@ -2390,17 +2392,17 @@ public:
         bounds.removeFromTop (4);
 
         auto traceRow = bounds.removeFromTop (28);
-        traceRowLabel      .setBounds (traceRow.removeFromLeft (60));
-        traceRmsToggle     .setBounds (traceRow.removeFromLeft (70));
-        traceRmsDeltaToggle.setBounds (traceRow.removeFromLeft (90));
-        traceHpRmsToggle   .setBounds (traceRow.removeFromLeft (80));
-        traceFluxToggle    .setBounds (traceRow.removeFromLeft (70));
-        traceHfcToggle     .setBounds (traceRow.removeFromLeft (70));
-        traceConfToggle    .setBounds (traceRow.removeFromLeft (100));
-        tracePitchSlopeToggle.setBounds (traceRow.removeFromLeft (110));
-        tracePatToggle            .setBounds (traceRow.removeFromLeft (65));
-        traceTargetedFluxToggle   .setBounds (traceRow.removeFromLeft (100));
-        traceHarmonicBalanceToggle.setBounds (traceRow.removeFromLeft (95));
+        traceRowLabel      .setBounds (traceRow.removeFromLeft (56));
+        traceRmsToggle     .setBounds (traceRow.removeFromLeft (62));
+        traceRmsDeltaToggle.setBounds (traceRow.removeFromLeft (86));
+        traceHpRmsToggle   .setBounds (traceRow.removeFromLeft (76));
+        traceFluxToggle    .setBounds (traceRow.removeFromLeft (62));
+        traceHfcToggle     .setBounds (traceRow.removeFromLeft (62));
+        traceConfToggle    .setBounds (traceRow.removeFromLeft (126));
+        tracePitchSlopeToggle.setBounds (traceRow.removeFromLeft (102));
+        tracePatToggle            .setBounds (traceRow.removeFromLeft (58));
+        traceTargetedFluxToggle   .setBounds (traceRow.removeFromLeft (98));
+        traceHarmonicBalanceToggle.setBounds (traceRow.removeFromLeft (92));
         bounds.removeFromTop (8);
 
         plot.setBounds (bounds);
@@ -2523,11 +2525,12 @@ private:
     juce::ToggleButton traceHpRmsToggle    { "HP-RMS" };
     juce::ToggleButton traceFluxToggle     { "Flux" };
     juce::ToggleButton traceHfcToggle        { "HFC" };
-    juce::ToggleButton traceConfToggle       { "Confidence" };
+    juce::ToggleButton traceConfToggle       { "YIN Confidence" };
     juce::ToggleButton tracePitchSlopeToggle { "Pitch slope" };
     juce::ToggleButton tracePatToggle             { "PAT" };
     juce::ToggleButton traceTargetedFluxToggle    { "Target flux" };
     juce::ToggleButton traceHarmonicBalanceToggle { "Harm. bal." };
+    bool               userSelectedTraces         { false };
 
     // Owning tooltip window so JUCE will surface the setTooltip() text
     // when the user hovers any control nested inside this view.
@@ -2822,6 +2825,83 @@ private:
                 return std::nullopt;
         }
         return std::nullopt;
+    }
+
+    /** Pick the Lane-3 analysis trace that directly drives the active onset
+     *  detector for @a a, falling back to RMS when unknown. */
+    static CellPlot::TraceKind defaultTraceForAnalysis (const CellAnalysis& a) noexcept
+    {
+        using TK = CellPlot::TraceKind;
+        if (a.isLegato && ! a.activeLegatoOnsetDetector.empty())
+        {
+            if (const auto k = measure::legatoOnsetDetectorKindFromString (a.activeLegatoOnsetDetector))
+            {
+                using LK = measure::LegatoOnsetDetectorKind;
+                switch (*k)
+                {
+                    case LK::PitchArrival:
+                    case LK::PitchDeparture:
+                    case LK::PitchMidpointCrossing: return TK::YinConfidence;
+                    case LK::PitchSlopePeak:        return TK::PitchSlope;
+                    case LK::TargetedSpectralFlux:  return TK::TargetedFlux;
+                    case LK::HarmonicEnergyBalance: return TK::HarmonicBalance;
+                }
+            }
+        }
+        if (a.isSustain && ! a.activeSustainOnsetDetector.empty())
+        {
+            if (const auto k = measure::sustainOnsetDetectorKindFromString (a.activeSustainOnsetDetector))
+            {
+                using SK = measure::SustainOnsetDetectorKind;
+                switch (*k)
+                {
+                    case SK::PercentOfSustain:     return TK::Rms;
+                    case SK::RmsDerivativePeak:    return TK::RmsDerivative;
+                    case SK::PitchArrival:         return TK::YinConfidence;
+                    case SK::SpectralFluxPeak:     return TK::SpectralFlux;
+                    case SK::PerceptualAttackTime: return TK::PatWeight;
+                }
+            }
+        }
+        if (! a.isLegato && ! a.isSustain && ! a.activeOnsetDetector.empty())
+        {
+            if (const auto k = measure::onsetDetectorKindFromString (a.activeOnsetDetector))
+            {
+                using K = measure::OnsetDetectorKind;
+                switch (*k)
+                {
+                    case K::AbsoluteThreshold:
+                    case K::PeakRelative:          return TK::Rms;
+                    case K::RmsDerivative:         return TK::RmsDerivative;
+                    case K::SpectralFlux:          return TK::SpectralFlux;
+                    case K::HighFrequencyContent:  return TK::Hfc;
+                    case K::HighPassRmsDerivative: return TK::HpRms;
+                    case K::PerceptualAttackTime:  return TK::PatWeight;
+                }
+            }
+        }
+        return TK::Rms;
+    }
+
+    void applyDefaultTracesForAnalysis (const CellAnalysis& a)
+    {
+        const auto active = defaultTraceForAnalysis (a);
+        auto setTrace = [this, active] (juce::ToggleButton& btn, CellPlot::TraceKind kind)
+        {
+            const bool on = (kind == active);
+            btn.setToggleState (on, juce::dontSendNotification);
+            plot.setTraceVisible (kind, on);
+        };
+        setTrace (traceRmsToggle,             CellPlot::TraceKind::Rms);
+        setTrace (traceRmsDeltaToggle,        CellPlot::TraceKind::RmsDerivative);
+        setTrace (traceHpRmsToggle,           CellPlot::TraceKind::HpRms);
+        setTrace (traceFluxToggle,            CellPlot::TraceKind::SpectralFlux);
+        setTrace (traceHfcToggle,             CellPlot::TraceKind::Hfc);
+        setTrace (traceConfToggle,            CellPlot::TraceKind::YinConfidence);
+        setTrace (tracePitchSlopeToggle,      CellPlot::TraceKind::PitchSlope);
+        setTrace (tracePatToggle,             CellPlot::TraceKind::PatWeight);
+        setTrace (traceTargetedFluxToggle,    CellPlot::TraceKind::TargetedFlux);
+        setTrace (traceHarmonicBalanceToggle, CellPlot::TraceKind::HarmonicBalance);
     }
 
     static ClickSource defaultClickSourceForAnalysis (const CellAnalysis& a) noexcept
@@ -3223,6 +3303,8 @@ private:
         analysis = loadAndAnalyse (cell, formats);
         if (! userSelectedClickSource)
             clickSource = defaultClickSourceForAnalysis (analysis);
+        if (! userSelectedTraces)
+            applyDefaultTracesForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
 
@@ -3255,6 +3337,8 @@ public:
                                        formats);
         if (! userSelectedClickSource)
             clickSource = defaultClickSourceForAnalysis (analysis);
+        if (! userSelectedTraces)
+            applyDefaultTracesForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
     }
@@ -3273,6 +3357,8 @@ public:
                                        formats);
         if (! userSelectedClickSource)
             clickSource = defaultClickSourceForAnalysis (analysis);
+        if (! userSelectedTraces)
+            applyDefaultTracesForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
     }
@@ -3291,6 +3377,8 @@ public:
                                        formats);
         if (! userSelectedClickSource)
             clickSource = defaultClickSourceForAnalysis (analysis);
+        if (! userSelectedTraces)
+            applyDefaultTracesForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
     }
