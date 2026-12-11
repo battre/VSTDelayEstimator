@@ -92,10 +92,13 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     noteModeCombo.addItem ("Range centre",   static_cast<int> (Mode::RangeCentre)  + 1);
     noteModeCombo.addItem ("Specific note",  static_cast<int> (Mode::SpecificNote) + 1);
     noteModeCombo.addItem ("Walk range",     static_cast<int> (Mode::WalkRange)    + 1);
+    noteModeCombo.addItem ("Random",         static_cast<int> (Mode::Random)       + 1);
     noteModeCombo.setSelectedId (static_cast<int> (Mode::RangeCentre) + 1,
                                     juce::dontSendNotification);
     noteModeCombo.onChange = [this]
     {
+        if (noteModeCombo.getSelectedId() == static_cast<int> (Mode::Random) + 1)
+            reseedRandom();
         refreshControlVisibility();
         rebuildPhrase();
     };
@@ -468,6 +471,7 @@ void AuditionPage::onArticulationChanged()
     const auto& entry = articulations[static_cast<std::size_t> (currentIndex)];
 
     engine.setArticulation (entry.data);
+    reseedRandom();
 
     // Constrain the Note inc-dec to this articulation's playable range
     // (with the range's step granularity) and seed it at the range
@@ -664,7 +668,14 @@ audition::PhraseBuilderOptions AuditionPage::currentOptions() const
     // (note-1) delay so the engine just adds it; the engine's master
     // delayMs continues to drive note-1's position.
     o.note2DelayOffsetMs = delaySlider2.getValue() - delaySlider.getValue();
+    o.randomSeed         = randomSeed;
     return o;
+}
+
+void AuditionPage::reseedRandom()
+{
+    const auto raw = static_cast<std::uint32_t> (juce::Random::getSystemRandom().nextInt());
+    randomSeed = (raw != 0u) ? raw : 1u;
 }
 
 void AuditionPage::rebuildPhrase()

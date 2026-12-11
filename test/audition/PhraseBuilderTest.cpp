@@ -264,3 +264,79 @@ TEST (PhraseBuilder, SingleNotePatternIgnoresNote2DelayOffset)
     for (const auto& e : p.events)
         EXPECT_DOUBLE_EQ (e.delayOffsetMs, 0.0);
 }
+
+TEST (PhraseBuilder, RandomModeStaysWithinPlayableRangeAndIsDeterministicForSeed)
+{
+    const auto art = makeArticulation (ArticulationType::Short, 55, 79, 6);
+    PhraseBuilderOptions opts;
+    opts.noteMode   = PhraseBuilderOptions::NoteMode::Random;
+    opts.randomSeed = 12345u;
+
+    const auto p1 = buildPhrase (art, opts);
+    const auto p2 = buildPhrase (art, opts);
+
+    const auto notes1 = noteOnNotes (p1);
+    const auto notes2 = noteOnNotes (p2);
+    ASSERT_GT (notes1.size(), 8u);
+    EXPECT_EQ (notes1, notes2);
+
+    std::set<int> uniqueNotes (notes1.begin(), notes1.end());
+    EXPECT_GT (uniqueNotes.size(), 4u);
+    for (const int n : notes1)
+    {
+        EXPECT_GE (n, 55);
+        EXPECT_LE (n, 79);
+    }
+}
+
+TEST (PhraseBuilder, RandomLegatoKeepsBothStartAndTargetWithinPlayableRange)
+{
+    const auto art = makeArticulation (ArticulationType::Legato, 55, 67, 6);
+
+    for (const bool dirUp : { true, false })
+    {
+        PhraseBuilderOptions opts;
+        opts.noteMode          = PhraseBuilderOptions::NoteMode::Random;
+        opts.legatoPattern     = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
+        opts.legatoInterval    = 5;
+        opts.legatoDirectionUp = dirUp;
+        opts.randomSeed        = dirUp ? 42u : 99u;
+
+        const auto p     = buildPhrase (art, opts);
+        const auto notes = noteOnNotes (p);
+        ASSERT_GE (notes.size(), 16u);
+        ASSERT_EQ (notes.size() % 2u, 0u);
+
+        const int expectedDelta = dirUp ? 5 : -5;
+        for (std::size_t i = 0; i < notes.size(); i += 2)
+        {
+            const int start  = notes[i];
+            const int target = notes[i + 1];
+            EXPECT_GE (start,  55);
+            EXPECT_LE (start,  67);
+            EXPECT_GE (target, 55);
+            EXPECT_LE (target, 67);
+            EXPECT_EQ (target - start, expectedDelta);
+        }
+    }
+}
+
+TEST (PhraseBuilder, RandomLegatoClampsTargetWhenIntervalExceedsRange)
+{
+    const auto art = makeArticulation (ArticulationType::Legato, 60, 62, 1);
+    PhraseBuilderOptions opts;
+    opts.noteMode          = PhraseBuilderOptions::NoteMode::Random;
+    opts.legatoPattern     = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
+    opts.legatoInterval    = 7;
+    opts.legatoDirectionUp = true;
+    opts.randomSeed        = 7u;
+
+    const auto p     = buildPhrase (art, opts);
+    const auto notes = noteOnNotes (p);
+    ASSERT_GT (notes.size(), 0u);
+    for (const int n : notes)
+    {
+        EXPECT_GE (n, 60);
+        EXPECT_LE (n, 62);
+    }
+}

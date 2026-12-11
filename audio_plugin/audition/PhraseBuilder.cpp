@@ -17,6 +17,7 @@
 #include "PhraseBuilder.h"
 
 #include <algorithm>
+#include <random>
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -50,12 +51,15 @@ int rangeCentre (const schemas::PlayableRange& r) noexcept
     return juce::jlimit (kClampedLow, kClampedHigh, (r.low + r.high) / 2);
 }
 
-/** The set of notes a non-walk phrase should play, in order.  Walk
- *  mode returns the full range up then down (minus the duplicated peak);
- *  RangeCentre returns a single note at the range midpoint; SpecificNote
- *  returns the user's pick clamped to 0..127. */
+/** The set of notes a phrase should play, in order.  Walk mode returns
+ *  the full range up then down (minus the duplicated peak); RangeCentre
+ *  returns a single note at the range midpoint; SpecificNote returns the
+ *  user's pick clamped to 0..127; Random returns a sequence of random
+ *  notes inside the playable range (for two-note slurs, constrained so
+ *  both the start note and target note lie within [low, high]). */
 std::vector<int> notesForOptions (const schemas::Articulation& art,
-                                    const PhraseBuilderOptions& opts)
+                                    const PhraseBuilderOptions& opts,
+                                    bool isTwoNoteSlur)
 {
     using Mode = PhraseBuilderOptions::NoteMode;
     switch (opts.noteMode)
@@ -75,6 +79,52 @@ std::vector<int> notesForOptions (const schemas::Articulation& art,
             for (auto it = up.rbegin() + 1; it != up.rend(); ++it)
                 trip.push_back (*it);
             return trip;
+        }
+
+        case Mode::Random:
+        {
+            const int lo = juce::jlimit (kClampedLow, kClampedHigh,
+                                         std::min (art.range.low, art.range.high));
+            const int hi = juce::jlimit (kClampedLow, kClampedHigh,
+                                         std::max (art.range.low, art.range.high));
+            int validLo = lo;
+            int validHi = hi;
+            if (isTwoNoteSlur)
+            {
+                const int interval = std::abs (opts.legatoInterval);
+                if (opts.legatoDirectionUp)
+                    validHi = hi - interval;
+                else
+                    validLo = lo + interval;
+                if (validLo > validHi)
+                {
+                    // Range is narrower than the requested legato interval;
+                    // fall back to full playable range (partner is also
+                    // clamped to [lo, hi] in buildSlurPhrase).
+                    validLo = lo;
+                    validHi = hi;
+                }
+            }
+
+            constexpr int kRandomNoteCount = 32;
+            const std::uint32_t seed = opts.randomSeed != 0 ? opts.randomSeed : 0x9e3779b9u;
+            std::mt19937 rng (seed);
+            std::uniform_int_distribution<int> dist (validLo, validHi);
+
+            std::vector<int> notes;
+            notes.reserve (kRandomNoteCount);
+            int prev = -1;
+            for (int i = 0; i < kRandomNoteCount; ++i)
+            {
+                int pick = dist (rng);
+                // Avoid immediate duplicate start notes when at least two
+                // distinct pitches are available.
+                if (validHi > validLo && pick == prev)
+                    pick = dist (rng);
+                notes.push_back (pick);
+                prev = pick;
+            }
+            return notes;
         }
 
         case Mode::RangeCentre:
@@ -97,7 +147,7 @@ Phrase buildShortPhrase (const schemas::Articulation& art,
 {
     Phrase p;
     p.name = "audition-short";
-    const auto notes = notesForOptions (art, opts);
+    const auto notes = notesForOptions (art, opts, /*isTwoNoteSlur*/ false);
 
     // One note per beat, 50 % duty cycle.  The loop wraps tightly at the
     // last note so single-note phrases re-trigger every beat instead of
@@ -141,6 +191,7 @@ Phrase buildSingleNotePhrase (const std::vector<int>& notes,
  *  can audition different track-delay compensations for each leg of the
  *  slur.  Shared by sustain and legato builders. */
 Phrase buildSlurPhrase (const std::vector<int>& notes,
+                          const schemas::PlayableRange& range,
                           const PhraseBuilderOptions& opts,
                           const char* name)
 {
@@ -155,10 +206,20 @@ Phrase buildSlurPhrase (const std::vector<int>& notes,
     const int delta    = opts.legatoDirectionUp ? interval : -interval;
     const double offs   = opts.note2DelayOffsetMs;
 
+    const bool clampToRange = (opts.noteMode == PhraseBuilderOptions::NoteMode::Random);
+    const int partnerLow    = clampToRange
+                                  ? juce::jlimit (kClampedLow, kClampedHigh,
+                                                  std::min (range.low, range.high))
+                                  : kClampedLow;
+    const int partnerHigh   = clampToRange
+                                  ? juce::jlimit (kClampedLow, kClampedHigh,
+                                                  std::max (range.low, range.high))
+                                  : kClampedHigh;
+
     double t = 0.0;
     for (const auto note : notes)
     {
-        const int partner = juce::jlimit (kClampedLow, kClampedHigh, note + delta);
+        const int partner = juce::jlimit (partnerLow, partnerHigh, note + delta);
         // Note 1 turns on at `t` (using master / Note-1 delay).
         // Note 2 turns on at `t + kSecondStart` shifted by `offs` (Note-2 delay).
         // Note 1's note-off ALSO carries `offs` so it is guaranteed to land
@@ -179,9 +240,10 @@ Phrase buildSustainPhrase (const schemas::Articulation& art,
                              const PhraseBuilderOptions& opts)
 {
     using Pattern = PhraseBuilderOptions::LegatoPattern;
-    const auto notes = notesForOptions (art, opts);
-    if (opts.legatoPattern == Pattern::TwoNoteSlur)
-        return buildSlurPhrase (notes, opts, "audition-sustain-slur");
+    const bool isSlur = (opts.legatoPattern == Pattern::TwoNoteSlur);
+    const auto notes  = notesForOptions (art, opts, isSlur);
+    if (isSlur)
+        return buildSlurPhrase (notes, art.range, opts, "audition-sustain-slur");
     return buildSingleNotePhrase (notes, opts, "audition-sustain");
 }
 
@@ -189,10 +251,11 @@ Phrase buildLegatoPhrase (const schemas::Articulation& art,
                             const PhraseBuilderOptions& opts)
 {
     using Pattern = PhraseBuilderOptions::LegatoPattern;
-    const auto notes = notesForOptions (art, opts);
-    if (opts.legatoPattern == Pattern::SingleNote)
+    const bool isSlur = (opts.legatoPattern != Pattern::SingleNote);
+    const auto notes  = notesForOptions (art, opts, isSlur);
+    if (! isSlur)
         return buildSingleNotePhrase (notes, opts, "audition-legato-single");
-    return buildSlurPhrase (notes, opts, "audition-legato-slur");
+    return buildSlurPhrase (notes, art.range, opts, "audition-legato-slur");
 }
 
 }  // namespace

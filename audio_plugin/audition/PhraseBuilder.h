@@ -16,6 +16,8 @@
  */
 #pragma once
 
+#include <cstdint>
+
 #include "Phrases.h"
 #include "../schemas/Articulation.h"
 
@@ -33,10 +35,12 @@ struct PhraseBuilderOptions
         RangeCentre,    ///< centred on (range.low + range.high) / 2
         SpecificNote,   ///< user-picked single MIDI note
         WalkRange,      ///< walk every note in the playable range, up then back down
+        Random,         ///< random sequence of notes within the playable range
     };
-    NoteMode noteMode      { NoteMode::RangeCentre };
-    int      specificNote  { 60 };
-    int      velocity      { 100 };
+    NoteMode      noteMode      { NoteMode::RangeCentre };
+    int           specificNote  { 60 };
+    int           velocity      { 100 };
+    std::uint32_t randomSeed    { 0 };   ///< deterministic seed for NoteMode::Random
 
     /** Two-note pattern selector — applies to both Legato and Sustain
      *  articulations.  Short ignores this (it always plays staccato hits). */

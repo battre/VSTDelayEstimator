@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -98,6 +99,9 @@ private:
     /** Collect the current control state into a builder options struct. */
     [[nodiscard]] audition::PhraseBuilderOptions currentOptions() const;
 
+    /** Pick a fresh non-zero seed for NoteMode::Random. */
+    void reseedRandom();
+
     audition::AuditionEngine& engine;
     project::Project&         project;
 
@@ -146,6 +150,7 @@ private:
      *  current session.  Doesn't survive an app restart — audition state
      *  isn't persisted by design (see plan: "session-only"). */
     std::unordered_map<int, int> legatoIntervalByIndex;
+    std::uint32_t                randomSeed { 1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AuditionPage)
 };
