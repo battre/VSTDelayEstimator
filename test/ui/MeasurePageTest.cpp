@@ -235,9 +235,18 @@ TEST (MeasureOutputDir, RotatesToFreshTimestampedDirWhenTargetIsNonEmpty)
     // to a brand-new nonexistent timestamped folder under runs/.
     const auto resRotated = MeasurePage::resolveOutputDirForStart (resEmpty.dir, projectRoot);
     EXPECT_TRUE (resRotated.rotatedFromNonEmpty);
+    EXPECT_FALSE (resRotated.mergingIntoExisting);
     EXPECT_NE (resRotated.dir, resEmpty.dir);
     EXPECT_TRUE (resRotated.dir.isAChildOf (projectRoot.getChildFile ("runs")));
     EXPECT_FALSE (resRotated.dir.exists());
+
+    // When allowMergeIntoExisting is true (user explicitly picked the folder
+    // via Browse), keep the existing folder so Pipeline merges/appends into it.
+    const auto resMerged = MeasurePage::resolveOutputDirForStart (
+        resEmpty.dir, projectRoot, /*allowMergeIntoExisting*/ true);
+    EXPECT_FALSE (resMerged.rotatedFromNonEmpty);
+    EXPECT_TRUE  (resMerged.mergingIntoExisting);
+    EXPECT_EQ    (resMerged.dir, resEmpty.dir);
 }
 
 // ── MeasurePage pre-run UI, auto-analyze default, and View Results wiring ──

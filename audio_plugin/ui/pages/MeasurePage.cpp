@@ -67,7 +67,8 @@ using common::styleField;
 
 MeasurePage::OutputDirResolution MeasurePage::resolveOutputDirForStart (
     const juce::File& requestedDir,
-    const juce::File& projectRoot)
+    const juce::File& projectRoot,
+    bool              allowMergeIntoExisting)
 {
     OutputDirResolution res;
     if (requestedDir.getFullPathName().trim().isEmpty())
@@ -78,6 +79,12 @@ MeasurePage::OutputDirResolution MeasurePage::resolveOutputDirForStart (
 
     if (measure_page_detail::isNonEmptyOrFile (requestedDir))
     {
+        if (allowMergeIntoExisting && requestedDir.isDirectory())
+        {
+            res.dir                 = requestedDir;
+            res.mergingIntoExisting = true;
+            return res;
+        }
         res.dir                 = measure_page_detail::makeUniqueTimestampedRunDir (projectRoot);
         res.rotatedFromNonEmpty = true;
         return res;
@@ -109,6 +116,7 @@ MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
     countLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (countLabel);
 
+    outDirEditor.onTextChange = [this] { mergeIntoBrowsedDir = false; };
     addAndMakeVisible (outDirEditor);
 
     browseButton.setButtonText (app::utf8 (u8"Browse…"));
@@ -120,6 +128,7 @@ MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
     // editor still points at the previous (now-finished) run.
     newPathButton.onClick = [this]
     {
+        mergeIntoBrowsedDir = false;
         outDirEditor.setText (defaultOutDir().getFullPathName(),
                                 juce::dontSendNotification);
     };
@@ -520,7 +529,16 @@ void MeasurePage::chooseOutDir()
                 return;
             const auto dir = fc.getResult();
             if (dir.getFullPathName().isNotEmpty())
+            {
                 safeThis->outDirEditor.setText (dir.getFullPathName(), juce::dontSendNotification);
+                safeThis->mergeIntoBrowsedDir = true;
+                if (measure_page_detail::isNonEmptyOrFile (dir))
+                {
+                    safeThis->statusLabel.setText (
+                        "Selected existing folder — Start will merge/append into it (click New for a fresh run).",
+                        juce::dontSendNotification);
+                }
+            }
         });
 }
 
@@ -551,10 +569,12 @@ void MeasurePage::start()
     const auto outDirText = outDirEditor.getText().trim();
     const auto resolvedOut = resolveOutputDirForStart (
         outDirText.isEmpty() ? juce::File{} : juce::File (outDirText),
-        project.root());
+        project.root(),
+        mergeIntoBrowsedDir);
     const juce::File outDir = resolvedOut.dir;
     outDirEditor.setText (outDir.getFullPathName(), juce::dontSendNotification);
     activeOutDir = outDir;
+    mergeIntoBrowsedDir = false;
 
     auto arts = resolveSelectedArticulations();
     if (arts.empty())
@@ -583,6 +603,12 @@ void MeasurePage::start()
     {
         log.appendLine (app::utf8 (u8"Previous output folder is non-empty — created fresh run folder: ")
                         + outDir.getFullPathName());
+    }
+    else if (resolvedOut.mergingIntoExisting)
+    {
+        log.appendLine (app::utf8 (u8"Merging into existing run folder: ")
+                        + outDir.getFullPathName()
+                        + " (completed cells will be skipped)");
     }
     log.appendLine ("Run output: " + outDir.getFullPathName());
     log.appendLine (juce::String (static_cast<int> (arts.size())) + " articulation(s) selected:");

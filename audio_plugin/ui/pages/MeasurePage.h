@@ -48,18 +48,23 @@ public:
     {
         juce::File dir;
         bool       rotatedFromNonEmpty { false };
+        bool       mergingIntoExisting { false };
     };
 
     /** Resolve the output directory for a new run when Start is clicked.
      *  - Empty @a requestedDir → fresh unique `<projectRoot>/runs/<timestamp>`.
      *  - Nonexistent path or empty directory → preserved as-is.
-     *  - Existing non-empty directory (e.g. a completed run) or regular file →
-     *    fresh unique `<projectRoot>/runs/<timestamp>` with
-     *    `rotatedFromNonEmpty = true`, so completed runs are never silently
-     *    overwritten. */
+     *  - Existing non-empty directory (e.g. a completed run) or regular file:
+     *    - when @a allowMergeIntoExisting is true and @a requestedDir is a
+     *      directory (e.g. explicitly picked via Browse), keep it and set
+     *      `mergingIntoExisting = true` so Pipeline appends/merges new cells;
+     *    - otherwise rotate to a fresh unique `<projectRoot>/runs/<timestamp>`
+     *      with `rotatedFromNonEmpty = true`, so completed runs are never
+     *      silently overwritten. */
     [[nodiscard]] static OutputDirResolution resolveOutputDirForStart (
         const juce::File& requestedDir,
-        const juce::File& projectRoot);
+        const juce::File& projectRoot,
+        bool              allowMergeIntoExisting = false);
 
     /** Fired after a successful run so AppShell can refresh the sidebar's
      *  done-step icons (last_run_dir / recommendations are now populated). */
@@ -148,6 +153,7 @@ private:
 
     std::unique_ptr<measure::Pipeline> pipeline;
     juce::File                         activeOutDir;
+    bool                               mergeIntoBrowsedDir { false };
     double                             runStartTimeMs    { 0.0 };
     std::vector<double>                cellWorkWeights;
     std::vector<double>                remainingWorkAfter;
