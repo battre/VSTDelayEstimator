@@ -2159,11 +2159,19 @@ public:
         addAndMakeVisible (prevButton);
         addAndMakeVisible (nextButton);
         addAndMakeVisible (playButton);
-        addAndMakeVisible (stopButton);
+        addAndMakeVisible (clickButton);
         addAndMakeVisible (zoomInButton);
         addAndMakeVisible (zoomOutButton);
         addAndMakeVisible (resetZoomButton);
         addAndMakeVisible (onsetsButton);
+        // Keep keyboard focus on the inspector view so Space / A / PageUp /
+        // PageDown work reliably even right after clicking a toolbar button.
+        for (auto* b : std::initializer_list<juce::Button*> {
+                 &prevButton, &nextButton, &playButton, &clickButton,
+                 &zoomInButton, &zoomOutButton, &resetZoomButton, &onsetsButton })
+        {
+            b->setWantsKeyboardFocus (false);
+        }
         addAndMakeVisible (setAnchorButton);
         addAndMakeVisible (clearAnchorButton);
 
@@ -2275,14 +2283,26 @@ public:
         nextButton     .onClick = [this] { navigate (+1); };
         prevButton.setTooltip (app::utf8 (u8"Previous cell (shortcut: Page Up)"));
         nextButton.setTooltip (app::utf8 (u8"Next cell (shortcut: Page Down)"));
-        playButton     .onClick = [this] { startPlayback(); };
-        playButton     .onPopup = [this] { showMonitorMenu(); };
-        playButton.setTooltip (app::utf8 (u8"Play (left-click).  Right-click for the monitor "
-                                              "mode (overlay vs. split L/R) and the click "
-                                              "position (active analysis detector by default; "
+        playButton.setClickingTogglesState (true);
+        playButton.setColour (juce::TextButton::buttonOnColourId,
+                              juce::Colour::fromRGB (0x32, 0x6e, 0xc8));
+        playButton.setColour (juce::TextButton::textColourOnId,
+                              juce::Colours::white);
+        playButton.onClick = [this]
+        {
+            if (playButton.getToggleState())
+                startPlayback();
+            else
+                stopPlayback();
+        };
+        playButton.setTooltip (app::utf8 (u8"Play / stop preview (shortcut: Space)."));
+
+        clickButton.onClick = [this] { showMonitorMenu(); };
+        clickButton.setTooltip (app::utf8 (u8"Choose monitor mode (overlay vs. split L/R) and "
+                                              "click position (active analysis detector by default; "
                                               "manual anchor, note markers, or any other detector "
                                               "also available)."));
-        stopButton     .onClick = [this] { stopPlayback(); };
+
         zoomInButton   .onClick = [this]
         {
             const auto centre = (plot.getViewStart() + plot.getViewEnd()) / 2.0;
@@ -2295,31 +2315,16 @@ public:
         };
         resetZoomButton.onClick = [this] { plot.resetZoom(); };
 
-        onsetsButton.setClickingTogglesState (true);
-        onsetsButton.setToggleState (showAnalysisOnsets, juce::dontSendNotification);
-        // Give the toggled-on state a distinct blue tint so the user can
-        // tell at a glance whether the analysis layer is active — the
-        // default JUCE on/off contrast on a TextButton is too subtle.
-        onsetsButton.setColour (juce::TextButton::buttonOnColourId,
-                                  juce::Colour::fromRGB (0x32, 0x6e, 0xc8));
-        onsetsButton.setColour (juce::TextButton::textColourOnId,
-                                  juce::Colours::white);
-        onsetsButton.onClick = [this]
-        {
-            showAnalysisOnsets = onsetsButton.getToggleState();
-            plot.setAnalysisOnsetsVisible (showAnalysisOnsets);
-        };
+        onsetsButton.onClick = [this] { showOnsetsMenu(); };
         onsetsButton.onPopup = [this] { showOnsetsMenu(); };
-        plot.setAnalysisOnsetsVisible (showAnalysisOnsets);
+        plot.setAnalysisOnsetsVisible (true);
         for (std::size_t i = 0; i < detectorVisible().size(); ++i)
             plot.setDetectorVisible (i, detectorVisible()[i]);
         for (std::size_t i = 0; i < legatoDetectorVisible().size(); ++i)
             plot.setLegatoDetectorVisible (i, legatoDetectorVisible()[i]);
         for (std::size_t i = 0; i < sustainDetectorVisible().size(); ++i)
             plot.setSustainDetectorVisible (i, sustainDetectorVisible()[i]);
-        onsetsButton.setTooltip (app::utf8 (u8"Toggle analysis-onset lines on or off "
-                                                "(left-click). When on, right-click to pick "
-                                                "which detectors are drawn."));
+        onsetsButton.setTooltip (app::utf8 (u8"Choose which onset detectors are displayed on the plot."));
 
         statusLabel.setColour (juce::Label::textColourId, theme::textDim());
         statusLabel.setFont (juce::FontOptions (12.0f));
@@ -2336,6 +2341,11 @@ public:
 
     bool keyPressed (const juce::KeyPress& k) override
     {
+        if (k == juce::KeyPress::spaceKey)
+        {
+            togglePlayback();
+            return true;
+        }
         if (k.getTextCharacter() == 'a' || k.getTextCharacter() == 'A')
         {
             setAnchorAtCursor();
@@ -2369,7 +2379,7 @@ public:
         prevButton.setBounds (top.removeFromLeft (60));   top.removeFromLeft (4);
         nextButton.setBounds (top.removeFromLeft (60));   top.removeFromLeft (12);
         playButton.setBounds (top.removeFromLeft (80));   top.removeFromLeft (4);
-        stopButton.setBounds (top.removeFromLeft (60));   top.removeFromLeft (12);
+        clickButton.setBounds (top.removeFromLeft (60));  top.removeFromLeft (12);
         onsetsButton.setBounds (top.removeFromLeft (70)); top.removeFromLeft (12);
         zoomInButton    .setBounds (top.removeFromLeft (40));  top.removeFromLeft (4);
         zoomOutButton   .setBounds (top.removeFromLeft (40));  top.removeFromLeft (4);
@@ -2495,8 +2505,8 @@ private:
         return v;
     }
 
-    PopupTextButton  playButton    { "Play" };
-    juce::TextButton stopButton    { "Stop" };
+    juce::TextButton playButton    { "Play" };
+    juce::TextButton clickButton   { "Click" };
     juce::TextButton zoomInButton  { app::utf8 (u8"Zoom +") };
     juce::TextButton zoomOutButton { app::utf8 (u8"Zoom −") };
     juce::TextButton resetZoomButton { "Fit" };
@@ -2955,7 +2965,7 @@ private:
         addSustain (44, ClickSource::SustainPerceptualAttackTime, SK::PerceptualAttackTime);
 
         juce::Component::SafePointer<CellInspectorView> safeThis (this);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&playButton),
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&clickButton),
                           [safeThis] (int choice)
         {
             if (safeThis == nullptr)
@@ -3286,11 +3296,22 @@ public:
     }
 
 private:
+    void togglePlayback()
+    {
+        if (previewPlayer != nullptr && previewPlayer->isPlaying (this))
+            stopPlayback();
+        else
+            startPlayback();
+    }
+
     void startPlayback()
     {
         stopPlayback();
         if (previewPlayer == nullptr || cells.empty() || pristinePlaybackBuffer.getNumSamples() == 0)
+        {
+            playButton.setToggleState (false, juce::dontSendNotification);
             return;
+        }
 
         const auto loopRegion = plot.getLoopRegion();
         // Looping is always on when the user has dragged out a loop region.
@@ -3315,6 +3336,7 @@ private:
         }
 
         previewPlayer->playBuffer (this, playbackBuffer, opts);
+        playButton.setToggleState (true, juce::dontSendNotification);
         startTimerHz (30);
     }
 
@@ -3323,6 +3345,7 @@ private:
         stopTimer();
         if (previewPlayer != nullptr)
             previewPlayer->stop (this);
+        playButton.setToggleState (false, juce::dontSendNotification);
         plot.setPlayheadSec (0.0);
         plot.repaint();
     }
@@ -3332,6 +3355,7 @@ private:
         if (previewPlayer == nullptr || ! previewPlayer->isPlaying (this))
         {
             stopTimer();
+            playButton.setToggleState (false, juce::dontSendNotification);
             return;
         }
         const auto pos = previewPlayer->getPositionSeconds (this);
