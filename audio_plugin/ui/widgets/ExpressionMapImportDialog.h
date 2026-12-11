@@ -68,6 +68,7 @@ public:
     [[nodiscard]] int getTotalRowCount()   const noexcept { return static_cast<int> (rows.size()); }
     [[nodiscard]] int getVisibleRowCount() const noexcept { return static_cast<int> (visibleIndices.size()); }
     [[nodiscard]] int getSelectedCount()   const noexcept;
+    [[nodiscard]] juce::String getStatusText() const      { return statusLabel.getText(); }
 
     /** Run the import synchronously on the calling thread (primarily for unit
      *  tests; UI clicks use the async step-by-step runner). */
@@ -123,6 +124,7 @@ private:
     std::uint32_t                 activePluginId      { 0 };
     int                           importedCount       { 0 };
     int                           failedCount         { 0 };
+    int                           totalPlannedSamples { 0 };
 
     // Header
     juce::Label                   titleLabel;

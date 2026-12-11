@@ -639,4 +639,6 @@ TEST (ExpressionMapImportDialog, FilteringSelectionAndAddVsReplace)
     ASSERT_TRUE (spicc.cc1Override.has_value());
     EXPECT_EQ (*spicc.cc1Override, (std::vector<int> { 0, 64, 127 }));
     EXPECT_FALSE (spicc.cc11Override.has_value());
+    EXPECT_TRUE (dlg.getStatusText().contains ("Imported 3 articulations ("));
+    EXPECT_TRUE (dlg.getStatusText().contains ("samples to measure)"));
 }

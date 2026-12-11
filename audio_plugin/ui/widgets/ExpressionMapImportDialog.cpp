@@ -23,6 +23,7 @@
 #include "../../app/Utf8.h"
 #include "../../check/RoundRobinCheck.h"
 #include "../../io/YamlIO.h"
+#include "../../measure/PlanExpansion.h"
 #include "../../measure/RangeProber.h"
 #include "../../project/ProjectIO.h"
 #include "../pages/ArticulationFormIo.h"
@@ -883,6 +884,9 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
         return false;
     }
 
+    const auto est = measure::estimateArticulationRun (art, project.data().measurementDefaults);
+    totalPlannedSamples += est.totalCells;
+
     row.status = statusParts.isEmpty() ? juce::String ("Imported")
                                        : statusParts.joinIntoString (", ");
     return true;
@@ -903,8 +907,9 @@ void ExpressionMapImportDialog::executeImportSynchronously()
         clearExistingArticulations();
 
     const auto pluginId = firstLoadedPluginId();
-    importedCount = 0;
-    failedCount   = 0;
+    importedCount       = 0;
+    failedCount         = 0;
+    totalPlannedSamples = 0;
 
     for (const auto rowIdx : pendingQueue)
     {
@@ -916,6 +921,16 @@ void ExpressionMapImportDialog::executeImportSynchronously()
 
     project.refresh();
     project::ProjectIO::save (project);
+
+    juce::String msg = "Done. Imported " + juce::String (importedCount) + " articulation"
+                       + (importedCount == 1 ? "" : "s")
+                       + " (" + juce::String (totalPlannedSamples) + " sample"
+                       + (totalPlannedSamples == 1 ? "" : "s") + " to measure)";
+    if (failedCount > 0)
+        msg += ", " + juce::String (failedCount) + " failed";
+    msg += ".";
+    statusLabel.setText (msg, juce::dontSendNotification);
+
     if (onImportCompleted)
         onImportCompleted();
 }
@@ -940,12 +955,13 @@ void ExpressionMapImportDialog::beginAsyncImport()
         return;
     }
 
-    running        = true;
+    running             = true;
     cancelFlag.store (false, std::memory_order_release);
-    pendingCursor  = 0;
-    importedCount  = 0;
-    failedCount    = 0;
-    progressValue  = 0.0;
+    pendingCursor       = 0;
+    importedCount       = 0;
+    failedCount         = 0;
+    totalPlannedSamples = 0;
+    progressValue       = 0.0;
     activePluginId = firstLoadedPluginId();
 
     const bool willProbe = activePluginId != 0
@@ -1037,9 +1053,11 @@ void ExpressionMapImportDialog::finishImport (bool cancelled)
 
     juce::String msg = cancelled ? juce::String ("Cancelled. ") : juce::String ("Done. ");
     msg += "Imported " + juce::String (importedCount) + " articulation"
-           + (importedCount == 1 ? "" : "s");
+           + (importedCount == 1 ? "" : "s")
+           + " (" + juce::String (totalPlannedSamples) + " sample"
+           + (totalPlannedSamples == 1 ? "" : "s") + " to measure)";
     if (failedCount > 0)
-        msg += " (" + juce::String (failedCount) + " failed)";
+        msg += ", " + juce::String (failedCount) + " failed";
     msg += ".";
     statusLabel.setText (msg, juce::dontSendNotification);
 
