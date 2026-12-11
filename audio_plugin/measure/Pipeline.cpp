@@ -172,6 +172,10 @@ Pipeline::~Pipeline()
 {
     cancel();
     stopThread (10'000);
+    if (initialised && manifestDirtyCells > 0)
+    {
+        try { saveManifest(); } catch (...) {}
+    }
 }
 
 void Pipeline::cancel()
@@ -477,20 +481,45 @@ void Pipeline::loadOrCreateManifest()
     manifest.pluginName    = settings.pluginName;
     manifest.pluginVersion = settings.pluginVersion;
     manifest.pluginPath    = settings.pluginPath;
+
+    manifestIndexById.clear();
+    manifestIndexById.reserve (manifest.cells.size());
+    for (std::size_t i = 0; i < manifest.cells.size(); ++i)
+        manifestIndexById[manifest.cells[i].cellId] = i;
+
+    manifestDirtyCells = 0;
+    lastManifestSaveMs = juce::Time::getMillisecondCounterHiRes();
 }
 
 void Pipeline::saveManifest()
 {
     io::YamlIO::saveAtomic (manifestFile(),
                               YAML::convert<schemas::Manifest>::encode (manifest));
+    manifestDirtyCells = 0;
+    lastManifestSaveMs = juce::Time::getMillisecondCounterHiRes();
+}
+
+void Pipeline::maybeSaveManifest()
+{
+    constexpr int    kManifestFlushEveryNCells = 50;
+    constexpr double kManifestFlushIntervalMs  = 3'000.0;
+
+    if (manifestDirtyCells <= 0)
+        return;
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
+    if (manifestDirtyCells >= kManifestFlushEveryNCells
+        || (nowMs - lastManifestSaveMs) >= kManifestFlushIntervalMs)
+    {
+        saveManifest();
+    }
 }
 
 bool Pipeline::isAlreadyDone (const std::string& id) const
 {
-    for (const auto& c : manifest.cells)
-        if (c.cellId == id && c.status == schemas::CellStatus::Done)
-            return true;
-    return false;
+    const auto it = manifestIndexById.find (id);
+    if (it == manifestIndexById.end())
+        return false;
+    return manifest.cells[it->second].status == schemas::CellStatus::Done;
 }
 
 void Pipeline::recordCellInManifest (const std::string& id,
@@ -500,21 +529,23 @@ void Pipeline::recordCellInManifest (const std::string& id,
                                        const std::string& errorMessage)
 {
     // Replace any pre-existing entry with the same cell id (resume after
-    // failure, force-rerender).
-    for (auto& c : manifest.cells)
+    // failure, force-rerender) in O(1), and batch manifest.yaml flushes so
+    // large runs (10k+ cells) stay O(N) instead of O(N^2) YAML I/O.
+    if (const auto it = manifestIndexById.find (id); it != manifestIndexById.end())
     {
-        if (c.cellId == id)
-        {
-            c.audioPath    = audioPath;
-            c.featuresPath = featuresPath;
-            c.status       = status;
-            c.errorMessage = errorMessage;
-            saveManifest();
-            return;
-        }
+        auto& c        = manifest.cells[it->second];
+        c.audioPath    = audioPath;
+        c.featuresPath = featuresPath;
+        c.status       = status;
+        c.errorMessage = errorMessage;
+        ++manifestDirtyCells;
+        maybeSaveManifest();
+        return;
     }
+    manifestIndexById.emplace (id, manifest.cells.size());
     manifest.cells.push_back ({ id, audioPath, featuresPath, status, errorMessage });
-    saveManifest();
+    ++manifestDirtyCells;
+    maybeSaveManifest();
 }
 
 // ── On-disk paths ────────────────────────────────────────────────────────────

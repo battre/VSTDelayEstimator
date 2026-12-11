@@ -186,6 +186,7 @@ private:
 
     void loadOrCreateManifest();
     void saveManifest();
+    void maybeSaveManifest();
     void recordCellInManifest (const std::string& cellId,
                                 const std::string& audioPath,
                                 const std::string& featuresPath,
@@ -208,6 +209,9 @@ private:
     std::vector<Cell> planned;
 
     schemas::Manifest manifest;
+    std::unordered_map<std::string, std::size_t> manifestIndexById;
+    int               manifestDirtyCells { 0 };
+    double            lastManifestSaveMs { 0.0 };
 
     /** Per-step cursor.  initOnce / finalizeOnce flip the bools; stepOneCell
      *  walks `planned` from `nextCellIndex`. */

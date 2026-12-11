@@ -648,8 +648,44 @@ void MeasurePage::start()
     statusLabel.setText (app::utf8 (u8"Running… ")
                             + juce::String (pipeline->cells().size()) + " cells",
                           juce::dontSendNotification);
-    progressValue  = 0.0;
-    runStartTimeMs = juce::Time::getMillisecondCounterHiRes();
+    progressValue    = 0.0;
+    runStartTimeMs   = juce::Time::getMillisecondCounterHiRes();
+    ewmaSecPerWeight = 0.0;
+    etaMeasuredCells = 0;
+    lastActiveCount  = 0;
+
+    // Precompute per-cell relative work weights + suffix sums so the live ETA
+    // stays accurate when a run mixes fast Short/warmup cells with slower
+    // Sustain and Legato cells.
+    std::unordered_map<std::string, schemas::ArticulationType> artTypeByName;
+    for (const auto& a : arts)
+        artTypeByName.emplace (a.name, a.type);
+
+    const auto& plannedCells = pipeline->cells();
+    cellWorkWeights.resize (plannedCells.size(), 1.0);
+    for (std::size_t i = 0; i < plannedCells.size(); ++i)
+    {
+        const auto& c = plannedCells[i];
+        double w = 1.0;
+        if (const auto it = artTypeByName.find (c.articulationName); it != artTypeByName.end())
+        {
+            switch (it->second)
+            {
+                case schemas::ArticulationType::Short:   w = 1.0; break;
+                case schemas::ArticulationType::Legato:  w = 4.5; break;
+                case schemas::ArticulationType::Sustain:
+                case schemas::ArticulationType::FromPrefix:
+                default:                                 w = 2.5; break;
+            }
+        }
+        if (c.isWarmup)
+            w *= 0.25;
+        cellWorkWeights[i] = w;
+    }
+
+    remainingWorkAfter.assign (plannedCells.size() + 1, 0.0);
+    for (std::size_t i = plannedCells.size(); i-- > 0;)
+        remainingWorkAfter[i] = remainingWorkAfter[i + 1] + cellWorkWeights[i];
 
     if (muteToggle.getToggleState())
         manager.setLiveOutputMuted (true);
@@ -665,12 +701,35 @@ void MeasurePage::scheduleNextStep()
             if (safeThis == nullptr || safeThis->pipeline == nullptr)
                 return;
 
+            const double stepStartMs = juce::Time::getMillisecondCounterHiRes();
             const bool more = safeThis->pipeline->stepOneCell();
+            const double stepDurSec = std::clamp (
+                (juce::Time::getMillisecondCounterHiRes() - stepStartMs) / 1'000.0,
+                0.0005, 30.0);
 
             const auto p = safeThis->pipeline->snapshotProgress();
             const auto totalProcessed = p.doneCells + p.failedCells + p.skippedCells;
             const auto total          = juce::jmax (1, p.totalCells);
             safeThis->progressValue   = static_cast<double> (totalProcessed) / total;
+
+            // Update work-weighted EWMA rate only on cells that were actually
+            // rendered (not resumed/skipped cells, which take ~0 ms).
+            const int activeCount = p.doneCells + p.failedCells;
+            if (activeCount > safeThis->lastActiveCount && totalProcessed > 0)
+            {
+                const auto idx = static_cast<std::size_t> (totalProcessed - 1);
+                const double w = (idx < safeThis->cellWorkWeights.size())
+                                     ? safeThis->cellWorkWeights[idx]
+                                     : 1.0;
+                const double sampleSecPerW = stepDurSec / std::max (0.1, w);
+                if (safeThis->etaMeasuredCells == 0)
+                    safeThis->ewmaSecPerWeight = sampleSecPerW;
+                else
+                    safeThis->ewmaSecPerWeight = 0.05 * sampleSecPerW
+                                                 + 0.95 * safeThis->ewmaSecPerWeight;
+                ++safeThis->etaMeasuredCells;
+                safeThis->lastActiveCount = activeCount;
+            }
 
             juce::String progressText = juce::String (totalProcessed) + " / "
                 + juce::String (p.totalCells) + " cells  "
@@ -678,13 +737,15 @@ void MeasurePage::scheduleNextStep()
                 + " skipped=" + juce::String (p.skippedCells)
                 + " failed=" + juce::String (p.failedCells) + ")";
 
-            if (more && totalProcessed > 0 && totalProcessed < p.totalCells)
+            if (more && totalProcessed > 0 && totalProcessed < p.totalCells
+                && safeThis->etaMeasuredCells >= 3
+                && safeThis->ewmaSecPerWeight > 0.0)
             {
-                const double elapsedSec = std::max (
-                    0.0,
-                    (juce::Time::getMillisecondCounterHiRes() - safeThis->runStartTimeMs) / 1'000.0);
-                const double remainingSec = (elapsedSec / static_cast<double> (totalProcessed))
-                                            * static_cast<double> (p.totalCells - totalProcessed);
+                const auto remIdx = static_cast<std::size_t> (totalProcessed);
+                const double remWork = (remIdx < safeThis->remainingWorkAfter.size())
+                                           ? safeThis->remainingWorkAfter[remIdx]
+                                           : static_cast<double> (p.totalCells - totalProcessed);
+                const double remainingSec = safeThis->ewmaSecPerWeight * remWork;
                 progressText += app::utf8 (u8"  ·  ~")
                                 + juce::String (measure::formatDurationEstimate (remainingSec))
                                 + " left";

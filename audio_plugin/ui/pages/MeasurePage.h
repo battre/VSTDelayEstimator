@@ -148,7 +148,12 @@ private:
 
     std::unique_ptr<measure::Pipeline> pipeline;
     juce::File                         activeOutDir;
-    double                             runStartTimeMs { 0.0 };
+    double                             runStartTimeMs    { 0.0 };
+    std::vector<double>                cellWorkWeights;
+    std::vector<double>                remainingWorkAfter;
+    double                             ewmaSecPerWeight  { 0.0 };
+    int                                etaMeasuredCells  { 0 };
+    int                                lastActiveCount   { 0 };
     std::unique_ptr<juce::FileChooser> outDirChooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MeasurePage)
