@@ -70,6 +70,51 @@ juce::String formatNoteShort (int midiNote)
         std::clamp (midiNote, 0, 127), /*useSharps*/ true, /*includeOctave*/ true, /*middleC*/ 4);
 }
 
+juce::String formatIntList (const std::vector<int>& vals)
+{
+    juce::StringArray parts;
+    for (const int v : vals)
+        parts.add (juce::String (v));
+    return parts.joinIntoString (", ");
+}
+
+std::optional<std::vector<int>> parseMidiIntList (const juce::String& text,
+                                                  int minVal, int maxVal)
+{
+    const auto trimmed = text.trim();
+    if (trimmed.isEmpty())
+        return std::nullopt;
+
+    std::vector<int> out;
+    juce::StringArray tokens;
+    tokens.addTokens (trimmed, ",", "");
+    for (const auto& rawTok : tokens)
+    {
+        const auto tok = rawTok.trim();
+        if (tok.isEmpty())
+            continue;
+        bool valid = true;
+        int  start = 0;
+        if (tok[0] == '+' || tok[0] == '-')
+            start = 1;
+        if (start >= tok.length())
+            valid = false;
+        for (int i = start; valid && i < tok.length(); ++i)
+            if (! juce::CharacterFunctions::isDigit (tok[i]))
+                valid = false;
+        if (! valid)
+            continue;
+
+        const int clamped = juce::jlimit (minVal, maxVal, tok.getIntValue());
+        if (std::find (out.begin(), out.end(), clamped) == out.end())
+            out.push_back (clamped);
+    }
+
+    if (out.empty())
+        return std::nullopt;
+    return out;
+}
+
 class CheckCell final : public juce::Component
 {
 public:
@@ -253,6 +298,37 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     stepBox.setTooltip ("Semitone spacing between measured notes in each articulation's playable range.");
     addAndMakeVisible (stepBox);
 
+    const auto& mDef = project.data().measurementDefaults;
+    auto styleOverrideField = [&] (juce::Label& lbl, const juce::String& title,
+                                   juce::TextEditor& ed, const juce::String& placeholder,
+                                   const juce::String& tooltip)
+    {
+        lbl.setColour (juce::Label::textColourId, theme::text());
+        lbl.setFont (juce::FontOptions (13.0f));
+        lbl.setText (title, juce::dontSendNotification);
+        addAndMakeVisible (lbl);
+
+        ed.setColour (juce::TextEditor::backgroundColourId, theme::surface());
+        ed.setColour (juce::TextEditor::textColourId,       theme::text());
+        ed.setColour (juce::TextEditor::outlineColourId,    theme::border());
+        ed.setTextToShowWhenEmpty (placeholder, theme::textDim());
+        ed.setTooltip (tooltip);
+        addAndMakeVisible (ed);
+    };
+
+    styleOverrideField (
+        velocitiesLabel, "Velocities:", velocitiesEditor,
+        "Inherit (" + expr_map_dialog_detail::formatIntList (mDef.velocities) + ")",
+        "Optional comma-separated MIDI velocities (1-127), e.g. 40, 80, 110. Leave blank to inherit project defaults.");
+    styleOverrideField (
+        cc1Label, "CC1:", cc1Editor,
+        "Inherit (" + expr_map_dialog_detail::formatIntList (mDef.cc1Values) + ")",
+        "Optional comma-separated CC1 (Mod Wheel) values (0-127), e.g. 40, 80, 120. Leave blank to inherit project defaults.");
+    styleOverrideField (
+        cc11Label, "CC11:", cc11Editor,
+        "Inherit (" + expr_map_dialog_detail::formatIntList (mDef.cc11Values) + ")",
+        "Optional comma-separated CC11 (Expression) values (0-127), e.g. 64, 127. Leave blank to inherit project defaults.");
+
     const bool hasPlugin = (firstLoadedPluginId() != 0);
     probeRangeToggle.setColour (juce::ToggleButton::textColourId, theme::text());
     probeRrToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
@@ -366,6 +442,21 @@ void ExpressionMapImportDialog::resized()
     probeRrToggle.setBounds (probeRow);
     b.removeFromBottom (6);
 
+    auto dynamicsRow = b.removeFromBottom (26);
+    const int dynGap  = 10;
+    const int velLblW = 72;
+    const int ccLblW  = 40;
+    const int dynEdW  = std::max (80, (dynamicsRow.getWidth() - velLblW - ccLblW * 2 - dynGap * 2) / 3);
+    velocitiesLabel .setBounds (dynamicsRow.removeFromLeft (velLblW));
+    velocitiesEditor.setBounds (dynamicsRow.removeFromLeft (dynEdW));
+    dynamicsRow.removeFromLeft (dynGap);
+    cc1Label        .setBounds (dynamicsRow.removeFromLeft (ccLblW));
+    cc1Editor       .setBounds (dynamicsRow.removeFromLeft (dynEdW));
+    dynamicsRow.removeFromLeft (dynGap);
+    cc11Label       .setBounds (dynamicsRow.removeFromLeft (ccLblW));
+    cc11Editor      .setBounds (dynamicsRow);
+    b.removeFromBottom (6);
+
     auto modeRow = b.removeFromBottom (26);
     modeLabel.setBounds (modeRow.removeFromLeft (92));
     stepBox  .setBounds (modeRow.removeFromRight (160));
@@ -456,6 +547,21 @@ void ExpressionMapImportDialog::setRangeStepOverride (int semitones)
         stepBox.setSelectedId (expr_map_dialog_detail::kStepAutoId, juce::dontSendNotification);
     else
         stepBox.setSelectedId (semitones, juce::dontSendNotification);
+}
+
+void ExpressionMapImportDialog::setVelocitiesText (const juce::String& text)
+{
+    velocitiesEditor.setText (text, juce::dontSendNotification);
+}
+
+void ExpressionMapImportDialog::setCc1Text (const juce::String& text)
+{
+    cc1Editor.setText (text, juce::dontSendNotification);
+}
+
+void ExpressionMapImportDialog::setCc11Text (const juce::String& text)
+{
+    cc11Editor.setText (text, juce::dontSendNotification);
 }
 
 int ExpressionMapImportDialog::getSelectedCount() const noexcept
@@ -613,6 +719,9 @@ void ExpressionMapImportDialog::updateControlStates()
     deselectVisibleButton.setEnabled (canEdit && ! visibleIndices.empty());
     modeBox              .setEnabled (canEdit);
     stepBox              .setEnabled (canEdit);
+    velocitiesEditor     .setEnabled (canEdit);
+    cc1Editor            .setEnabled (canEdit);
+    cc11Editor           .setEnabled (canEdit);
     probeRangeToggle     .setEnabled (canEdit && hasPlugin);
     probeRrToggle        .setEnabled (canEdit && hasPlugin);
 
@@ -663,6 +772,10 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
                                   && selectedStepId != expr_map_dialog_detail::kStepAutoId);
     if (hasExplicitStep)
         art.range.step = selectedStepId;
+
+    art.velocitiesOverride = expr_map_dialog_detail::parseMidiIntList (velocitiesEditor.getText(), 1, 127);
+    art.cc1Override        = expr_map_dialog_detail::parseMidiIntList (cc1Editor.getText(),        0, 127);
+    art.cc11Override       = expr_map_dialog_detail::parseMidiIntList (cc11Editor.getText(),       0, 127);
 
     const bool doRange = probeRangeToggle.getToggleState() && manager != nullptr && pluginId != 0;
     const bool doRr    = probeRrToggle.getToggleState()    && manager != nullptr && pluginId != 0;

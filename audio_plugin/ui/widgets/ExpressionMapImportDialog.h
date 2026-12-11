@@ -60,6 +60,10 @@ public:
     void setProbeRoundRobinEnabled (bool enabled);
     /** Override the imported PlayableRange step size in semitones (`<= 0` = Auto). */
     void setRangeStepOverride (int semitones);
+    /** Set optional comma-separated override lists (blank = inherit project defaults). */
+    void setVelocitiesText (const juce::String& text);
+    void setCc1Text        (const juce::String& text);
+    void setCc11Text       (const juce::String& text);
 
     [[nodiscard]] int getTotalRowCount()   const noexcept { return static_cast<int> (rows.size()); }
     [[nodiscard]] int getVisibleRowCount() const noexcept { return static_cast<int> (visibleIndices.size()); }
@@ -142,6 +146,12 @@ private:
     juce::ComboBox                modeBox;
     juce::Label                   stepLabel;
     juce::ComboBox                stepBox;
+    juce::Label                   velocitiesLabel;
+    juce::TextEditor              velocitiesEditor;
+    juce::Label                   cc1Label;
+    juce::TextEditor              cc1Editor;
+    juce::Label                   cc11Label;
+    juce::TextEditor              cc11Editor;
     juce::ToggleButton            probeRangeToggle { "Probe playable range per articulation" };
     juce::ToggleButton            probeRrToggle    { "Probe round robins per articulation" };
     juce::Label                   probeHintLabel;
