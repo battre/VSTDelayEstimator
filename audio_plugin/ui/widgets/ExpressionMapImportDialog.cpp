@@ -66,7 +66,7 @@ schemas::ArticulationType comboIdToType (int id) noexcept
 juce::String formatNoteShort (int midiNote)
 {
     return juce::MidiMessage::getMidiNoteName (
-        std::clamp (midiNote, 0, 127), /*useSharps*/ true, /*includeOctave*/ true, /*middleC*/ 3);
+        std::clamp (midiNote, 0, 127), /*useSharps*/ true, /*includeOctave*/ true, /*middleC*/ 4);
 }
 
 class CheckCell final : public juce::Component

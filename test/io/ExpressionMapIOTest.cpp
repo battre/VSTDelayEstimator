@@ -344,7 +344,7 @@ TEST (ExpressionMapIO, ParsesCubaseBabylonWavesXmlAndSkipsSeparators)
         EXPECT_EQ (cc->value, 81);
     }
     EXPECT_EQ (io::ExpressionMapIO::formatPrefixSummary (parsed.slots[0].prefix),
-               "Note C0 (24) v1, CC58=81");
+               "Note C1 (24) v1, CC58=81");
 
     // Slot 1: Spiccato
     EXPECT_EQ (parsed.slots[1].name, "Spiccato");

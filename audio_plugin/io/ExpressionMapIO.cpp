@@ -456,7 +456,7 @@ juce::String formatPrefixSummary (const schemas::Prefix& prefix)
             if constexpr (std::is_same_v<T, schemas::NoteEvent>)
             {
                 const auto noteName = juce::MidiMessage::getMidiNoteName (
-                    e.note, /*useSharps*/ true, /*includeOctave*/ true, /*middleC*/ 3);
+                    e.note, /*useSharps*/ true, /*includeOctave*/ true, /*middleC*/ 4);
                 parts.add ("Note " + noteName + " (" + juce::String (e.note)
                            + ") v" + juce::String (e.velocity));
             }
