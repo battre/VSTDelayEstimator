@@ -38,7 +38,7 @@ constexpr int kColStatus  = 4;
 
 BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
                                     const std::vector<juce::File>& recentProjects)
-    : manager (m), recents (recentProjects), runner (m)
+    : recents (recentProjects), runner (m)
 {
     introLabel.setColour (juce::Label::textColourId, theme::textDim());
     introLabel.setFont (juce::FontOptions (13.0f));

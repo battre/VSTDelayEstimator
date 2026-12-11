@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 3.25 FATAL_ERROR)
 
 set(CMAKE_POLICY_DEFAULT_CMP0141 NEW CACHE STRING "" FORCE)
 
-# macOS minimum deployment target (JUCE requires 10.13+)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13" CACHE STRING "" FORCE)
+# macOS minimum deployment target (11.0+ required by modern Apple SDK libc++ and arm64)
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "" FORCE)
 # Build universal binary (Apple Silicon + Intel)
 set(CMAKE_OSX_ARCHITECTURES "x86_64;arm64" CACHE STRING "" FORCE)
 

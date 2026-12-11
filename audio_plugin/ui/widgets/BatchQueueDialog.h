@@ -80,7 +80,6 @@ private:
 
     [[nodiscard]] juce::String formatRowStatus (const QueueRow& r) const;
 
-    hosting::HostedPluginManager&       manager;
     std::vector<juce::File>             recents;
     std::vector<QueueRow>               rows;
     measure::BatchRunner                runner;
