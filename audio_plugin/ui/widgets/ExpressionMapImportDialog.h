@@ -168,7 +168,8 @@ private:
     juce::TextEditor              cc11Editor;
     juce::ToggleButton            probeRangeToggle    { "Probe playable range" };
     juce::ToggleButton            probeRrToggle       { "Probe round robins" };
-    juce::ToggleButton            pruneDynamicsToggle { "Auto-prune unused Vel / CC1" };
+    juce::ToggleButton            pruneDynamicsToggle { "Auto-prune Vel / CC1" };
+    juce::ToggleButton            muteOutputToggle    { "Mute output" };
     juce::Label                   probeHintLabel;
 
     // Footer

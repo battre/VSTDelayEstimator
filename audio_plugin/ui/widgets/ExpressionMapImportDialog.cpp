@@ -24,6 +24,7 @@
 #include "../../check/RoundRobinCheck.h"
 #include "../../io/YamlIO.h"
 #include "../../measure/DynamicsProber.h"
+#include "../../measure/OfflineRenderer.h"
 #include "../../measure/PlanExpansion.h"
 #include "../../measure/RangeProber.h"
 #include "../../project/ProjectIO.h"
@@ -394,15 +395,38 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     probeRangeToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
     probeRrToggle      .setColour (juce::ToggleButton::textColourId, theme::text());
     pruneDynamicsToggle.setColour (juce::ToggleButton::textColourId, theme::text());
+    muteOutputToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
     probeRangeToggle   .setToggleState (hasPlugin, juce::dontSendNotification);
     probeRrToggle      .setToggleState (hasPlugin, juce::dontSendNotification);
     pruneDynamicsToggle.setToggleState (hasPlugin, juce::dontSendNotification);
+    muteOutputToggle   .setToggleState (true,      juce::dontSendNotification);
     pruneDynamicsToggle.setTooltip (
         "Probes 3 notes with repeated hits to detect whether Velocity and CC1 actually affect each "
         "articulation. Unused axes collapse to a single (maximum) value; in doubt, all values are kept.");
+    muteOutputToggle.setTooltip (
+        "Mute live audio output while probing (flushes any lingering tail before unmuting).");
+    muteOutputToggle.onClick = [this]
+    {
+        if (running && manager != nullptr)
+        {
+            if (muteOutputToggle.getToggleState())
+            {
+                if (! mutedByUs)
+                    wasLiveOutputMuted = manager->isLiveOutputMuted();
+                manager->setLiveOutputMuted (true);
+                mutedByUs = true;
+            }
+            else if (mutedByUs)
+            {
+                manager->setLiveOutputMuted (wasLiveOutputMuted);
+                mutedByUs = false;
+            }
+        }
+    };
     addAndMakeVisible (probeRangeToggle);
     addAndMakeVisible (probeRrToggle);
     addAndMakeVisible (pruneDynamicsToggle);
+    addAndMakeVisible (muteOutputToggle);
 
     probeHintLabel.setColour (juce::Label::textColourId, theme::textDim());
     probeHintLabel.setFont (juce::FontOptions (12.0f));
@@ -503,6 +527,9 @@ void ExpressionMapImportDialog::resized()
     b.removeFromBottom (4);
 
     auto probeRow = b.removeFromBottom (24);
+    const int muteW = 115;
+    muteOutputToggle.setBounds (probeRow.removeFromRight (muteW));
+    probeRow.removeFromRight (8);
     const int thirdProbeW = (probeRow.getWidth() - 16) / 3;
     probeRangeToggle   .setBounds (probeRow.removeFromLeft (thirdProbeW));
     probeRow.removeFromLeft (8);
@@ -838,6 +865,7 @@ void ExpressionMapImportDialog::updateControlStates()
     probeRangeToggle     .setEnabled (canEdit && hasPlugin);
     probeRrToggle        .setEnabled (canEdit && hasPlugin);
     pruneDynamicsToggle  .setEnabled (canEdit && hasPlugin);
+    muteOutputToggle     .setEnabled (hasPlugin);
 
     importButton         .setEnabled (canEdit && getSelectedCount() > 0);
     cancelButton         .setEnabled (running);
@@ -1157,7 +1185,7 @@ void ExpressionMapImportDialog::beginAsyncImport()
                            && (probeRangeToggle.getToggleState()
                                || probeRrToggle.getToggleState()
                                || pruneDynamicsToggle.getToggleState());
-    if (willProbe && manager != nullptr)
+    if (willProbe && manager != nullptr && muteOutputToggle.getToggleState())
     {
         wasLiveOutputMuted = manager->isLiveOutputMuted();
         manager->setLiveOutputMuted (true);
@@ -1266,6 +1294,24 @@ void ExpressionMapImportDialog::restoreLiveMuteIfNeeded()
 {
     if (mutedByUs && manager != nullptr)
     {
+        // Flush any lingering reverb / release tail from the last probe before
+        // re-enabling live output so no stray sound bursts out of the speakers.
+        if (activePluginId != 0 && manager->getPluginInstance (activePluginId) != nullptr)
+        {
+            try
+            {
+                measure::OfflineRenderer::FlushOptions flushOpts;
+                flushOpts.sampleRate    = manager->getCurrentSampleRate();
+                flushOpts.blockSize     = std::max (64, manager->getCurrentBlockSize());
+                flushOpts.numChannels   = std::min (
+                    2, std::max (1, manager->getPluginInstance (activePluginId)->getTotalNumOutputChannels()));
+                flushOpts.thresholdDbfs = -65.0f;
+                flushOpts.holdMs        = 20.0;
+                flushOpts.maxFlushMs    = 500.0;
+                measure::OfflineRenderer::flushTail (*manager, activePluginId, flushOpts);
+            }
+            catch (...) {}
+        }
         manager->setLiveOutputMuted (wasLiveOutputMuted);
         mutedByUs = false;
     }
