@@ -126,6 +126,9 @@ public:
                                       const std::string& activeDetector);
 
 private:
+    void updateTitleWithDetector (const juce::String& detectorLabel);
+
+    juce::String          baseTitle;
     std::function<void()> onCloseRequested;
     /** Forward declaration of the inspector view class lives in the .cpp;
      *  the window holds a type-erased handle to avoid leaking the

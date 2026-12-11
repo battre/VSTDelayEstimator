@@ -415,6 +415,18 @@ struct CellAnalysis
     std::string activeSustainOnsetDetector;
 };
 
+/** Format the active onset detector name + parameters for the given cell. */
+juce::String formatActiveDetectorLabel (const CellAnalysis& a)
+{
+    if (a.isLegato && ! a.activeLegatoOnsetDetector.empty())
+        return formatLegatoDetectorLabel (a.activeLegatoOnsetDetector, a.legatoDetectorConfig);
+    if (a.isSustain && ! a.activeSustainOnsetDetector.empty())
+        return formatSustainDetectorLabel (a.activeSustainOnsetDetector, a.sustainDetectorConfig);
+    if (! a.isLegato && ! a.isSustain && ! a.activeOnsetDetector.empty())
+        return formatDetectorLabel (a.activeOnsetDetector, a.detectorConfig);
+    return {};
+}
+
 CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
                               juce::AudioFormatManager& formats)
 {
@@ -3320,9 +3332,18 @@ private:
                               juce::dontSendNotification);
         prevButton.setEnabled (currentIndex > 0);
         nextButton.setEnabled (currentIndex + 1 < static_cast<int> (cells.size()));
+        if (onDetectorLabelChanged)
+            onDetectorLabelChanged (formatActiveDetectorLabel (analysis));
     }
 
 public:
+    std::function<void (const juce::String&)> onDetectorLabelChanged;
+
+    [[nodiscard]] juce::String getActiveDetectorLabel() const
+    {
+        return formatActiveDetectorLabel (analysis);
+    }
+
     /** Apply fresh detector parameters + active-detector name from the
      *  Analyze tab.  Updates every entry's stored config (so a Prev / Next
      *  navigation later picks up the new params too), then re-runs the
@@ -3347,6 +3368,8 @@ public:
             applyDefaultTracesForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
+        if (onDetectorLabelChanged)
+            onDetectorLabelChanged (formatActiveDetectorLabel (analysis));
     }
 
     void applyLegatoDetectorParams (const measure::LegatoOnsetDetectorConfig& cfg,
@@ -3367,6 +3390,8 @@ public:
             applyDefaultTracesForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
+        if (onDetectorLabelChanged)
+            onDetectorLabelChanged (formatActiveDetectorLabel (analysis));
     }
 
     void applySustainDetectorParams (const measure::SustainOnsetDetectorConfig& cfg,
@@ -3387,6 +3412,8 @@ public:
             applyDefaultTracesForAnalysis (analysis);
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
+        if (onDetectorLabelChanged)
+            onDetectorLabelChanged (formatActiveDetectorLabel (analysis));
     }
 
 private:
@@ -3469,15 +3496,28 @@ CellInspectorWindow::CellInspectorWindow (juce::String                    title,
                                             std::function<void()>           onClose,
                                             hosting::PreviewAudioPlayer*    previewPlayer)
     : juce::DocumentWindow (title, theme::bg(), juce::DocumentWindow::closeButton),
+      baseTitle (std::move (title)),
       onCloseRequested (std::move (onClose))
 {
     setUsingNativeTitleBar (true);
     setResizable (true, true);
     auto* view = new CellInspectorView (std::move (cells), previewPlayer);
+    view->onDetectorLabelChanged = [this] (const juce::String& label)
+    {
+        updateTitleWithDetector (label);
+    };
     viewHandle = view;
     setContentOwned (view, false);
+    updateTitleWithDetector (view->getActiveDetectorLabel());
     centreWithSize (1100, 700);
     setVisible (true);
+}
+
+void CellInspectorWindow::updateTitleWithDetector (const juce::String& detectorLabel)
+{
+    setName (detectorLabel.isNotEmpty()
+                 ? (baseTitle + app::utf8 (u8" — ") + detectorLabel)
+                 : baseTitle);
 }
 
 CellInspectorWindow::~CellInspectorWindow()
