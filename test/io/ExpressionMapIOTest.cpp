@@ -171,12 +171,15 @@ juce::String makeSampleExpressionMapXml (bool multiChannel = false, int articula
 class RangeMockPlugin final : public juce::AudioPluginInstance
 {
 public:
-    RangeMockPlugin (int low, int high, bool silent = false)
+    RangeMockPlugin (int low, int high, bool silent = false,
+                     float amp = 0.35f, int maxBurstMs = 0)
         : juce::AudioPluginInstance (BusesProperties()
                                          .withOutput ("Out", juce::AudioChannelSet::stereo(), true)),
           playableLow (low),
           playableHigh (high),
-          silentMode (silent)
+          silentMode (silent),
+          amplitude (amp),
+          burstMs (maxBurstMs)
     {
     }
 
@@ -217,6 +220,7 @@ public:
                     continue;
                 activeNote = n;
                 phase = 0.0;
+                samplesSinceNoteOn = 0;
             }
             else if (msg.isNoteOff())
             {
@@ -230,12 +234,15 @@ public:
 
         const double freq = 440.0 * std::pow (2.0, (activeNote - 69) / 12.0);
         const double inc  = 2.0 * juce::MathConstants<double>::pi * freq / sr;
-        const int numSamples = buffer.getNumSamples();
-        const int numCh      = buffer.getNumChannels();
+        const int numSamples   = buffer.getNumSamples();
+        const int numCh        = buffer.getNumChannels();
+        const int burstSamples = (burstMs > 0) ? static_cast<int> ((burstMs * sr) / 1000.0) : 0;
         for (int i = 0; i < numSamples; ++i)
         {
-            const float sample = 0.35f * static_cast<float> (std::sin (phase));
+            const bool inBurst = (burstSamples <= 0 || samplesSinceNoteOn < burstSamples);
+            const float sample = inBurst ? (amplitude * static_cast<float> (std::sin (phase))) : 0.0f;
             phase += inc;
+            ++samplesSinceNoteOn;
             for (int ch = 0; ch < numCh; ++ch)
                 buffer.setSample (ch, i, sample);
         }
@@ -255,19 +262,24 @@ public:
     void setStateInformation (const void*, int) override {}
 
 private:
-    int    playableLow  { 55 };
-    int    playableHigh { 88 };
-    bool   silentMode   { false };
-    double sr           { 48000.0 };
-    int    activeNote   { -1 };
-    double phase        { 0.0 };
+    int    playableLow        { 55 };
+    int    playableHigh       { 88 };
+    bool   silentMode         { false };
+    float  amplitude          { 0.35f };
+    int    burstMs            { 0 };
+    double sr                 { 48000.0 };
+    int    activeNote         { -1 };
+    double phase              { 0.0 };
+    int    samplesSinceNoteOn { 0 };
 };
 
 class RangeMockFormat final : public juce::AudioPluginFormat
 {
 public:
-    RangeMockFormat (int low, int high, bool silent = false)
-        : playableLow (low), playableHigh (high), silentMode (silent) {}
+    RangeMockFormat (int low, int high, bool silent = false,
+                     float amp = 0.35f, int maxBurstMs = 0)
+        : playableLow (low), playableHigh (high), silentMode (silent),
+          amplitude (amp), burstMs (maxBurstMs) {}
 
     juce::String getName() const override { return "RangeMockFormat"; }
     bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("rangemock://"); }
@@ -285,14 +297,17 @@ protected:
                                double, int,
                                PluginCreationCallback cb) override
     {
-        cb (std::make_unique<RangeMockPlugin> (playableLow, playableHigh, silentMode), {});
+        cb (std::make_unique<RangeMockPlugin> (playableLow, playableHigh, silentMode,
+                                               amplitude, burstMs), {});
     }
     bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
 
 private:
-    int  playableLow;
-    int  playableHigh;
-    bool silentMode;
+    int   playableLow;
+    int   playableHigh;
+    bool  silentMode;
+    float amplitude;
+    int   burstMs;
 };
 
 }  // namespace
@@ -497,6 +512,42 @@ TEST (RangeProber, ReportsNotFoundOnSilentArticulation)
     const auto res = measure::RangeProber::probe (mgr, pluginId, art, opts);
     EXPECT_FALSE (res.found);
     EXPECT_FALSE (res.cancelled);
+}
+
+TEST (RangeProber, DetectsQuietShortPercussiveColLegnoHits)
+{
+    using namespace vstdelayest;
+
+    // Simulate a quiet, ultra-short Col Legno hit: 15 ms burst at -42 dBFS peak
+    // (~0.00794 linear), whose 200 ms average RMS would be ~-56 dBFS and would
+    // previously have been missed by a -55 dBFS whole-window RMS check.
+    const float colLegnoAmp = std::pow (10.0f, -42.0f / 20.0f);
+
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (
+        std::make_unique<RangeMockFormat> (55, 93, /*silent*/ false, colLegnoAmp, /*burstMs*/ 15));
+    mgr.prepareToPlay (48000.0, 512);
+
+    juce::PluginDescription desc;
+    desc.name             = "RangeMockPlugin";
+    desc.pluginFormatName = "RangeMockFormat";
+    desc.fileOrIdentifier = "rangemock://collegno";
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    schemas::Articulation art;
+    art.name = "Col Legno";
+    art.type = schemas::ArticulationType::Short;
+    art.prefix.settleMs = 20;
+
+    measure::RangeProber::Options opts;
+    opts.sampleRate = 48000;
+    opts.blockSize  = 512;
+
+    const auto res = measure::RangeProber::probe (mgr, pluginId, art, opts);
+    EXPECT_TRUE (res.found);
+    EXPECT_EQ (res.low, 55);
+    EXPECT_EQ (res.high, 93);
 }
 
 // ── ExpressionMapImportDialog Tests ──────────────────────────────────────────

@@ -30,12 +30,15 @@ struct Options
 {
     int   sampleRate           { 48'000 };
     int   blockSize            { 512 };
-    int   velocity             { 80 };
-    int   cc1                  { 80 };
+    int   velocity             { 110 };
+    int   cc1                  { 110 };
     int   cc11                 { 127 };
     int   probeHoldMs          { 150 };
     int   probeTailMs          { 50 };
-    float silenceThresholdDbfs { -55.0f };
+    /** Peak amplitude threshold in dBFS above which a probed note counts as
+     *  audible.  Uses peak (not whole-window RMS) so short percussive patches
+     *  like Col Legno aren't diluted by a 200 ms averaging window. */
+    float silenceThresholdDbfs { -60.0f };
 
     /** MIDI note numbers that must never be probed (e.g. expression-map
      *  keyswitch pitches). */

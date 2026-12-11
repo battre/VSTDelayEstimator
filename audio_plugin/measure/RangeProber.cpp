@@ -34,10 +34,10 @@ namespace
 namespace range_prober_detail
 {
 
-float computeRmsDbfs (const juce::AudioBuffer<float>& buf,
-                      int                             startSample,
-                      int                             endSample,
-                      int                             numChannels)
+float computePeakDbfs (const juce::AudioBuffer<float>& buf,
+                       int                             startSample,
+                       int                             endSample,
+                       int                             numChannels)
 {
     const int clampedStart = std::clamp (startSample, 0, buf.getNumSamples());
     const int clampedEnd   = std::clamp (endSample, clampedStart, buf.getNumSamples());
@@ -46,20 +46,16 @@ float computeRmsDbfs (const juce::AudioBuffer<float>& buf,
     if (n <= 0 || chCount <= 0)
         return -200.0f;
 
-    double sumSq = 0.0;
+    float peak = 0.0f;
     for (int ch = 0; ch < chCount; ++ch)
     {
         const auto* ptr = buf.getReadPointer (ch);
         for (int i = clampedStart; i < clampedEnd; ++i)
-        {
-            const double s = ptr[i];
-            sumSq += s * s;
-        }
+            peak = std::max (peak, std::abs (ptr[i]));
     }
-    const double rms = std::sqrt (sumSq / (static_cast<double> (n) * chCount));
-    if (rms <= 1.0e-10)
+    if (peak <= 1.0e-10f)
         return -200.0f;
-    return 20.0f * std::log10 (static_cast<float> (rms));
+    return 20.0f * std::log10 (peak);
 }
 
 int chooseStepForSpan (int span) noexcept
@@ -137,12 +133,12 @@ Result probe (hosting::HostedPluginManager& manager,
         const int pdcAfter  = std::max (0, inst->getLatencySamples());
         const int evalStart = noteOnSample + pdcAfter;
         const int evalEnd   = noteOffSample + pdcAfter + tailSamples;
-        const float rmsDb   = range_prober_detail::computeRmsDbfs (buf, evalStart, evalEnd, numChannels);
-        const bool audible  = (rmsDb > opts.silenceThresholdDbfs);
+        const float peakDb  = range_prober_detail::computePeakDbfs (buf, evalStart, evalEnd, numChannels);
+        const bool audible  = (peakDb > opts.silenceThresholdDbfs);
 
         // If the note ended with audible reverb/release, flush briefly so it
         // cannot bleed into the next probed pitch.
-        const float tailEndDb = range_prober_detail::computeRmsDbfs (
+        const float tailEndDb = range_prober_detail::computePeakDbfs (
             buf, buf.getNumSamples() - tailCheckSamples, buf.getNumSamples(), numChannels);
         if (tailEndDb > opts.silenceThresholdDbfs)
         {
@@ -150,7 +146,7 @@ Result probe (hosting::HostedPluginManager& manager,
             flushOpts.sampleRate    = static_cast<double> (sampleRate);
             flushOpts.blockSize     = blockSize;
             flushOpts.numChannels   = numChannels;
-            flushOpts.thresholdDbfs = opts.silenceThresholdDbfs;
+            flushOpts.thresholdDbfs = std::min (opts.silenceThresholdDbfs - 5.0f, -65.0f);
             flushOpts.holdMs        = 20.0;
             flushOpts.maxFlushMs    = 400.0;
             OfflineRenderer::flushTail (manager, pluginId, flushOpts);
