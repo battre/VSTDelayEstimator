@@ -40,6 +40,7 @@ constexpr int kColName   = 2;
 constexpr int kColType   = 3;
 constexpr int kColPrefix = 4;
 constexpr int kColStatus = 5;
+constexpr int kStepAutoId = 100;
 
 int typeToComboId (schemas::ArticulationType t) noexcept
 {
@@ -235,6 +236,23 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     modeBox.setSelectedId (1, juce::dontSendNotification);
     addAndMakeVisible (modeBox);
 
+    stepLabel.setColour (juce::Label::textColourId, theme::text());
+    stepLabel.setFont (juce::FontOptions (13.0f));
+    stepLabel.setText ("Step:", juce::dontSendNotification);
+    addAndMakeVisible (stepLabel);
+
+    stepBox.addItem ("Auto (4-7 semi)", expr_map_dialog_detail::kStepAutoId);
+    stepBox.addItem ("1 (every note)",  1);
+    stepBox.addItem ("2 (whole tones)", 2);
+    stepBox.addItem ("3 (minor 3rds)",  3);
+    stepBox.addItem ("4 (major 3rds)",  4);
+    stepBox.addItem ("6 (tritones)",    6);
+    stepBox.addItem ("7 (fifths)",      7);
+    stepBox.addItem ("12 (octaves)",   12);
+    stepBox.setSelectedId (expr_map_dialog_detail::kStepAutoId, juce::dontSendNotification);
+    stepBox.setTooltip ("Semitone spacing between measured notes in each articulation's playable range.");
+    addAndMakeVisible (stepBox);
+
     const bool hasPlugin = (firstLoadedPluginId() != 0);
     probeRangeToggle.setColour (juce::ToggleButton::textColourId, theme::text());
     probeRrToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
@@ -350,7 +368,11 @@ void ExpressionMapImportDialog::resized()
 
     auto modeRow = b.removeFromBottom (26);
     modeLabel.setBounds (modeRow.removeFromLeft (92));
-    modeBox.setBounds (modeRow);
+    stepBox  .setBounds (modeRow.removeFromRight (160));
+    modeRow.removeFromRight (6);
+    stepLabel.setBounds (modeRow.removeFromRight (40));
+    modeRow.removeFromRight (12);
+    modeBox  .setBounds (modeRow);
     b.removeFromBottom (10);
 
     // Table fills remaining space
@@ -426,6 +448,14 @@ void ExpressionMapImportDialog::setProbeRangeEnabled (bool enabled)
 void ExpressionMapImportDialog::setProbeRoundRobinEnabled (bool enabled)
 {
     probeRrToggle.setToggleState (enabled, juce::dontSendNotification);
+}
+
+void ExpressionMapImportDialog::setRangeStepOverride (int semitones)
+{
+    if (semitones <= 0)
+        stepBox.setSelectedId (expr_map_dialog_detail::kStepAutoId, juce::dontSendNotification);
+    else
+        stepBox.setSelectedId (semitones, juce::dontSendNotification);
 }
 
 int ExpressionMapImportDialog::getSelectedCount() const noexcept
@@ -582,6 +612,7 @@ void ExpressionMapImportDialog::updateControlStates()
     selectVisibleButton  .setEnabled (canEdit && ! visibleIndices.empty());
     deselectVisibleButton.setEnabled (canEdit && ! visibleIndices.empty());
     modeBox              .setEnabled (canEdit);
+    stepBox              .setEnabled (canEdit);
     probeRangeToggle     .setEnabled (canEdit && hasPlugin);
     probeRrToggle        .setEnabled (canEdit && hasPlugin);
 
@@ -627,6 +658,12 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
         art.legato = lc;
     }
 
+    const int selectedStepId = stepBox.getSelectedId();
+    const bool hasExplicitStep = (selectedStepId > 0
+                                  && selectedStepId != expr_map_dialog_detail::kStepAutoId);
+    if (hasExplicitStep)
+        art.range.step = selectedStepId;
+
     const bool doRange = probeRangeToggle.getToggleState() && manager != nullptr && pluginId != 0;
     const bool doRr    = probeRrToggle.getToggleState()    && manager != nullptr && pluginId != 0;
 
@@ -650,7 +687,8 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
             if (r.found)
             {
                 rangeFound = true;
-                art.range  = schemas::PlayableRange { r.low, r.high, r.step };
+                const int chosenStep = hasExplicitStep ? selectedStepId : r.step;
+                art.range  = schemas::PlayableRange { r.low, r.high, chosenStep };
                 statusParts.add (expr_map_dialog_detail::formatNoteShort (r.low)
                                  + app::utf8 (u8"–")
                                  + expr_map_dialog_detail::formatNoteShort (r.high));

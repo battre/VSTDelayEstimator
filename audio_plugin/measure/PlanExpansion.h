@@ -38,9 +38,11 @@ struct RunEstimate
     double estimatedWallSec { 0.0 };
 };
 
-/** Default conservative offline-render speed multiplier used when
- *  converting total rendered audio seconds into a pre-run wall-clock ETA. */
-inline constexpr double kDefaultOfflineSpeedFactor = 4.0;
+/** Default offline-render speed multiplier used when converting total
+ *  rendered audio seconds into a pre-run wall-clock ETA.  Modern sample
+ *  engines (Kontakt, SINE, Synchron) typically render offline at ~50–100×
+ *  realtime, and adaptive early-stop trims silent tails further. */
+inline constexpr double kDefaultOfflineSpeedFactor = 60.0;
 
 /** Expand the selected @a articulations into the full sequence of cells the
  *  pipeline will render, resolving per-articulation overrides against the

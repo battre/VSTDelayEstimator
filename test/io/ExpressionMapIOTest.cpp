@@ -617,9 +617,10 @@ TEST (ExpressionMapImportDialog, FilteringSelectionAndAddVsReplace)
     EXPECT_EQ (updatedLong.chosenTrackDelayMs, 140);
     EXPECT_EQ (updatedLong.prefix.events.size(), 2u);
 
-    // Mode 2: Replace all existing articulations
+    // Mode 2: Replace all existing articulations with explicit step size override (2 semitones)
     dlg.selectAll();
     dlg.setReplaceExistingMode (true);
+    dlg.setRangeStepOverride (2);
     dlg.executeImportSynchronously();
 
     EXPECT_EQ (callbackCount, 2);
@@ -627,4 +628,5 @@ TEST (ExpressionMapImportDialog, FilteringSelectionAndAddVsReplace)
     EXPECT_TRUE (artDir.getChildFile ("Long.yaml").existsAsFile());
     EXPECT_TRUE (artDir.getChildFile ("Spiccato.yaml").existsAsFile());
     EXPECT_TRUE (artDir.getChildFile ("Legato Marcato.yaml").existsAsFile());
+    EXPECT_EQ (ui::pages::ArticulationFormIo::load (artDir.getChildFile ("Spiccato.yaml")).range.step, 2);
 }

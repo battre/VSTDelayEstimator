@@ -35,7 +35,7 @@ constexpr double kEstSustainHoldMs      = 3'000.0;
 constexpr double kEstSustainReleaseMs   = 600.0;
 constexpr double kEstLegatoSecondHoldMs = 2'000.0;
 constexpr double kEstLegatoTailMs       = 500.0;
-constexpr double kEstPerCellOverheadSec = 0.05;    // WAV/YAML I/O + feature extraction
+constexpr double kEstPerCellOverheadSec = 0.015;   // WAV/YAML I/O + feature extraction (measurement cells)
 
 double estimatePrefixMs (const schemas::Articulation& art)
 {
@@ -259,8 +259,10 @@ RunEstimate estimateArticulationRun (
         const double perCellSec = estimateCellAudioSec (articulation);
         const double speed      = std::max (0.1, offlineSpeedFactor);
         est.renderedAudioSec    = static_cast<double> (est.totalCells) * perCellSec;
+        // Warmup cells skip WAV/YAML writes and feature extraction, so only
+        // measurement cells incur the per-cell I/O + analysis overhead.
         est.estimatedWallSec    = est.renderedAudioSec / speed
-                                  + static_cast<double> (est.totalCells) * kEstPerCellOverheadSec;
+                                  + static_cast<double> (est.measurementCells) * kEstPerCellOverheadSec;
     }
     return est;
 }

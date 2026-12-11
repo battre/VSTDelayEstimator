@@ -58,6 +58,8 @@ public:
     void setReplaceExistingMode (bool replace);
     void setProbeRangeEnabled (bool enabled);
     void setProbeRoundRobinEnabled (bool enabled);
+    /** Override the imported PlayableRange step size in semitones (`<= 0` = Auto). */
+    void setRangeStepOverride (int semitones);
 
     [[nodiscard]] int getTotalRowCount()   const noexcept { return static_cast<int> (rows.size()); }
     [[nodiscard]] int getVisibleRowCount() const noexcept { return static_cast<int> (visibleIndices.size()); }
@@ -138,6 +140,8 @@ private:
     // Options panel
     juce::Label                   modeLabel;
     juce::ComboBox                modeBox;
+    juce::Label                   stepLabel;
+    juce::ComboBox                stepBox;
     juce::ToggleButton            probeRangeToggle { "Probe playable range per articulation" };
     juce::ToggleButton            probeRrToggle    { "Probe round robins per articulation" };
     juce::Label                   probeHintLabel;
