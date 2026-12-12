@@ -1226,6 +1226,63 @@ TEST (LegatoOnsetDetector, OutOfRangeSilentNote2ReturnsNullopt)
     }
 }
 
+TEST (LegatoOnsetDetector, QuietPianissimoTransitionAroundMinus60DbfsStillDetects)
+{
+    // Regression test for quiet pp/p libraries (e.g. Spitfire Chamber Strings
+    // at CC1=40) where Note 1 sits around -58 dBFS RMS and Note 2 dips just
+    // below -60 dBFS RMS (-61.5 dBFS).  isNote2Silent must NOT reject this as
+    // out-of-range since Note 2 only dropped ~3.5 dB relative to Note 1.
+    constexpr int n1 = 62;  // D4
+    constexpr int n2 = 64;  // E4
+    constexpr double kNote2OnMs      = 1100.0;
+    constexpr double kTransitionMs   = 1280.0;  // +180 ms after Note 2 on
+    constexpr double kCrossfadeMs    = 60.0;
+    constexpr double kBufferDurMs    = 2600.0;
+    const int totalSamples = static_cast<int> (std::round (kBufferDurMs * kSampleRate / 1000.0));
+    const int searchStart  = static_cast<int> (std::round (kNote2OnMs * kSampleRate / 1000.0));
+
+    juce::AudioBuffer<float> buf (1, totalSamples);
+    auto* dst = buf.getWritePointer (0);
+    const double f1    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double f2    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+    const double twoPi = juce::MathConstants<double>::twoPi;
+
+    // Amp 0.0018 gives ~-58 dBFS RMS; amp 0.0012 gives ~-61.5 dBFS RMS.
+    constexpr double kAmp1 = 0.0018;
+    constexpr double kAmp2 = 0.0012;
+
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        const double tSec = static_cast<double> (i) / static_cast<double> (kSampleRate);
+        const double tMs  = tSec * 1000.0;
+        const double blend = std::clamp ((tMs - kTransitionMs) / kCrossfadeMs, 0.0, 1.0);
+
+        double s1 = 0.0, s2 = 0.0;
+        for (int h = 1; h <= 4; ++h)
+        {
+            const double w = 1.0 / static_cast<double> (h);
+            s1 += w * std::sin (twoPi * f1 * static_cast<double> (h) * tSec);
+            s2 += w * std::sin (twoPi * f2 * static_cast<double> (h) * tSec);
+        }
+        dst[i] = static_cast<float> ((1.0 - blend) * kAmp1 * s1 + blend * kAmp2 * s2);
+    }
+
+    vstdelayest::analysis::YinPitchDetector yin (2048);
+    const auto frames = yin.analyse (buf, kSampleRate, (kSampleRate * 10) / 1'000);
+
+    LegatoOnsetDetectorConfig cfg;
+    const auto fluxOnset = makeLegatoOnsetDetector (LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg)
+                               ->findOnset (frames, buf, n1, n2, searchStart, kSampleRate);
+    ASSERT_TRUE (fluxOnset.has_value());
+    const double fluxMs = static_cast<double> (*fluxOnset - searchStart) * 1000.0 / kSampleRate;
+    EXPECT_GE (fluxMs, 140.0);
+    EXPECT_LE (fluxMs, 240.0);
+
+    const auto balOnset = makeLegatoOnsetDetector (LegatoOnsetDetectorKind::HarmonicEnergyBalance, cfg)
+                              ->findOnset (frames, buf, n1, n2, searchStart, kSampleRate);
+    ASSERT_TRUE (balOnset.has_value());
+}
+
 // ── Env-var-gated real-library benchmark (VSTDELAYEST_EXAMPLES_DIR) ─────────
 
 namespace

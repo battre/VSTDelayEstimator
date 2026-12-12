@@ -71,8 +71,12 @@ float computeRmsInRange (const juce::AudioBuffer<float>& buf,
 }
 
 /** Return true when @p buf had audible Note-1 signal before @p searchStart
- *  (RMS >= -60 dBFS) but drops to silence (< -60 dBFS) in the post-transition
- *  steady-state region — characteristic of out-of-range / unmapped Note-2 cells.
+ *  (RMS >= -60 dBFS) but drops to silence in the post-transition steady-state
+ *  region — characteristic of out-of-range / unmapped Note-2 cells.
+ *  Requires BOTH an absolute floor (< -60 dBFS) AND a large relative drop from
+ *  Note 1 (>= 26 dB below Note 1, or true digital silence < -80 dBFS), so
+ *  quiet pp/p passages (e.g. Spitfire Chamber Strings at CC1=40 hovering
+ *  around -58 to -61 dBFS) are not falsely rejected as silent.
  *  Synthetic pitch-only buffers (all-zero audio) return false so unit tests
  *  with silent dummy buffers are unaffected. */
 bool isNote2Silent (const juce::AudioBuffer<float>& buf,
@@ -83,9 +87,12 @@ bool isNote2Silent (const juce::AudioBuffer<float>& buf,
     if (n <= 0 || sampleRate <= 0 || searchStart <= 0 || searchStart >= n)
         return false;
 
-    constexpr float kSilenceRms = 1.0e-3f;  // -60 dBFS
+    constexpr float kSilenceRms        = 1.0e-3f;  // -60 dBFS
+    constexpr float kDigitalSilenceRms = 1.0e-4f;  // -80 dBFS
+    constexpr float kMaxRelativeRatio  = 0.05f;    // -26 dB drop from Note 1
     const int preStart = std::max (0, searchStart - (sampleRate * 500) / 1000);
-    if (computeRmsInRange (buf, preStart, searchStart) < kSilenceRms)
+    const float preRms = computeRmsInRange (buf, preStart, searchStart);
+    if (preRms < kSilenceRms)
         return false;
 
     const int remaining = n - searchStart;
@@ -94,7 +101,9 @@ bool isNote2Silent (const juce::AudioBuffer<float>& buf,
     if (postEnd <= postStart)
         return false;
 
-    return computeRmsInRange (buf, postStart, postEnd) < kSilenceRms;
+    const float postRms = computeRmsInRange (buf, postStart, postEnd);
+    return postRms < kDigitalSilenceRms
+           || (postRms < kSilenceRms && postRms < preRms * kMaxRelativeRatio);
 }
 
 /** Return true when at least two valid pitch frames at or after @p startSec
