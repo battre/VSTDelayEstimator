@@ -173,24 +173,27 @@
     detected and flagged with a banner.
   </p>
   <ul>
-    <li><strong>Auto-classification &amp; filtering</strong> — slots are automatically classified as <em>Short</em>, <em>Sustain</em>, or <em>Legato</em> (editable per row), with live substring filtering and <em>Select All / None / Visible</em> controls.</li>
-    <li><strong>Add / update vs. Replace</strong> — choose whether to add/update matching articulation names (preserving any existing measured delays) or replace all existing articulations in the project.</li>
-    <li><strong>Per-articulation playable-range probing</strong> — when a plugin is loaded, runs a fast coarse-then-binary-search probe (~15–22 short offline renders per articulation, automatically excluding keyswitch pitches) to detect each articulation's exact playable note range.</li>
+    <li><strong>Auto-classification &amp; filtering</strong> — slots are automatically classified as <em>Short</em>, <em>Sustain</em>, <em>Legato</em>, or <em>Trill (2 notes)</em> (editable per row), with live substring filtering and <em>Select All / None / Visible</em> controls.</li>
+    <li><strong>Step size &amp; dynamics overrides</strong> — choose an explicit playable-range <strong>Step</strong> (semitones, or <em>Auto</em>) and optional comma-separated <strong>Velocities</strong>, <strong>CC1</strong>, and <strong>CC11</strong> lists (or leave blank to inherit project defaults).  Use <code>-1</code> for CC1 or CC11 to leave that controller untouched; slots whose prefix already sets CC1/CC11 are protected automatically, and the <strong>CC1 Off for Shorts</strong> button sets <code>Off (-1)</code> on every Short row in one click (useful for libraries like CSS where CC1 switches short articulations).</li>
+    <li><strong>Per-articulation playable-range probing &amp; 2-note trill fallback</strong> — when a plugin is loaded, runs a fast coarse-then-binary-search probe (~15–22 short offline renders per articulation, automatically excluding keyswitch pitches) to detect each articulation's exact playable note range.  If a single-note probe produces silence, the importer automatically retries as a <strong>2-note trill</strong> and switches the articulation to <em>Trill (2 notes)</em> if it speaks.</li>
     <li><strong>Automatic round-robin probing</strong> — optionally probes each articulation's round-robin count at its midpoint pitch and stores both the <code>round_robin:</code> report and suggested <code>repetitions</code> override directly in the YAML.</li>
+    <li><strong>RR-aware Velocity / CC1 auto-pruning</strong> — per-row <strong>Vel</strong> and <strong>CC1</strong> dropdowns (<em>Auto</em>, <em>All</em>, <em>Max</em>, and <em>Off (-1)</em> for CC1) paired with the <em>Auto-prune Vel / CC1</em> checkbox probe 3 notes with repeated hits (and 2-note overlapping slurs for Legato velocity) to detect unused dynamic axes while accounting for round-robin variance.  Unused axes collapse to their maximum value (saving 3×–6× measurement cells); when in doubt, all values are kept.</li>
+    <li><strong>Mute output &amp; transactional Save / Cancel</strong> — live output is muted during probing (with reverb-tail flushing before unmuting).  Clicking <strong>Import Selected</strong> stages all probed results in memory and reports the total planned sample count without modifying disk; click <strong>Save</strong> to write the selected articulations (in <em>Add / update</em> or <em>Replace</em> mode) or <strong>Cancel</strong> at any time to discard without touching previously configured articulations.</li>
   </ul>
   <h4>Top-level fields</h4>
   <ul>
     <li><strong>Name</strong> — used in cell IDs, the report, and as the filename.</li>
-    <li><strong>Type</strong> — <em>Short</em> (staccato / plucked), <em>Sustain</em> (held tone), or <em>Legato</em> (slurred transition between two notes).</li>
+    <li><strong>Type</strong> — <em>Short</em> (staccato / plucked), <em>Sustain</em> (held tone), <em>Legato</em> (slurred transition between two notes), or <em>Trill (2 notes)</em> (two notes pressed 15&nbsp;ms apart to trigger a directional interval trill, e.g. CSS Trills).</li>
     <li><strong>Settle (ms)</strong> — settle window after the prefix events have fired and before the measurement note plays.</li>
-    <li><strong>Range</strong> — min / max MIDI note + step (semitones) sweep the articulation gets measured across.</li>
+    <li><strong>Range</strong> — min / max MIDI note (accepts typed note names like <code>F3</code> as well as MIDI Learn) + step (semitones) sweep the articulation gets measured across.</li>
     <li><strong>Prefix events</strong> — MIDI keyswitches + setup CCs sent before the measurement note.</li>
     <li><strong>Reset CCs</strong> — CC values applied between cells to reset stateful controllers (sustain pedal, hold-mode toggles, …).</li>
+    <li><strong>Delete / Delete all</strong> — remove the selected articulation or clear all configured articulations (with confirmation).</li>
   </ul>
-  <h4>Legato block (visible when type = Legato)</h4>
+  <h4>Legato / Trill block (visible when type = Legato or Trill)</h4>
   <ul>
-    <li><strong>Hold first (ms)</strong> — how long note 1 holds before note 2 arrives.</li>
-    <li><strong>Intervals</strong> — semitone gaps from note 1 to note 2 (CSV, e.g. <code>2, 5, 7, 12</code>).</li>
+    <li><strong>Hold first (ms)</strong> — (Legato only) how long note 1 holds before note 2 arrives.  <em>Trill (2 notes)</em> always presses note 2 15&nbsp;ms after note 1 and holds both together.</li>
+    <li><strong>Intervals</strong> — semitone gaps from note 1 to note 2 (CSV, e.g. <code>2, 5, 7, 12</code> for Legato, or <code>1, 2</code> for half/whole-step Trills).</li>
     <li><strong>Up / Down</strong> toggles — whether to measure ascending or descending pairs.</li>
   </ul>
   <h4>Measurement overrides &amp; optional CC hairpin swells</h4>
@@ -198,7 +201,10 @@
     Per-articulation overrides for velocities / CC1 / CC11 / repetitions
     / warmup.  Leave any field empty to inherit from the project
     defaults set on Configure; the placeholder text shows what value
-    will apply if you do.
+    will apply if you do.  For <strong>CC1</strong> and <strong>CC11</strong>,
+    enter <code>-1</code> to skip sending that controller (and skip
+    <em>All Controllers Off</em> in panic) so CC-switched patches keep
+    their controller state intact.
   </p>
   <p>
     For <strong>Sustain</strong> articulations you can also add an
@@ -258,7 +264,15 @@
   <p>
     Runs the offline measurement pipeline.  Tick which articulations
     to include, pick an output directory (or click <em>New</em> to
-    generate a fresh timestamped one), and press <em>Start</em>.
+    generate a fresh timestamped one), and press <em>Start</em>.  If
+    you explicitly pick an existing non-empty run folder with
+    <strong>Browse…</strong>, pressing <em>Start</em> merges/appends
+    the newly selected articulations into that folder's
+    <code>manifest.yaml</code> (skipping already-completed cells) so
+    you can measure subsets of articulations incrementally and analyze
+    them together.  During a run, the remaining-time ETA uses
+    work-weighted cell estimates with a smoothed moving average across
+    Short, Sustain, Trill, and Legato cells.
   </p>
   <p>
     The pipeline expands every articulation into a grid of <em>cells</em>:
@@ -435,35 +449,65 @@
   </p>
   <pre><code>Bartok snap — articulation config: recommended_track_delay_ms = -38 (written to YAML)
 Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42 (preview only, not persisted)</code></pre>
-  <h4>View cells</h4>
+  <h4>View cells, sorting &amp; HTML reports</h4>
   <p>
-    Opens a cell inspector window showing the waveform, an
-    <strong>RMS</strong> lane
-    (root-mean-square — a moving-average "loudness curve" wrapped around
-    the waveform; everywhere the rest of the docs says <em>RMS</em>
-    that's what we mean), a pitch lane, a spectral-flux lane, and every
-    detector's marker, for the row's audio.  Double-clicking a row in
-    the table does the same thing.
+    Click any column header in the Analyze table to sort ascending or
+    descending (missing values stay at the bottom).  Use the mouse
+    wheel to scroll the page vertically over the wide table (or
+    <strong>Shift + wheel</strong> / trackpad swipe to scroll columns
+    horizontally).
+  </p>
+  <p>
+    Click <strong>Export Report…</strong> to write a self-contained
+    <code>report.html</code> (inline CSS + SVG charts, print-to-PDF
+    friendly) containing instrument metadata, the full delay cheat-sheet
+    with <strong>IQR</strong> and <strong>SD</strong>, a visual forest
+    comparison chart, suggested track-delay groups, and collapsible
+    per-articulation drilldowns (pitch dependence, velocity dependence,
+    legato direction/interval breakdown, round-robin jitter, and top
+    outliers).
+  </p>
+  <p>
+    Click <strong>View cells</strong> (or double-click any row) to open
+    the <strong>Cell Viewer</strong>, whose title bar displays the
+    active onset detector and parameters.  The viewer shows the
+    waveform, pitch lane, and a configurable <strong>Lane 3</strong>
+    that defaults to the trace matching the active onset detector
+    (including <em>YIN Confidence</em>).  Silent out-of-range cells are
+    automatically excluded to match the Analyze table's <code>N</code>.
+    The <strong>Play</strong> button is a toggle (also bound to
+    <strong>Space</strong>), <strong>Click</strong> opens the click-alignment
+    menu, and <strong>Onsets</strong> opens the detector-marker menu.
+    On first open, a default loop region is pre-selected — <code>0–1000&nbsp;ms</code>
+    (60&nbsp;BPM pulse with pre-roll) for attacks and
+    <code>Note&nbsp;2 − 500&nbsp;ms</code> to
+    <code>max(Note&nbsp;2, est. transition) + 1000&nbsp;ms</code> for
+    legato transitions — so you can press <strong>Space</strong>
+    immediately to audition the onset in a loop.
   </p>
 
   <h3 id="tab-audition">6. Audition</h3>
   <p>
     Listen to an articulation against a click and tweak the track
-    delay live.  Pick an articulation, pick a note mode (<em>Single
-    note</em>, <em>Sweep</em>, or — for legato articulations —
-    <em>Legato slur</em>), set BPM + velocity + CC values, hit
-    <em>Play</em>, then drag the <em>Track delay</em> slider in 0.5 ms
-    increments until what you hear lands in time with the metronome.
-    Click <em>Save chosen delay</em> to persist that as
-    <code>chosen_track_delay_ms</code> on the articulation — most
-    downstream tooling prefers this user value over the analyzer's
-    recommendation when both are present.
+    delay live.  Pick an articulation, pick a note mode (<em>Range
+    centre</em>, <em>Specific note</em>, <em>Walk range</em>, or
+    <em>Random</em> — which keeps both notes of Legato slurs and
+    2-note Trills strictly inside the playable range), set BPM +
+    velocity, hit <em>Play</em>, then drag the delay slider(s) until
+    what you hear lands in time with the metronome.  Click
+    <em>Save chosen delay</em> to persist <code>chosen_track_delay_ms</code>
+    on the articulation.
   </p>
   <p>
-    Two-note slurs get a second delay slider so you can audition
-    different track-delay compensations for note 1 vs note 2
-    independently; only note 1's value is written to YAML on save
-    (note 2 is a preview).
+    For <strong>Legato</strong> two-note slurs, Note 1 is always held
+    0.5 beats past Note 2's onset across all delay-slider offsets to
+    guarantee a true legato transition, and both
+    <strong>Note 1 (attack)</strong> and <strong>Note 2 (transition)</strong>
+    delay sliders are seeded from and saved to
+    <code>chosen_attack_delay_ms</code> and
+    <code>chosen_track_delay_ms</code>.  For <strong>Trill (2 notes)</strong>
+    articulations, Note 1 and Note 2 are pressed in quick succession
+    (~15&nbsp;ms apart) using the selected Interval and Direction.
   </p>
 </section>
 
