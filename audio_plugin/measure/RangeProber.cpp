@@ -109,60 +109,76 @@ Result probe (hosting::HostedPluginManager& manager,
         if (const auto it = cache.find (midiNote); it != cache.end())
             return it->second;
 
-        const bool emitCc1  = (opts.cc1  >= 0 && ! measure::prefixSetsController (art.prefix, 1));
-        const bool emitCc11 = (opts.cc11 >= 0 && ! measure::prefixSetsController (art.prefix, 11));
-        juce::MidiBuffer midi;
-        measure::appendPanic (midi, 0, /*resetControllers*/ opts.cc1 >= 0 && opts.cc11 >= 0);
-        if (emitCc1)
-            midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  std::clamp (opts.cc1,  0, 127)), 0);
-        if (emitCc11)
-            midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, std::clamp (opts.cc11, 0, 127)), 0);
+        auto probeWithPartner = [&] (int partnerNote) -> bool
+        {
+            const bool emitCc1  = (opts.cc1  >= 0 && ! measure::prefixSetsController (art.prefix, 1));
+            const bool emitCc11 = (opts.cc11 >= 0 && ! measure::prefixSetsController (art.prefix, 11));
+            juce::MidiBuffer midi;
+            measure::appendPanic (midi, 0, /*resetControllers*/ opts.cc1 >= 0 && opts.cc11 >= 0);
+            if (emitCc1)
+                midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  std::clamp (opts.cc1,  0, 127)), 0);
+            if (emitCc11)
+                midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, std::clamp (opts.cc11, 0, 127)), 0);
 
-        const int noteOnSample  = measure::appendPrefix (midi, art, 0, sampleRate);
-        const int noteOffSample = noteOnSample + holdSamples;
-        midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, static_cast<juce::uint8> (velocity)), noteOnSample);
-        midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOffSample);
+            const int noteOnSample  = measure::appendPrefix (midi, art, 0, sampleRate);
+            const int noteOffSample = noteOnSample + holdSamples;
+            midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, static_cast<juce::uint8> (velocity)), noteOnSample);
+            midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOffSample);
+            if (partnerNote >= 0)
+            {
+                const int note2On = noteOnSample + std::max (1, (15 * sampleRate) / 1000);
+                midi.addEvent (juce::MidiMessage::noteOn  (1, partnerNote, static_cast<juce::uint8> (velocity)), note2On);
+                midi.addEvent (juce::MidiMessage::noteOff (1, partnerNote), noteOffSample);
+            }
+
+            const int pdcBefore    = std::max (0, inst->getLatencySamples());
+            const int totalSamples = noteOffSample + tailSamples + pdcBefore;
+
+            OfflineRenderer::Options renderOpts;
+            renderOpts.sampleRate  = static_cast<double> (sampleRate);
+            renderOpts.blockSize   = blockSize;
+            renderOpts.numChannels = numChannels;
+
+            const auto buf = OfflineRenderer::render (manager, pluginId, midi, totalSamples, renderOpts);
+            ++result.probesRun;
+
+            const int pdcAfter  = std::max (0, inst->getLatencySamples());
+            const int evalStart = noteOnSample + pdcAfter;
+            const int evalEnd   = noteOffSample + pdcAfter + tailSamples;
+            const float peakDb  = range_prober_detail::computePeakDbfs (buf, evalStart, evalEnd, numChannels);
+            const bool ok       = (peakDb > opts.silenceThresholdDbfs);
+
+            const float tailEndDb = range_prober_detail::computePeakDbfs (
+                buf, buf.getNumSamples() - tailCheckSamples, buf.getNumSamples(), numChannels);
+            if (tailEndDb > opts.silenceThresholdDbfs)
+            {
+                OfflineRenderer::FlushOptions flushOpts;
+                flushOpts.sampleRate    = static_cast<double> (sampleRate);
+                flushOpts.blockSize     = blockSize;
+                flushOpts.numChannels   = numChannels;
+                flushOpts.thresholdDbfs = std::min (opts.silenceThresholdDbfs - 5.0f, -65.0f);
+                flushOpts.holdMs        = 20.0;
+                flushOpts.maxFlushMs    = 400.0;
+                OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+            }
+            return ok;
+        };
+
+        bool audible = false;
         if (art.type == schemas::ArticulationType::Trill)
         {
-            const int partner = (midiNote + 2 <= 127 && opts.excludedNotes.count (midiNote + 2) == 0)
-                                    ? (midiNote + 2)
-                                    : std::max (0, midiNote - 2);
-            const int note2On = noteOnSample + std::max (1, (15 * sampleRate) / 1000);
-            midi.addEvent (juce::MidiMessage::noteOn  (1, partner, static_cast<juce::uint8> (velocity)), note2On);
-            midi.addEvent (juce::MidiMessage::noteOff (1, partner), noteOffSample);
+            const int upPartner   = (midiNote + 2 <= 127 && opts.excludedNotes.count (midiNote + 2) == 0)
+                                        ? (midiNote + 2) : -1;
+            const int downPartner = (midiNote - 2 >= 0 && opts.excludedNotes.count (midiNote - 2) == 0)
+                                        ? (midiNote - 2) : -1;
+            if (upPartner >= 0)
+                audible = probeWithPartner (upPartner);
+            if (! audible && downPartner >= 0 && ! isCancelled())
+                audible = probeWithPartner (downPartner);
         }
-
-        const int pdcBefore    = std::max (0, inst->getLatencySamples());
-        const int totalSamples = noteOffSample + tailSamples + pdcBefore;
-
-        OfflineRenderer::Options renderOpts;
-        renderOpts.sampleRate  = static_cast<double> (sampleRate);
-        renderOpts.blockSize   = blockSize;
-        renderOpts.numChannels = numChannels;
-
-        const auto buf = OfflineRenderer::render (manager, pluginId, midi, totalSamples, renderOpts);
-        ++result.probesRun;
-
-        const int pdcAfter  = std::max (0, inst->getLatencySamples());
-        const int evalStart = noteOnSample + pdcAfter;
-        const int evalEnd   = noteOffSample + pdcAfter + tailSamples;
-        const float peakDb  = range_prober_detail::computePeakDbfs (buf, evalStart, evalEnd, numChannels);
-        const bool audible  = (peakDb > opts.silenceThresholdDbfs);
-
-        // If the note ended with audible reverb/release, flush briefly so it
-        // cannot bleed into the next probed pitch.
-        const float tailEndDb = range_prober_detail::computePeakDbfs (
-            buf, buf.getNumSamples() - tailCheckSamples, buf.getNumSamples(), numChannels);
-        if (tailEndDb > opts.silenceThresholdDbfs)
+        else
         {
-            OfflineRenderer::FlushOptions flushOpts;
-            flushOpts.sampleRate    = static_cast<double> (sampleRate);
-            flushOpts.blockSize     = blockSize;
-            flushOpts.numChannels   = numChannels;
-            flushOpts.thresholdDbfs = std::min (opts.silenceThresholdDbfs - 5.0f, -65.0f);
-            flushOpts.holdMs        = 20.0;
-            flushOpts.maxFlushMs    = 400.0;
-            OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+            audible = probeWithPartner (-1);
         }
 
         cache[midiNote] = audible;

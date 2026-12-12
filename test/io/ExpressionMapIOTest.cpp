@@ -944,3 +944,140 @@ TEST (MidiBuildersAndImport, NegativeOneCcOmitsControllerEventsAndAutoProtectsPr
     ASSERT_TRUE (loaded.cc1Override.has_value());
     EXPECT_EQ (*loaded.cc1Override, (std::vector<int> { -1 }));
 }
+
+namespace
+{
+
+/** Mock plugin that stays silent on 1 held note and only produces sound when
+ *  >= 2 notes are held simultaneously inside [55, 79] (like CSS Trills). */
+class TwoNoteTrillOnlyMockPlugin final : public juce::AudioPluginInstance
+{
+public:
+    TwoNoteTrillOnlyMockPlugin()
+        : juce::AudioPluginInstance (
+              BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+    {}
+
+    const juce::String getName() const override { return "TwoNoteTrillOnlyMockPlugin"; }
+    void prepareToPlay (double sr, int) override { sampleRateHz = sr; }
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
+    {
+        buffer.clear();
+        for (const auto meta : midi)
+        {
+            const auto msg = meta.getMessage();
+            if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                heldNotes.clear();
+            else if (msg.isNoteOn() && msg.getVelocity() > 0)
+            {
+                const int n = msg.getNoteNumber();
+                if (n >= 55 && n <= 79)
+                    heldNotes.insert (n);
+            }
+            else if (msg.isNoteOff())
+                heldNotes.erase (msg.getNoteNumber());
+        }
+
+        if (heldNotes.size() < 2u)
+            return;
+
+        const double phaseInc = 2.0 * juce::MathConstants<double>::pi * 440.0 / sampleRateHz;
+        for (int i = 0; i < buffer.getNumSamples(); ++i)
+        {
+            const float s = 0.25f * static_cast<float> (std::sin (phase));
+            phase += phaseInc;
+            for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                buffer.setSample (ch, i, s);
+        }
+    }
+
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name             = "TwoNoteTrillOnlyMockPlugin";
+        d.pluginFormatName = "TwoNoteTrillOnlyFormat";
+        d.fileOrIdentifier = "trillmock://test";
+        d.isInstrument     = true;
+    }
+
+private:
+    double        sampleRateHz { 48000.0 };
+    double        phase        { 0.0 };
+    std::set<int> heldNotes;
+};
+
+class TwoNoteTrillOnlyFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "TwoNoteTrillOnlyFormat"; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("trillmock://"); }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+
+protected:
+    void createPluginInstance (const juce::PluginDescription&, double, int,
+                               PluginCreationCallback cb) override
+    {
+        cb (std::make_unique<TwoNoteTrillOnlyMockPlugin>(), {});
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+};
+
+}  // namespace
+
+TEST (ExpressionMapImportDialog, FallsBackToTwoNoteTrillWhenSingleNoteProbeIsSilent)
+{
+    using namespace vstdelayest;
+
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<TwoNoteTrillOnlyFormat>());
+    mgr.prepareToPlay (48000.0, 512);
+
+    juce::PluginDescription desc;
+    desc.name             = "TwoNoteTrillOnlyMockPlugin";
+    desc.pluginFormatName = "TwoNoteTrillOnlyFormat";
+    desc.fileOrIdentifier = "trillmock://test";
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    io::ParsedExpressionMap map;
+    map.mapName = "CSS Trills";
+    io::ExpressionMapSlot slot;
+    slot.name          = "Legato Trill";
+    slot.suggestedType = schemas::ArticulationType::Legato;  // initially classified as Legato!
+    map.slots.push_back (slot);
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "CSS");
+    ui::widgets::ExpressionMapImportDialog dlg (proj, &mgr, map);
+    dlg.setProbeRangeEnabled (true);
+    dlg.setProbeRoundRobinEnabled (false);
+    dlg.setPruneDynamicsEnabled (false);
+    dlg.executeImportSynchronously();
+
+    const auto loaded = ui::pages::ArticulationFormIo::load (
+        proj.root().getChildFile ("articulations/Legato Trill.yaml"));
+    EXPECT_EQ (loaded.type, schemas::ArticulationType::Trill);
+    EXPECT_EQ (loaded.range.low,  55);
+    EXPECT_EQ (loaded.range.high, 79);
+    ASSERT_TRUE (loaded.legato.has_value());
+    EXPECT_EQ (loaded.legato->intervals, (std::vector<int> { 2 }));
+}

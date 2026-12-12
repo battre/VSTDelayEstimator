@@ -996,9 +996,34 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
             opts.excludedNotes = parsed.keyswitchNotes;
             opts.cancelFlag    = &cancelFlag;
 
-            const auto r = measure::RangeProber::probe (*manager, pluginId, art, opts);
+            auto r = measure::RangeProber::probe (*manager, pluginId, art, opts);
             if (r.cancelled)
                 return false;
+
+            bool detectedAsTwoNoteTrill = false;
+            if (! r.found && art.type != schemas::ArticulationType::Trill)
+            {
+                // Fallback: some patches (e.g. CSS Trill / Legato Trill) stay
+                // silent on a single note and only sound when two notes are
+                // pressed in quick succession.  Retry as a 2-note trill.
+                auto trillProbeArt = art;
+                trillProbeArt.type = schemas::ArticulationType::Trill;
+                const auto trillRes = measure::RangeProber::probe (*manager, pluginId, trillProbeArt, opts);
+                if (trillRes.cancelled)
+                    return false;
+                if (trillRes.found)
+                {
+                    r                      = trillRes;
+                    detectedAsTwoNoteTrill = true;
+                    art.type               = schemas::ArticulationType::Trill;
+                    row.chosenType         = schemas::ArticulationType::Trill;
+                    schemas::LegatoConfig lc;
+                    lc.holdFirstMs = 15;
+                    lc.intervals   = { 2 };
+                    lc.directions  = { schemas::LegatoDirection::Up };
+                    art.legato     = lc;
+                }
+            }
 
             if (r.found)
             {
@@ -1007,7 +1032,8 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
                 art.range  = schemas::PlayableRange { r.low, r.high, chosenStep };
                 statusParts.add (expr_map_dialog_detail::formatNoteShort (r.low)
                                  + app::utf8 (u8"–")
-                                 + expr_map_dialog_detail::formatNoteShort (r.high));
+                                 + expr_map_dialog_detail::formatNoteShort (r.high)
+                                 + (detectedAsTwoNoteTrill ? juce::String (" (2-note trill)") : juce::String()));
             }
             else
             {

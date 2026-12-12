@@ -230,6 +230,15 @@ Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
                                                    juce::uint8 (juce::jlimit (1, 127, velocity))),
                     noteOn);
     midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOff);
+    if (articulation.type == schemas::ArticulationType::Trill)
+    {
+        const int partner = (midiNote + 2 <= 127) ? (midiNote + 2) : std::max (0, midiNote - 2);
+        const int note2On = noteOn + std::max (1, measure::msToSamples (15, opts.sampleRate));
+        midi.addEvent (juce::MidiMessage::noteOn  (1, partner,
+                                                       juce::uint8 (juce::jlimit (1, 127, velocity))),
+                        note2On);
+        midi.addEvent (juce::MidiMessage::noteOff (1, partner), noteOff);
+    }
 
     const int totalSamples = noteOn + std::max (holdLen + tailLen, compareLen) + prePdcSamples;
     auto audio = measure::OfflineRenderer::render (mgr, pluginId, midi,
