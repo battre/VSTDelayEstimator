@@ -2000,6 +2000,7 @@ void AnalyzePage::openInspectorForSelectedRow()
     const auto wantKey = sanitiseForCellId (r.displayName.toStdString());
 
     std::vector<widgets::CellInspectorEntry> entries;
+    std::vector<widgets::CellInspectorEntry> silentFallbackEntries;
     for (const auto& cell : manifest.cells)
     {
         if (cell.status != schemas::CellStatus::Done)
@@ -2010,6 +2011,10 @@ void AnalyzePage::openInspectorForSelectedRow()
         if (parsed->articulationKey != wantKey)
             continue;
         if (r.velocity.has_value() && parsed->velocity != *r.velocity)
+            continue;
+        if (r.cc1.has_value() && parsed->cc1.value_or (-1) != *r.cc1)
+            continue;
+        if (r.cc11.has_value() && parsed->cc11.value_or (-1) != *r.cc11)
             continue;
         if (r.isLegatoAttack)
         {
@@ -2029,9 +2034,20 @@ void AnalyzePage::openInspectorForSelectedRow()
                 continue;
         }
 
+        const auto featFile = runDir.getChildFile (cell.featuresPath);
+        bool isSilent = false;
+        if (featFile.existsAsFile())
+        {
+            if (const auto m = readFeatures (featFile);
+                m.has_value() && m->peakDbfs.has_value() && *m->peakDbfs < -60.0)
+            {
+                isSilent = true;
+            }
+        }
+
         widgets::CellInspectorEntry e;
         e.wavFile         = runDir.getChildFile (cell.audioPath);
-        e.featuresFile    = runDir.getChildFile (cell.featuresPath);
+        e.featuresFile    = featFile;
         e.label           = juce::String (cell.cellId);
         e.type            = r.type;
         e.destinationNote = parsed->note;
@@ -2045,8 +2061,14 @@ void AnalyzePage::openInspectorForSelectedRow()
         e.activeSustainOnsetDetector = activeSustain;
         e.sustainDetectorConfig      = currentSustainDetectorConfig();
         e.inspectLegatoAttack        = r.isLegatoAttack;
-        entries.push_back (std::move (e));
+        if (isSilent)
+            silentFallbackEntries.push_back (std::move (e));
+        else
+            entries.push_back (std::move (e));
     }
+
+    if (entries.empty())
+        entries = std::move (silentFallbackEntries);
 
     if (entries.empty())
     {
