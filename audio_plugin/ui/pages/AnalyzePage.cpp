@@ -452,6 +452,16 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     table.setColour (juce::ListBox::backgroundColourId, theme::surface());
     table.setHeaderHeight (24);
     table.setRowHeight (22);
+    if (auto* vp = table.getViewport())
+    {
+        // Keep vertical wheel gestures from being remapped to horizontal scroll
+        // by JUCE's Viewport when the table fits all rows vertically; forward
+        // them to the outer page scrollViewport instead.  Shift+wheel and
+        // horizontal trackpad swipes still scroll the table horizontally.
+        vp->setScrollBarsShown (/*showVert*/ false, /*showHorz*/ true,
+                                /*allowVertWheel*/ true, /*allowHorzWheel*/ true);
+        vp->addMouseListener (&tableWheelForwarder, /*wantsNested*/ true);
+    }
     contentHolder.addAndMakeVisible (table);
 
     contentHolder.addAndMakeVisible (log);
@@ -1769,6 +1779,8 @@ private:
 
 AnalyzePage::~AnalyzePage()
 {
+    if (auto* vp = table.getViewport())
+        vp->removeMouseListener (&tableWheelForwarder);
     // Stop the message-thread timer before tearing the bar down.
     stopTimer();
     // Cancel + join the worker before any AnalyzePage members are destroyed.

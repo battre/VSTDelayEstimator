@@ -158,8 +158,28 @@ private:
     // vertically so one large outer scrollbar handles the whole tab —
     // detectors at top + table at bottom — instead of leaving the
     // detector block to squeeze the table to nothing.
-    juce::Viewport   scrollViewport;
-    juce::Component  contentHolder;
+    /** Forwards vertical mouse-wheel gestures over the wide table to the outer
+     *  `scrollViewport` instead of letting the table's internal viewport turn
+     *  vertical wheel events into horizontal scrolling. */
+    struct TableWheelForwarder final : public juce::MouseListener
+    {
+        juce::Viewport& target;
+        explicit TableWheelForwarder (juce::Viewport& vp) : target (vp) {}
+        void mouseWheelMove (const juce::MouseEvent& e,
+                             const juce::MouseWheelDetails& wheel) override
+        {
+            if (std::abs (wheel.deltaY) > 0.0f && ! e.mods.isShiftDown())
+            {
+                auto vertOnly   = wheel;
+                vertOnly.deltaX = 0.0f;
+                target.mouseWheelMove (e.getEventRelativeTo (&target), vertOnly);
+            }
+        }
+    };
+
+    juce::Viewport        scrollViewport;
+    juce::Component       contentHolder;
+    TableWheelForwarder   tableWheelForwarder { scrollViewport };
     void layoutContent();
 
     juce::Label      runDirLabel;
