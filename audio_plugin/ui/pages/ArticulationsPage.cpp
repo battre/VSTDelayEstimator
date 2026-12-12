@@ -84,6 +84,8 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     duplicateButton    .onClick = [this] { duplicateSelected(); };
     importButton       .onClick = [this] { launchImportDialog(); };
     deleteButton       .onClick = [this] { deleteSelected(); };
+    deleteAllButton    .onClick = [this] { deleteAll(); };
+    deleteAllButton    .setTooltip ("Delete all configured articulations from this project.");
     importExprMapButton.setButtonText (app::utf8 (u8"Import Expr. Map…"));
     importExprMapButton.setTooltip (
         "Import articulations from a Cubase .expressionmap file (Attributes or Directions), "
@@ -93,6 +95,7 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     addAndMakeVisible (duplicateButton);
     addAndMakeVisible (importButton);
     addAndMakeVisible (deleteButton);
+    addAndMakeVisible (deleteAllButton);
     addAndMakeVisible (importExprMapButton);
 
     // Right form: container + viewport so it scrolls when needed.
@@ -372,6 +375,7 @@ void ArticulationsPage::updateFormState()
     discardButton       .setEnabled (hasSelection && formDirty);
     duplicateButton     .setEnabled (hasSelection);
     deleteButton        .setEnabled (hasSelection);
+    deleteAllButton     .setEnabled (! listEntries.empty());
     copyRangeResetButton.setEnabled (hasSelection && listEntries.size() > 1);
 
     // The Legato block is only meaningful for type=legato.  Hide rather
@@ -423,26 +427,29 @@ void ArticulationsPage::resized()
     listHeader.setBounds (sidebar.removeFromTop (24));
     sidebar.removeFromTop (4);
 
-    // Three-row button block at the bottom of the sidebar.
-    // Row 1: New + Duplicate.  Row 2: Import + Delete.
-    // Row 3: full-width "Import Expr. Map…" so the label never clips.
-    auto buttons       = sidebar.removeFromBottom (32 + 6 + 32 + 6 + 32);
-    auto buttonRowTop  = buttons.removeFromTop (32);
+    // Four-row button block at the bottom of the sidebar.
+    // Row 1: New + Duplicate.  Row 2: Delete + Delete all.
+    // Row 3: Import…  Row 4: full-width "Import Expr. Map…" so labels never clip.
+    auto buttons       = sidebar.removeFromBottom (32 * 4 + 6 * 3);
+    auto buttonRow1    = buttons.removeFromTop (32);
     buttons.removeFromTop (6);
-    auto buttonRowMid  = buttons.removeFromTop (32);
+    auto buttonRow2    = buttons.removeFromTop (32);
     buttons.removeFromTop (6);
-    auto buttonRowExpr = buttons;
-    const int half = (buttonRowTop.getWidth() - 6) / 2;
+    auto buttonRow3    = buttons.removeFromTop (32);
+    buttons.removeFromTop (6);
+    auto buttonRow4    = buttons;
+    const int half = (buttonRow1.getWidth() - 6) / 2;
 
-    newButton          .setBounds (buttonRowTop.removeFromLeft (half));
-    buttonRowTop.removeFromLeft (6);
-    duplicateButton    .setBounds (buttonRowTop);
+    newButton          .setBounds (buttonRow1.removeFromLeft (half));
+    buttonRow1.removeFromLeft (6);
+    duplicateButton    .setBounds (buttonRow1);
 
-    importButton       .setBounds (buttonRowMid.removeFromLeft (half));
-    buttonRowMid.removeFromLeft (6);
-    deleteButton       .setBounds (buttonRowMid);
+    deleteButton       .setBounds (buttonRow2.removeFromLeft (half));
+    buttonRow2.removeFromLeft (6);
+    deleteAllButton    .setBounds (buttonRow2);
 
-    importExprMapButton.setBounds (buttonRowExpr);
+    importButton       .setBounds (buttonRow3);
+    importExprMapButton.setBounds (buttonRow4);
 
     sidebar.removeFromBottom (8);
     list.setBounds (sidebar);
@@ -1175,6 +1182,51 @@ void ArticulationsPage::deleteSelected()
             project::ProjectIO::save (self->project);
             self->statusLabel.setText ("Deleted " + targetFile.getFileName() + ".",
                                        juce::dontSendNotification);
+            if (self->onProjectMutated)
+                self->onProjectMutated();
+        });
+}
+
+void ArticulationsPage::deleteAll()
+{
+    if (listEntries.empty())
+        return;
+
+    const int count = static_cast<int> (listEntries.size());
+    std::vector<juce::File> filesToDelete;
+    filesToDelete.reserve (listEntries.size());
+    for (const auto& entry : listEntries)
+        filesToDelete.push_back (entry.file);
+
+    juce::Component::SafePointer<ArticulationsPage> self (this);
+    juce::AlertWindow::showAsync (
+        juce::MessageBoxOptions()
+            .withIconType (juce::MessageBoxIconType::WarningIcon)
+            .withTitle ("Delete all articulations")
+            .withMessage ("Delete all " + juce::String (count)
+                          + " configured articulation" + (count == 1 ? "" : "s")
+                          + "?  This cannot be undone.")
+            .withButton (juce::MessageBoxButtonOptions ("Delete All", 1))
+            .withButton (juce::MessageBoxButtonOptions ("Cancel", 0)
+                             .withRole (juce::MessageBoxButtonRole::cancel)),
+        [self, files = std::move (filesToDelete)] (int result)
+        {
+            if (self == nullptr || result != 1)
+                return;
+
+            int deleted = 0;
+            for (const auto& f : files)
+                if (f.deleteFile())
+                    ++deleted;
+
+            self->formDirty   = false;
+            self->selectedRow = -1;
+            self->refreshList();
+            project::ProjectIO::save (self->project);
+            self->statusLabel.setText (
+                "Deleted " + juce::String (deleted) + " articulation"
+                    + (deleted == 1 ? "" : "s") + ".",
+                juce::dontSendNotification);
             if (self->onProjectMutated)
                 self->onProjectMutated();
         });

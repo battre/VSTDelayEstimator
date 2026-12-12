@@ -85,6 +85,7 @@ private:
     void createNewArticulation();
     void duplicateSelected();
     void deleteSelected();
+    void deleteAll();
     void copyRangeAndResetCcsToAll();
     void launchImportDialog();
     void launchExpressionMapImportDialog();
@@ -127,6 +128,7 @@ private:
     juce::TextButton  duplicateButton      { "Duplicate" };
     juce::TextButton  importButton         { "Import..." };
     juce::TextButton  deleteButton         { "Delete" };
+    juce::TextButton  deleteAllButton      { "Delete all" };
     juce::TextButton  importExprMapButton;
 
     /** File chooser for "Import" / "Import Expr. Map": held as a member so
