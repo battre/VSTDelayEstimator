@@ -82,20 +82,25 @@ public:
     [[nodiscard]] int getSelectedCount()   const noexcept;
     [[nodiscard]] juce::String getStatusText() const      { return statusLabel.getText(); }
 
-    /** Run the import synchronously on the calling thread (primarily for unit
-     *  tests; UI clicks use the async step-by-step runner). */
+    /** Run probing + commit synchronously on the calling thread (primarily for
+     *  unit tests; UI clicks stage during Import Selected and commit on Save). */
     void executeImportSynchronously();
+    /** Run probing/staging synchronously without writing to disk. */
+    void probeSelectedSynchronously();
+    /** Commit staged/selected articulations to disk without closing modal. */
+    void commitStagedToDisk();
 
 private:
     struct SlotRow
     {
-        io::ExpressionMapSlot     slot;
-        juce::String              prefixSummary;
-        schemas::ArticulationType chosenType { schemas::ArticulationType::Sustain };
-        AxisChoice                velChoice  { AxisChoice::Auto };
-        AxisChoice                cc1Choice  { AxisChoice::Auto };
-        bool                      selected   { true };
-        juce::String              status;
+        io::ExpressionMapSlot                slot;
+        juce::String                         prefixSummary;
+        schemas::ArticulationType            chosenType { schemas::ArticulationType::Sustain };
+        AxisChoice                           velChoice  { AxisChoice::Auto };
+        AxisChoice                           cc1Choice  { AxisChoice::Auto };
+        bool                                 selected   { true };
+        juce::String                         status;
+        std::optional<schemas::Articulation> stagedArt;
     };
 
     // ── TableListBoxModel ────────────────────────────────────────────────────
@@ -117,6 +122,8 @@ private:
     void finishImport (bool cancelled);
     void clearExistingArticulations();
     bool importOneRow (std::size_t rowIdx, std::uint32_t pluginId);
+    [[nodiscard]] schemas::Articulation buildArticulationForRow (const SlotRow& row) const;
+    void saveAndClose();
     void restoreLiveMuteIfNeeded();
     void closeModal();
 
@@ -181,7 +188,7 @@ private:
     juce::Label                   statusLabel;
     juce::TextButton              importButton  { "Import Selected" };
     juce::TextButton              cancelButton  { "Cancel" };
-    juce::TextButton              closeButton   { "Close" };
+    juce::TextButton              saveButton    { "Save" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ExpressionMapImportDialog)
 };

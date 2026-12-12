@@ -932,8 +932,13 @@ TEST (MidiBuildersAndImport, NegativeOneCcOmitsControllerEventsAndAutoProtectsPr
     auto proj = project::ProjectScaffold::create (tmp.root(), "CSS");
     ui::widgets::ExpressionMapImportDialog dlg (proj, nullptr, map);
     dlg.setCc1Text ("40, 80, 120");  // user typed a CC1 sweep, but prefix uses CC1 -> must stay -1!
-    dlg.executeImportSynchronously();
 
+    // Probing/staging alone must NOT touch disk until Save is clicked.
+    dlg.probeSelectedSynchronously();
+    EXPECT_FALSE (proj.root().getChildFile ("articulations/Staccatissimo.yaml").existsAsFile());
+
+    // Committing writes the staged articulation to disk.
+    dlg.commitStagedToDisk();
     const auto loaded = ui::pages::ArticulationFormIo::load (
         proj.root().getChildFile ("articulations/Staccatissimo.yaml"));
     ASSERT_TRUE (loaded.cc1Override.has_value());

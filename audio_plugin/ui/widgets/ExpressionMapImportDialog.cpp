@@ -459,19 +459,31 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     statusLabel.setText ("Ready to import.", juce::dontSendNotification);
     addAndMakeVisible (statusLabel);
 
+    importButton.setTooltip (
+        "Probe playable range, round robins, and dynamics for selected articulations. "
+        "Changes are staged in memory until you click Save.");
     importButton.onClick = [this] { beginAsyncImport(); };
+    cancelButton.setTooltip ("Cancel probing or close without modifying existing articulations.");
     cancelButton.onClick = [this]
     {
-        cancelFlag.store (true, std::memory_order_release);
-        statusLabel.setText (app::utf8 (u8"Cancelling after current articulation…"),
-                             juce::dontSendNotification);
-        cancelButton.setEnabled (false);
+        if (running)
+        {
+            cancelFlag.store (true, std::memory_order_release);
+            statusLabel.setText (app::utf8 (u8"Cancelling after current articulation…"),
+                                 juce::dontSendNotification);
+            cancelButton.setEnabled (false);
+        }
+        else
+        {
+            closeModal();
+        }
     };
-    closeButton.onClick = [this] { closeModal(); };
+    saveButton.setTooltip ("Write selected articulations to disk and close.");
+    saveButton.onClick = [this] { saveAndClose(); };
 
     addAndMakeVisible (importButton);
     addAndMakeVisible (cancelButton);
-    addAndMakeVisible (closeButton);
+    addAndMakeVisible (saveButton);
 
     rebuildFilter();
     updateControlStates();
@@ -522,7 +534,7 @@ void ExpressionMapImportDialog::resized()
 
     // Bottom footer
     auto footerButtons = b.removeFromBottom (32);
-    closeButton.setBounds (footerButtons.removeFromRight (84));
+    saveButton.setBounds (footerButtons.removeFromRight (84));
     footerButtons.removeFromRight (8);
     cancelButton.setBounds (footerButtons.removeFromRight (84));
     footerButtons.removeFromRight (8);
@@ -902,8 +914,8 @@ void ExpressionMapImportDialog::updateControlStates()
     muteOutputToggle     .setEnabled (hasPlugin);
 
     importButton         .setEnabled (canEdit && getSelectedCount() > 0);
-    cancelButton         .setEnabled (running);
-    closeButton          .setEnabled (canEdit);
+    cancelButton         .setEnabled (! running || ! cancelFlag.load (std::memory_order_acquire));
+    saveButton           .setEnabled (canEdit && getSelectedCount() > 0);
 }
 
 std::uint32_t ExpressionMapImportDialog::firstLoadedPluginId() const
@@ -1128,56 +1140,170 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
     if (cancelFlag.load (std::memory_order_acquire))
         return false;
 
-    const auto artDir = project.root().getChildFile ("articulations");
-    artDir.createDirectory();
-
-    auto sanitised = juce::File::createLegalFileName (row.slot.name).trim();
-    if (sanitised.isEmpty())
-        sanitised = "articulation";
-    const auto targetFile = artDir.getChildFile (sanitised + ".yaml");
-
-    try
-    {
-        pages::ArticulationFormIo::save (targetFile, art);
-
-        // ArticulationFormIo::save preserves `round_robin` on existing files;
-        // explicitly write the freshly probed RR report when present.
-        if (art.roundRobin.has_value())
-        {
-            io::YamlIO::mutate (targetFile, [&] (YAML::Node& node)
-            {
-                node["round_robin"] = *art.roundRobin;
-            });
-        }
-    }
-    catch (const std::exception& e)
-    {
-        row.status = juce::String ("Error: ") + e.what();
-        return false;
-    }
+    row.stagedArt = art;
 
     const auto est = measure::estimateArticulationRun (art, project.data().measurementDefaults);
     totalPlannedSamples += est.totalCells;
 
-    row.status = statusParts.isEmpty() ? juce::String ("Imported")
+    row.status = statusParts.isEmpty() ? juce::String ("Ready")
                                        : statusParts.joinIntoString (", ");
     return true;
 }
 
-void ExpressionMapImportDialog::executeImportSynchronously()
+schemas::Articulation ExpressionMapImportDialog::buildArticulationForRow (const SlotRow& row) const
+{
+    schemas::Articulation art = row.stagedArt.has_value() ? *row.stagedArt : schemas::Articulation {};
+    art.name   = row.slot.name.toStdString();
+    art.type   = row.chosenType;
+    art.prefix = row.slot.prefix;
+    if (art.type == schemas::ArticulationType::Legato)
+    {
+        if (! art.legato.has_value())
+        {
+            schemas::LegatoConfig lc;
+            lc.holdFirstMs = 1000;
+            lc.intervals   = { 2 };
+            lc.directions  = { schemas::LegatoDirection::Up, schemas::LegatoDirection::Down };
+            art.legato = lc;
+        }
+    }
+    else
+    {
+        art.legato.reset();
+    }
+
+    const int selectedStepId   = stepBox.getSelectedId();
+    const bool hasExplicitStep = (selectedStepId > 0
+                                  && selectedStepId != expr_map_dialog_detail::kStepAutoId);
+    if (hasExplicitStep)
+        art.range.step = selectedStepId;
+
+    const auto& projDefs = project.data().measurementDefaults;
+    art.velocitiesOverride = expr_map_dialog_detail::parseMidiIntList (velocitiesEditor.getText(),  1, 127);
+    art.cc1Override        = expr_map_dialog_detail::parseMidiIntList (cc1Editor.getText(),        -1, 127);
+    art.cc11Override       = expr_map_dialog_detail::parseMidiIntList (cc11Editor.getText(),       -1, 127);
+
+    if (measure::prefixSetsController (art.prefix, 11))
+        art.cc11Override = std::vector<int> { -1 };
+
+    const auto effectiveVels = art.velocitiesOverride.has_value()
+                                   ? *art.velocitiesOverride
+                                   : projDefs.velocities;
+    const auto effectiveCc1s = art.cc1Override.has_value()
+                                   ? *art.cc1Override
+                                   : projDefs.cc1Values;
+
+    if (row.velChoice == AxisChoice::One && ! effectiveVels.empty())
+    {
+        const int maxVel = *std::max_element (effectiveVels.begin(), effectiveVels.end());
+        art.velocitiesOverride = std::vector<int> { maxVel };
+    }
+    if (row.cc1Choice == AxisChoice::DontSend || measure::prefixSetsController (art.prefix, 1))
+    {
+        art.cc1Override = std::vector<int> { -1 };
+    }
+    else if (row.cc1Choice == AxisChoice::One && ! effectiveCc1s.empty())
+    {
+        int maxCc1 = -1;
+        for (const int c : effectiveCc1s)
+            if (c >= 0)
+                maxCc1 = std::max (maxCc1, c);
+        if (maxCc1 >= 0)
+            art.cc1Override = std::vector<int> { maxCc1 };
+    }
+
+    return art;
+}
+
+void ExpressionMapImportDialog::commitStagedToDisk()
+{
+    if (modeBox.getSelectedId() == 2)
+        clearExistingArticulations();
+
+    const auto artDir = project.root().getChildFile ("articulations");
+    artDir.createDirectory();
+
+    int savedCount      = 0;
+    int saveFailedCount = 0;
+    int plannedSamples  = 0;
+
+    for (auto& row : rows)
+    {
+        if (! row.selected)
+            continue;
+
+        const auto art = buildArticulationForRow (row);
+        auto sanitised = juce::File::createLegalFileName (row.slot.name).trim();
+        if (sanitised.isEmpty())
+            sanitised = "articulation";
+        const auto targetFile = artDir.getChildFile (sanitised + ".yaml");
+
+        try
+        {
+            pages::ArticulationFormIo::save (targetFile, art);
+            if (art.roundRobin.has_value())
+            {
+                io::YamlIO::mutate (targetFile, [&] (YAML::Node& node)
+                {
+                    node["round_robin"] = *art.roundRobin;
+                });
+            }
+            const auto est = measure::estimateArticulationRun (art, project.data().measurementDefaults);
+            plannedSamples += est.totalCells;
+            ++savedCount;
+        }
+        catch (const std::exception& e)
+        {
+            row.status = juce::String ("Error: ") + e.what();
+            ++saveFailedCount;
+        }
+    }
+
+    project.refresh();
+    try
+    {
+        project::ProjectIO::save (project);
+    }
+    catch (const std::exception&)
+    {
+        // Best-effort project metadata refresh.
+    }
+
+    juce::String msg = "Done. Imported " + juce::String (savedCount) + " articulation"
+                       + (savedCount == 1 ? "" : "s")
+                       + " (" + juce::String (plannedSamples) + " sample"
+                       + (plannedSamples == 1 ? "" : "s") + " to measure)";
+    if (saveFailedCount > 0)
+        msg += ", " + juce::String (saveFailedCount) + " failed";
+    msg += ".";
+    statusLabel.setText (msg, juce::dontSendNotification);
+
+    if (onImportCompleted)
+        onImportCompleted();
+}
+
+void ExpressionMapImportDialog::saveAndClose()
+{
+    if (running)
+        return;
+    commitStagedToDisk();
+    closeModal();
+}
+
+void ExpressionMapImportDialog::probeSelectedSynchronously()
 {
     pendingQueue.clear();
     for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        rows[i].stagedArt.reset();
         if (rows[i].selected)
             pendingQueue.push_back (i);
+    }
 
     if (pendingQueue.empty())
         return;
 
     cancelFlag.store (false, std::memory_order_release);
-    if (modeBox.getSelectedId() == 2)
-        clearExistingArticulations();
-
     const auto pluginId = firstLoadedPluginId();
     importedCount       = 0;
     failedCount         = 0;
@@ -1191,20 +1317,18 @@ void ExpressionMapImportDialog::executeImportSynchronously()
             ++failedCount;
     }
 
-    project.refresh();
-    project::ProjectIO::save (project);
-
-    juce::String msg = "Done. Imported " + juce::String (importedCount) + " articulation"
+    juce::String msg = "Ready to save " + juce::String (importedCount) + " articulation"
                        + (importedCount == 1 ? "" : "s")
                        + " (" + juce::String (totalPlannedSamples) + " sample"
-                       + (totalPlannedSamples == 1 ? "" : "s") + " to measure)";
-    if (failedCount > 0)
-        msg += ", " + juce::String (failedCount) + " failed";
-    msg += ".";
+                       + (totalPlannedSamples == 1 ? "" : "s") + " to measure). Click Save to apply.";
     statusLabel.setText (msg, juce::dontSendNotification);
+}
 
-    if (onImportCompleted)
-        onImportCompleted();
+void ExpressionMapImportDialog::executeImportSynchronously()
+{
+    probeSelectedSynchronously();
+    if (! pendingQueue.empty())
+        commitStagedToDisk();
 }
 
 void ExpressionMapImportDialog::beginAsyncImport()
@@ -1247,8 +1371,8 @@ void ExpressionMapImportDialog::beginAsyncImport()
         mutedByUs = true;
     }
 
-    if (modeBox.getSelectedId() == 2)
-        clearExistingArticulations();
+    for (auto& r : rows)
+        r.stagedArt.reset();
 
     updateControlStates();
     table.updateContent();
@@ -1317,32 +1441,26 @@ void ExpressionMapImportDialog::finishImport (bool cancelled)
     if (! cancelled)
         progressValue = 1.0;
 
-    project.refresh();
-    try
+    juce::String msg;
+    if (cancelled)
     {
-        project::ProjectIO::save (project);
+        msg = app::utf8 (u8"Cancelled — no articulations were modified.");
     }
-    catch (const std::exception&)
+    else
     {
-        // Best-effort project metadata refresh.
+        msg = "Ready to save " + juce::String (importedCount) + " articulation"
+              + (importedCount == 1 ? "" : "s")
+              + " (" + juce::String (totalPlannedSamples) + " sample"
+              + (totalPlannedSamples == 1 ? "" : "s") + " to measure)";
+        if (failedCount > 0)
+            msg += ", " + juce::String (failedCount) + " failed";
+        msg += ". Click Save to apply.";
     }
-
-    juce::String msg = cancelled ? juce::String ("Cancelled. ") : juce::String ("Done. ");
-    msg += "Imported " + juce::String (importedCount) + " articulation"
-           + (importedCount == 1 ? "" : "s")
-           + " (" + juce::String (totalPlannedSamples) + " sample"
-           + (totalPlannedSamples == 1 ? "" : "s") + " to measure)";
-    if (failedCount > 0)
-        msg += ", " + juce::String (failedCount) + " failed";
-    msg += ".";
     statusLabel.setText (msg, juce::dontSendNotification);
 
     updateControlStates();
     table.updateContent();
     table.repaint();
-
-    if (onImportCompleted)
-        onImportCompleted();
 }
 
 void ExpressionMapImportDialog::restoreLiveMuteIfNeeded()
