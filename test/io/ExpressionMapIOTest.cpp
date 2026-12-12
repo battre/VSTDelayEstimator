@@ -38,6 +38,7 @@
 #include <audio_plugin/project/Project.h>
 #include <audio_plugin/project/ProjectScaffold.h>
 #include <audio_plugin/ui/pages/ArticulationFormIo.h>
+#include <audio_plugin/ui/widgets/FindRangesDialog.h>
 #include <audio_plugin/ui/widgets/ExpressionMapImportDialog.h>
 
 namespace
@@ -1080,4 +1081,153 @@ TEST (ExpressionMapImportDialog, FallsBackToTwoNoteTrillWhenSingleNoteProbeIsSil
     EXPECT_EQ (loaded.range.high, 79);
     ASSERT_TRUE (loaded.legato.has_value());
     EXPECT_EQ (loaded.legato->intervals, (std::vector<int> { 2 }));
+}
+
+TEST (FindRangesDialog, UpdatesAllRangesAndPreservesStepAndMetadata)
+{
+    using namespace vstdelayest;
+
+    // Mock Violas plugin: playable range C3 (48) .. C6 (84).
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<RangeMockFormat> (48, 84));
+    mgr.prepareToPlay (48000.0, 512);
+
+    juce::PluginDescription desc;
+    desc.name             = "ViolasMock";
+    desc.pluginFormatName = "RangeMockFormat";
+    desc.fileOrIdentifier = "rangemock://violas";
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "CSS Violas");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+
+    // Seed two articulations copied from Violins (G3=55 .. E6=88, step=5)
+    // with overrides and non-form metadata that must survive.
+    schemas::Articulation longArt;
+    longArt.name               = "Long";
+    longArt.type               = schemas::ArticulationType::Sustain;
+    longArt.range              = { 55, 88, 5 };
+    longArt.velocitiesOverride = std::vector<int> { 80 };
+    longArt.prefix.events.emplace_back (schemas::NoteEvent { 1, 24, 1, 50, "" });
+    const auto longFile = artDir.getChildFile ("Long.yaml");
+    ui::pages::ArticulationFormIo::save (longFile, longArt);
+    io::YamlIO::mutate (longFile, [] (YAML::Node& root) {
+        root["chosen_track_delay_ms"] = 42.0;
+    });
+
+    schemas::Articulation spiccArt;
+    spiccArt.name        = "Spiccato";
+    spiccArt.type        = schemas::ArticulationType::Short;
+    spiccArt.range       = { 55, 88, 3 };
+    spiccArt.cc1Override = std::vector<int> { -1 };
+    const auto spiccFile = artDir.getChildFile ("Spiccato.yaml");
+    ui::pages::ArticulationFormIo::save (spiccFile, spiccArt);
+
+    bool savedCallbackFired = false;
+    ui::widgets::FindRangesDialog dlg (
+        proj, &mgr, [&] { savedCallbackFired = true; }, /*autoStart*/ false);
+    EXPECT_EQ (dlg.getRowCount(), 2);
+
+    dlg.probeSynchronously();
+    EXPECT_EQ (dlg.getFoundCount(), 2);
+
+    // Transactional: disk is untouched until commitToDisk() is called.
+    EXPECT_EQ (ui::pages::ArticulationFormIo::load (longFile).range.low, 55);
+    EXPECT_FALSE (savedCallbackFired);
+
+    dlg.commitToDisk();
+    EXPECT_TRUE (savedCallbackFired);
+
+    const auto loadedLong = ui::pages::ArticulationFormIo::load (longFile);
+    EXPECT_EQ (loadedLong.range.low,  48);
+    EXPECT_EQ (loadedLong.range.high, 84);
+    EXPECT_EQ (loadedLong.range.step, 5);  // preserved by "Keep existing"
+    ASSERT_TRUE (loadedLong.velocitiesOverride.has_value());
+    EXPECT_EQ (*loadedLong.velocitiesOverride, (std::vector<int> { 80 }));
+    ASSERT_TRUE (loadedLong.chosenTrackDelayMs.has_value());
+    EXPECT_DOUBLE_EQ (*loadedLong.chosenTrackDelayMs, 42.0);
+
+    const auto loadedSpicc = ui::pages::ArticulationFormIo::load (spiccFile);
+    EXPECT_EQ (loadedSpicc.range.low,  48);
+    EXPECT_EQ (loadedSpicc.range.high, 84);
+    EXPECT_EQ (loadedSpicc.range.step, 3);
+    ASSERT_TRUE (loadedSpicc.cc1Override.has_value());
+    EXPECT_EQ (*loadedSpicc.cc1Override, (std::vector<int> { -1 }));
+}
+
+TEST (FindRangesDialog, ExplicitStepOverridesExistingStep)
+{
+    using namespace vstdelayest;
+
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<RangeMockFormat> (48, 84));
+    mgr.prepareToPlay (48000.0, 512);
+
+    juce::PluginDescription desc;
+    desc.name             = "ViolasMock";
+    desc.pluginFormatName = "RangeMockFormat";
+    desc.fileOrIdentifier = "rangemock://violas-step";
+    ASSERT_NE (mgr.loadPlugin (desc), 0u);
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "CSS Violas");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+
+    schemas::Articulation art;
+    art.name  = "Long";
+    art.type  = schemas::ArticulationType::Sustain;
+    art.range = { 55, 88, 7 };
+    const auto artFile = artDir.getChildFile ("Long.yaml");
+    ui::pages::ArticulationFormIo::save (artFile, art);
+
+    ui::widgets::FindRangesDialog dlg (proj, &mgr, {}, /*autoStart*/ false);
+    dlg.probeSynchronously();
+    dlg.setStepMode (4);
+    dlg.commitToDisk();
+
+    const auto loaded = ui::pages::ArticulationFormIo::load (artFile);
+    EXPECT_EQ (loaded.range.low,  48);
+    EXPECT_EQ (loaded.range.high, 84);
+    EXPECT_EQ (loaded.range.step, 4);
+}
+
+TEST (FindRangesDialog, SilentPluginLeavesExistingRangesUnchanged)
+{
+    using namespace vstdelayest;
+
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<RangeMockFormat> (48, 84, /*silent*/ true));
+    mgr.prepareToPlay (48000.0, 512);
+
+    juce::PluginDescription desc;
+    desc.name             = "SilentMock";
+    desc.pluginFormatName = "RangeMockFormat";
+    desc.fileOrIdentifier = "rangemock://silent";
+    ASSERT_NE (mgr.loadPlugin (desc), 0u);
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "CSS Violas");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+
+    schemas::Articulation art;
+    art.name  = "Long";
+    art.type  = schemas::ArticulationType::Sustain;
+    art.range = { 55, 88, 6 };
+    const auto artFile = artDir.getChildFile ("Long.yaml");
+    ui::pages::ArticulationFormIo::save (artFile, art);
+
+    ui::widgets::FindRangesDialog dlg (proj, &mgr, {}, /*autoStart*/ false);
+    dlg.probeSynchronously();
+    EXPECT_EQ (dlg.getFoundCount(), 0);
+    dlg.commitToDisk();
+
+    const auto loaded = ui::pages::ArticulationFormIo::load (artFile);
+    EXPECT_EQ (loaded.range.low,  55);
+    EXPECT_EQ (loaded.range.high, 88);
+    EXPECT_EQ (loaded.range.step, 6);
 }

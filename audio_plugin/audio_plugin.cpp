@@ -99,6 +99,7 @@
 #include "ui/widgets/SustainOnsetDetectorPicker.cpp"
 #include "ui/pages/ArticulationFormIo.cpp"
 #include "ui/widgets/ExpressionMapImportDialog.cpp"
+#include "ui/widgets/FindRangesDialog.cpp"
 #include "ui/pages/ArticulationsPage.cpp"
 
 #include "ui/pages/ChecksPage.cpp"

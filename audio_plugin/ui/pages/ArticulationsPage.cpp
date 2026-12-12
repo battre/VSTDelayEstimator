@@ -26,6 +26,7 @@
 #include "../../project/ProjectIO.h"
 #include "../PageCommon.h"
 #include "../widgets/ExpressionMapImportDialog.h"
+#include "../widgets/FindRangesDialog.h"
 
 namespace vstdelayest::ui::pages
 {
@@ -85,6 +86,10 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     newButton          .onClick = [this] { createNewArticulation(); };
     duplicateButton    .onClick = [this] { duplicateSelected(); };
     importButton       .onClick = [this] { launchImportDialog(); };
+    findRangesButton   .onClick = [this] { launchFindRangesDialog(); };
+    findRangesButton   .setTooltip (
+        "Probe the loaded plugin to detect and update the playable note range "
+        "for every articulation in this project.");
     deleteButton       .onClick = [this] { deleteSelected(); };
     deleteAllButton    .onClick = [this] { deleteAll(); };
     deleteAllButton    .setTooltip ("Delete all configured articulations from this project.");
@@ -96,6 +101,7 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     addAndMakeVisible (newButton);
     addAndMakeVisible (duplicateButton);
     addAndMakeVisible (importButton);
+    addAndMakeVisible (findRangesButton);
     addAndMakeVisible (deleteButton);
     addAndMakeVisible (deleteAllButton);
     addAndMakeVisible (importExprMapButton);
@@ -376,9 +382,11 @@ void ArticulationsPage::updateFormState()
     // Avoids the "Save" button looking inviting when nothing has changed.
     saveButton          .setEnabled (hasSelection && formDirty);
     discardButton       .setEnabled (hasSelection && formDirty);
+    const bool hasPlugin = (pluginManager != nullptr && ! pluginManager->getPluginIds().empty());
     duplicateButton     .setEnabled (hasSelection);
     deleteButton        .setEnabled (hasSelection);
     deleteAllButton     .setEnabled (! listEntries.empty());
+    findRangesButton    .setEnabled (! listEntries.empty() && hasPlugin);
     copyRangeResetButton.setEnabled (hasSelection && listEntries.size() > 1);
 
     // The Legato / Trill interval block is meaningful for type=legato or type=trill.
@@ -435,7 +443,7 @@ void ArticulationsPage::resized()
 
     // Four-row button block at the bottom of the sidebar.
     // Row 1: New + Duplicate.  Row 2: Delete + Delete all.
-    // Row 3: Import…  Row 4: full-width "Import Expr. Map…" so labels never clip.
+    // Row 3: Import... + Find ranges.  Row 4: full-width "Import Expr. Map…" so labels never clip.
     auto buttons       = sidebar.removeFromBottom (32 * 4 + 6 * 3);
     auto buttonRow1    = buttons.removeFromTop (32);
     buttons.removeFromTop (6);
@@ -454,7 +462,10 @@ void ArticulationsPage::resized()
     buttonRow2.removeFromLeft (6);
     deleteAllButton    .setBounds (buttonRow2);
 
-    importButton       .setBounds (buttonRow3);
+    importButton       .setBounds (buttonRow3.removeFromLeft (half));
+    buttonRow3.removeFromLeft (6);
+    findRangesButton   .setBounds (buttonRow3);
+
     importExprMapButton.setBounds (buttonRow4);
 
     sidebar.removeFromBottom (8);
@@ -742,7 +753,10 @@ void ArticulationsPage::refreshOverridePlaceholders()
 void ArticulationsPage::visibilityChanged()
 {
     if (isVisible())
+    {
         refreshOverridePlaceholders();
+        updateFormState();
+    }
 }
 
 void ArticulationsPage::loadIntoForm (int rowIndex)
@@ -1557,6 +1571,62 @@ void ArticulationsPage::importArticulationFiles (const std::vector<juce::File>& 
             + (failed > 0 ? juce::String (" (") + juce::String (failed) + " failed)"
                           : juce::String()) + ".",
         juce::dontSendNotification);
+}
+
+void ArticulationsPage::launchFindRangesDialog()
+{
+    if (listEntries.empty())
+        return;
+
+    if (pluginManager == nullptr || pluginManager->getPluginIds().empty())
+    {
+        statusLabel.setText (
+            app::utf8 (u8"Load a plugin on the Configure tab before probing ranges."),
+            juce::dontSendNotification);
+        return;
+    }
+
+    juce::Component::SafePointer<ArticulationsPage> safeThis (this);
+    confirmDiscardIfDirty (
+        app::utf8 (u8"This articulation has unsaved changes.  "
+                   u8"Save them before probing playable ranges?"),
+        [safeThis] (bool proceed)
+        {
+            if (safeThis == nullptr || ! proceed)
+                return;
+
+            auto* dialog = new widgets::FindRangesDialog (
+                safeThis->project,
+                safeThis->pluginManager,
+                [safeThis]
+                {
+                    if (safeThis == nullptr)
+                        return;
+                    const int prevRow = safeThis->selectedRow;
+                    safeThis->refreshList();
+                    if (prevRow >= 0 && prevRow < safeThis->getNumRows())
+                    {
+                        safeThis->selectedRow = prevRow;
+                        safeThis->selectRowSilently (prevRow);
+                        safeThis->loadIntoForm (prevRow);
+                    }
+                    safeThis->statusLabel.setText (
+                        "Updated playable ranges.",
+                        juce::dontSendNotification);
+                    if (safeThis->onProjectMutated)
+                        safeThis->onProjectMutated();
+                });
+
+            juce::DialogWindow::LaunchOptions opts;
+            opts.dialogTitle                  = "Find Playable Ranges";
+            opts.content.setOwned (dialog);
+            opts.componentToCentreAround       = safeThis.getComponent();
+            opts.escapeKeyTriggersCloseButton = true;
+            opts.useNativeTitleBar             = true;
+            opts.resizable                     = true;
+            opts.dialogBackgroundColour        = theme::bg();
+            opts.launchAsync();
+        });
 }
 
 void ArticulationsPage::launchExpressionMapImportDialog()

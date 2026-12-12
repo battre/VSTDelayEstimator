@@ -88,6 +88,7 @@ private:
     void deleteAll();
     void copyRangeAndResetCcsToAll();
     void launchImportDialog();
+    void launchFindRangesDialog();
     void launchExpressionMapImportDialog();
     /** Copy the selected source YAMLs into this project's articulations
      *  directory, auto-renaming on filename collision (`-2`, `-3`, …)
@@ -124,9 +125,10 @@ private:
     // Left rail
     juce::Label       listHeader;
     juce::ListBox     list { "articulations", this };
-    juce::TextButton  newButton            { "+ New" };
+    juce::TextButton  newButton            { "New" };
     juce::TextButton  duplicateButton      { "Duplicate" };
     juce::TextButton  importButton         { "Import..." };
+    juce::TextButton  findRangesButton     { "Find ranges" };
     juce::TextButton  deleteButton         { "Delete" };
     juce::TextButton  deleteAllButton      { "Delete all" };
     juce::TextButton  importExprMapButton;
