@@ -45,7 +45,7 @@ namespace
 namespace html_report_detail
 {
 
-constexpr double kSilentCellFloorDbfs = -75.0;
+constexpr double kSilentCellFloorDbfs = -60.0;
 
 struct CellObservation
 {
@@ -262,7 +262,7 @@ std::string formatLegatoDetector (const schemas::LegatoOnsetConfig& cfg,
         return juce::String::formatted ("Harmonic Energy Balance (%d harm., %.0f%%)",
                                         cfg.numHarmonics,
                                         static_cast<double> (cfg.balanceThreshold) * 100.0).toStdString();
-    return k.empty() ? "harmonic_energy_balance" : k;
+    return k.empty() ? "targeted_spectral_flux" : k;
 }
 
 struct ReadCellFeatures
@@ -365,7 +365,7 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                                         ? opts.legatoDetectorOverride
                                         : (art.legatoOnset.has_value() && ! art.legatoOnset->kind.empty()
                                                ? art.legatoOnset->kind
-                                               : std::string ("harmonic_energy_balance"));
+                                               : std::string ("targeted_spectral_flux"));
             if (auto it = f.legatoOnsetByDetector.find (det); it != f.legatoOnsetByDetector.end())
                 return it->second;
             if (f.pitch.has_value() && f.ninetyPct.has_value())

@@ -132,7 +132,8 @@ TEST (HtmlReport, GeneratesSelfContainedReportWithOverviewDrilldownsAndSvgCharts
 
         YAML::Node root;
         root["metrics"]["sustain_onset_ms"]["perceptual_attack_time"] = atkMs;
-        root["metrics"]["legato_onset_ms"]["harmonic_energy_balance"] = transMs;
+        root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"]  = transMs;
+        root["metrics"]["legato_onset_ms"]["harmonic_energy_balance"] = transMs + 150.0;
         root["metrics"]["peak_dbfs"]                                  = -14.0;
         tmp.writeFeatures (mc.featuresPath, root);
     };
@@ -170,6 +171,8 @@ TEST (HtmlReport, GeneratesSelfContainedReportWithOverviewDrilldownsAndSvgCharts
     EXPECT_TRUE (html.contains ("-42 ms"));   // chosen Spiccato
     EXPECT_TRUE (html.contains ("-115 ms"));  // chosen Legato Transition
     EXPECT_TRUE (html.contains ("-80 ms"));   // chosen Legato Attack
+    EXPECT_TRUE (html.contains ("114.0 ms")); // targeted_spectral_flux median (not harmonic_energy_balance +150ms)
+    EXPECT_FALSE (html.contains ("264.0 ms"));
     // Visual charts + drilldowns
     EXPECT_TRUE (html.contains ("<svg class=\"chart-svg\""));
     EXPECT_TRUE (html.contains ("<svg class=\"mini-svg\""));
