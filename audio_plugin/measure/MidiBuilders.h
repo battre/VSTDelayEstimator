@@ -29,11 +29,15 @@ namespace vstdelayest::measure
  *  events on other channels are harmless. */
 constexpr int kPanicChannelCount = 16;
 
-/** Append an all-notes-off + all-sound-off + all-controllers-off burst on
- *  every channel, scheduled at @a sampleStart.  Used as the first event in
- *  every measurement / sanity-check render so plugins enter each render
- *  with a clean state, regardless of what the previous render left behind. */
-void appendPanic (juce::MidiBuffer& midi, int sampleStart);
+/** Append an all-notes-off + all-sound-off (+ optional all-controllers-off)
+ *  burst on every channel, scheduled at @a sampleStart.  Pass
+ *  @a resetControllers = false when CC1 or CC11 is set to `-1` ("don't modify")
+ *  so the plugin's existing controller state is preserved. */
+void appendPanic (juce::MidiBuffer& midi, int sampleStart, bool resetControllers = true);
+
+/** Returns true if @a prefix contains a `CcEvent` targeting @a controller
+ *  (e.g. CC1 or CC11 — used to avoid overwriting articulation-switching CCs). */
+[[nodiscard]] bool prefixSetsController (const schemas::Prefix& prefix, int controller) noexcept;
 
 /** Append the articulation prefix (reset CCs followed by CC / note keyswitch /
  *  program change events) to @a midi starting at @a sampleStart.
@@ -47,9 +51,8 @@ int appendPrefix (juce::MidiBuffer&             midi,
                    int                            sampleRate);
 
 /** Append the cell's CC1 (mod wheel) and CC11 (expression) values at
- *  @a sampleStart on channel 1.  Pipeline schedules this **before** the
- *  articulation prefix so layer-selection keyswitches see the
- *  CC-driven state already in place when they fire. */
+ *  @a sampleStart on channel 1.  Negative values (`-1`) are treated as
+ *  "don't modify" and omitted. */
 void appendCellCcs (juce::MidiBuffer& midi, const Cell& cell, int sampleStart);
 
 }  // namespace vstdelayest::measure

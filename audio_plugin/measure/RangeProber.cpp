@@ -109,10 +109,14 @@ Result probe (hosting::HostedPluginManager& manager,
         if (const auto it = cache.find (midiNote); it != cache.end())
             return it->second;
 
+        const bool emitCc1  = (opts.cc1  >= 0 && ! measure::prefixSetsController (art.prefix, 1));
+        const bool emitCc11 = (opts.cc11 >= 0 && ! measure::prefixSetsController (art.prefix, 11));
         juce::MidiBuffer midi;
-        measure::appendPanic (midi, 0);
-        midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  std::clamp (opts.cc1,  0, 127)), 0);
-        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, std::clamp (opts.cc11, 0, 127)), 0);
+        measure::appendPanic (midi, 0, /*resetControllers*/ opts.cc1 >= 0 && opts.cc11 >= 0);
+        if (emitCc1)
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  std::clamp (opts.cc1,  0, 127)), 0);
+        if (emitCc11)
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, std::clamp (opts.cc11, 0, 127)), 0);
 
         const int noteOnSample  = measure::appendPrefix (midi, art, 0, sampleRate);
         const int noteOffSample = noteOnSample + holdSamples;

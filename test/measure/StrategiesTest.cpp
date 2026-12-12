@@ -237,7 +237,7 @@ TEST (ArticulationExpansion, ClampsOutOfRangeMidiAndSkipsNonPositiveIntervals)
         EXPECT_LE (c.midiNote, 127);
         EXPECT_GE (c.velocity, 1);
         EXPECT_LE (c.velocity, 127);
-        EXPECT_EQ (c.cc1, 0);
+        EXPECT_EQ (c.cc1, -1);   // negative CC clamps to -1 ("don't modify" sentinel)
         EXPECT_EQ (c.cc11, 127);
         ASSERT_TRUE (c.previousNote.has_value());
         EXPECT_EQ (c.midiNote - *c.previousNote, 5);

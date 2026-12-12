@@ -108,13 +108,13 @@ ConfigurePage::ConfigurePage (hosting::HostedPluginManager& m,
         u8"Comma-separated MIDI velocities measured for every articulation by default.  "
         u8"Each articulation can override these in its own form (Articulations tab)."));
     styleCsvEditor (cc1Editor, app::utf8 (
-        u8"Comma-separated CC1 (mod wheel) values.  Each value spawns a parallel set "
-        u8"of cells — the total run grows multiplicatively across velocities × cc1 × cc11.  "
-        u8"Default 80.  Per-articulation override on the Articulations tab."));
+        u8"Comma-separated CC1 (mod wheel) values (0-127, or -1 to leave CC1 untouched).  "
+        u8"Each value spawns a parallel set of cells — the total run grows multiplicatively "
+        u8"across velocities × cc1 × cc11.  Default 80.  Per-articulation override on the Articulations tab."));
     styleCsvEditor (cc11Editor, app::utf8 (
-        u8"Comma-separated CC11 (expression) values.  Same multiplicative behaviour as "
-        u8"velocities and CC1.  Default 127.  Per-articulation override on the "
-        u8"Articulations tab."));
+        u8"Comma-separated CC11 (expression) values (0-127, or -1 to leave CC11 untouched).  "
+        u8"Same multiplicative behaviour as velocities and CC1.  Default 127.  "
+        u8"Per-articulation override on the Articulations tab."));
     addAndMakeVisible (velocitiesEditor);
     addAndMakeVisible (cc1Editor);
     addAndMakeVisible (cc11Editor);
@@ -237,9 +237,9 @@ void ConfigurePage::writeDefaultsToProject()
     auto& d = project.data().measurementDefaults;
     if (auto v = common::csvToClampedInts (velocitiesEditor.getText(), 1, 127); ! v.empty())
         d.velocities = std::move (v);
-    if (auto v = common::csvToClampedInts (cc1Editor.getText(), 0, 127); ! v.empty())
+    if (auto v = common::csvToClampedInts (cc1Editor.getText(), -1, 127); ! v.empty())
         d.cc1Values = std::move (v);
-    if (auto v = common::csvToClampedInts (cc11Editor.getText(), 0, 127); ! v.empty())
+    if (auto v = common::csvToClampedInts (cc11Editor.getText(), -1, 127); ! v.empty())
         d.cc11Values = std::move (v);
     d.repetitions       = std::max (1, juce::roundToInt (repetitionsSlider.getValue()));
     d.warmupRepetitions = std::max (0, juce::roundToInt (warmupSlider     .getValue()));

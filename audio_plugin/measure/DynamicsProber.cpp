@@ -240,12 +240,21 @@ Result probe (hosting::HostedPluginManager& manager,
         return false;
     };
 
+    const bool prefixControlsCc1  = measure::prefixSetsController (art.prefix, 1);
+    const bool prefixControlsCc11 = measure::prefixSetsController (art.prefix, 11);
+
     const int defaultMaxVel = opts.velocities.empty()
                                   ? 110
                                   : *std::max_element (opts.velocities.begin(), opts.velocities.end());
-    const int defaultMaxCc1 = opts.cc1Values.empty()
-                                  ? 110
-                                  : *std::max_element (opts.cc1Values.begin(), opts.cc1Values.end());
+    int defaultMaxCc1 = -1;
+    if (! prefixControlsCc1)
+    {
+        for (const int c : opts.cc1Values)
+            if (c >= 0)
+                defaultMaxCc1 = std::max (defaultMaxCc1, c);
+        if (opts.cc1Values.empty())
+            defaultMaxCc1 = 110;
+    }
 
     const int tailCheckSamples = std::max (1, (20 * sampleRate) / 1000);
 
@@ -256,13 +265,15 @@ Result probe (hosting::HostedPluginManager& manager,
             return {};
 
         const int clampedVel  = std::clamp (vel, 1, 127);
-        const int clampedCc1  = std::clamp (cc1, 0, 127);
-        const int clampedCc11 = std::clamp (opts.fixedCc11, 0, 127);
+        const int effectiveCc1  = prefixControlsCc1  ? -1 : (cc1 < 0 ? -1 : std::clamp (cc1, 0, 127));
+        const int effectiveCc11 = prefixControlsCc11 ? -1 : (opts.fixedCc11 < 0 ? -1 : std::clamp (opts.fixedCc11, 0, 127));
 
         juce::MidiBuffer midi;
-        measure::appendPanic (midi, 0);
-        midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  clampedCc1),  0);
-        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, clampedCc11), 0);
+        measure::appendPanic (midi, 0, /*resetControllers*/ effectiveCc1 >= 0 && effectiveCc11 >= 0);
+        if (effectiveCc1 >= 0)
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  effectiveCc1),  0);
+        if (effectiveCc11 >= 0)
+            midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, effectiveCc11), 0);
 
         int cursor = measure::appendPrefix (midi, art, 0, sampleRate);
         const int pdc = std::max (0, inst->getLatencySamples());
@@ -422,12 +433,20 @@ Result probe (hosting::HostedPluginManager& manager,
     if (isCancelled())
         return result;
 
-    // 2. CC1 sensitivity
-    if (opts.probeCc1 && opts.cc1Values.size() > 1)
+    // 2. CC1 sensitivity (never sweep CC1 if the articulation's prefix sets CC1
+    //    or if CC1 is disabled via -1)
+    if (opts.probeCc1 && ! prefixControlsCc1)
     {
-        const auto [minIt, maxIt] = std::minmax_element (opts.cc1Values.begin(), opts.cc1Values.end());
-        result.cc1Probed    = true;
-        result.cc1Sensitive = probeAxis (*minIt, *maxIt, /*isVelocity*/ false, /*asLegatoSlur*/ false);
+        std::vector<int> activeCc1s;
+        for (const int c : opts.cc1Values)
+            if (c >= 0)
+                activeCc1s.push_back (c);
+        if (activeCc1s.size() > 1)
+        {
+            const auto [minIt, maxIt] = std::minmax_element (activeCc1s.begin(), activeCc1s.end());
+            result.cc1Probed    = true;
+            result.cc1Sensitive = probeAxis (*minIt, *maxIt, /*isVelocity*/ false, /*asLegatoSlur*/ false);
+        }
     }
 
     return result;

@@ -24,6 +24,7 @@
 #include "../../check/RoundRobinCheck.h"
 #include "../../io/YamlIO.h"
 #include "../../measure/DynamicsProber.h"
+#include "../../measure/MidiBuilders.h"
 #include "../../measure/OfflineRenderer.h"
 #include "../../measure/PlanExpansion.h"
 #include "../../measure/RangeProber.h"
@@ -52,10 +53,11 @@ int axisChoiceToId (ExpressionMapImportDialog::AxisChoice c) noexcept
     using AC = ExpressionMapImportDialog::AxisChoice;
     switch (c)
     {
-        case AC::All: return 2;
-        case AC::One: return 3;
+        case AC::All:      return 2;
+        case AC::One:      return 3;
+        case AC::DontSend: return 4;
         case AC::Auto:
-        default:      return 1;
+        default:           return 1;
     }
 }
 
@@ -66,6 +68,7 @@ ExpressionMapImportDialog::AxisChoice idToAxisChoice (int id) noexcept
     {
         case 2:  return AC::All;
         case 3:  return AC::One;
+        case 4:  return AC::DontSend;
         default: return AC::Auto;
     }
 }
@@ -73,11 +76,13 @@ ExpressionMapImportDialog::AxisChoice idToAxisChoice (int id) noexcept
 class AxisChoiceCell final : public juce::Component
 {
 public:
-    AxisChoiceCell()
+    explicit AxisChoiceCell (bool allowDontSend)
     {
         combo.addItem ("Auto",      1);
         combo.addItem ("All",       2);
         combo.addItem ("One (max)", 3);
+        if (allowDontSend)
+            combo.addItem ("Off (-1)", 4);
         combo.onChange = [this]
         {
             if (onChange)
@@ -261,6 +266,8 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
         r.slot          = s;
         r.prefixSummary = io::ExpressionMapIO::formatPrefixSummary (s.prefix);
         r.chosenType    = s.suggestedType;
+        if (measure::prefixSetsController (s.prefix, 1))
+            r.cc1Choice = AxisChoice::DontSend;
         r.selected      = true;
         rows.push_back (std::move (r));
     }
@@ -385,11 +392,11 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     styleOverrideField (
         cc1Label, "CC1:", cc1Editor,
         "Inherit (" + expr_map_dialog_detail::formatIntList (mDef.cc1Values) + ")",
-        "Optional comma-separated CC1 (Mod Wheel) values (0-127), e.g. 40, 80, 120. Leave blank to inherit project defaults.");
+        "Optional comma-separated CC1 (Mod Wheel) values (0-127, or -1 to leave untouched). Leave blank to inherit project defaults.");
     styleOverrideField (
         cc11Label, "CC11:", cc11Editor,
         "Inherit (" + expr_map_dialog_detail::formatIntList (mDef.cc11Values) + ")",
-        "Optional comma-separated CC11 (Expression) values (0-127), e.g. 64, 127. Leave blank to inherit project defaults.");
+        "Optional comma-separated CC11 (Expression) values (0-127, or -1 to leave untouched). Leave blank to inherit project defaults.");
 
     const bool hasPlugin = (firstLoadedPluginId() != 0);
     probeRangeToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
@@ -794,13 +801,13 @@ juce::Component* ExpressionMapImportDialog::refreshComponentForCell (
 
     if (columnId == expr_map_dialog_detail::kColVel || columnId == expr_map_dialog_detail::kColCc1)
     {
+        const bool isVel = (columnId == expr_map_dialog_detail::kColVel);
         auto* cell = dynamic_cast<expr_map_dialog_detail::AxisChoiceCell*> (existingComponentToUpdate);
         if (cell == nullptr)
         {
             delete existingComponentToUpdate;
-            cell = new expr_map_dialog_detail::AxisChoiceCell();
+            cell = new expr_map_dialog_detail::AxisChoiceCell (/*allowDontSend*/ ! isVel);
         }
-        const bool isVel = (columnId == expr_map_dialog_detail::kColVel);
         const auto current = isVel ? rows[dataIdx].velChoice : rows[dataIdx].cc1Choice;
         cell->setState (current, ! running, [this, dataIdx, isVel] (AxisChoice c)
         {
@@ -915,9 +922,13 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
     if (hasExplicitStep)
         art.range.step = selectedStepId;
 
-    art.velocitiesOverride = expr_map_dialog_detail::parseMidiIntList (velocitiesEditor.getText(), 1, 127);
-    art.cc1Override        = expr_map_dialog_detail::parseMidiIntList (cc1Editor.getText(),        0, 127);
-    art.cc11Override       = expr_map_dialog_detail::parseMidiIntList (cc11Editor.getText(),       0, 127);
+    art.velocitiesOverride = expr_map_dialog_detail::parseMidiIntList (velocitiesEditor.getText(),  1, 127);
+    art.cc1Override        = expr_map_dialog_detail::parseMidiIntList (cc1Editor.getText(),        -1, 127);
+    art.cc11Override       = expr_map_dialog_detail::parseMidiIntList (cc11Editor.getText(),       -1, 127);
+
+    // Protect articulation-switching CCs in the prefix from being overwritten.
+    if (measure::prefixSetsController (art.prefix, 11))
+        art.cc11Override = std::vector<int> { -1 };
 
     const bool doRange = probeRangeToggle.getToggleState() && manager != nullptr && pluginId != 0;
     const bool doRr    = probeRrToggle.getToggleState()    && manager != nullptr && pluginId != 0;
@@ -1009,14 +1020,22 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
                                     ? *art.cc11Override
                                     : projDefs.cc11Values;
 
+    const bool dontSendCc1 = (row.cc1Choice == AxisChoice::DontSend
+                              || measure::prefixSetsController (art.prefix, 1));
+    int activeCc1Count = 0;
+    for (const int c : effectiveCc1s)
+        if (c >= 0)
+            ++activeCc1Count;
+
     const bool canAutoPrune = pruneDynamicsToggle.getToggleState()
                               && manager != nullptr && pluginId != 0
                               && (! doRange || rangeFound);
     const bool wantProbeVel = canAutoPrune && row.velChoice == AxisChoice::Auto && effectiveVels.size() > 1;
-    const bool wantProbeCc1 = canAutoPrune && row.cc1Choice == AxisChoice::Auto && effectiveCc1s.size() > 1;
+    const bool wantProbeCc1 = canAutoPrune && ! dontSendCc1
+                              && row.cc1Choice == AxisChoice::Auto && activeCc1Count > 1;
 
     bool collapseVelToMax = (row.velChoice == AxisChoice::One);
-    bool collapseCc1ToMax = (row.cc1Choice == AxisChoice::One);
+    bool collapseCc1ToMax = (! dontSendCc1 && row.cc1Choice == AxisChoice::One);
 
     if (wantProbeVel || wantProbeCc1)
     {
@@ -1064,10 +1083,19 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
         const int maxVel = *std::max_element (effectiveVels.begin(), effectiveVels.end());
         art.velocitiesOverride = std::vector<int> { maxVel };
     }
-    if (collapseCc1ToMax && ! effectiveCc1s.empty())
+    if (dontSendCc1)
     {
-        const int maxCc1 = *std::max_element (effectiveCc1s.begin(), effectiveCc1s.end());
-        art.cc1Override = std::vector<int> { maxCc1 };
+        art.cc1Override = std::vector<int> { -1 };
+        statusParts.add ("CC1=off");
+    }
+    else if (collapseCc1ToMax && ! effectiveCc1s.empty())
+    {
+        int maxCc1 = -1;
+        for (const int c : effectiveCc1s)
+            if (c >= 0)
+                maxCc1 = std::max (maxCc1, c);
+        if (maxCc1 >= 0)
+            art.cc1Override = std::vector<int> { maxCc1 };
     }
 
     if (cancelFlag.load (std::memory_order_acquire))

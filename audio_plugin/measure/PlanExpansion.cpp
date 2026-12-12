@@ -183,8 +183,8 @@ std::vector<Cell> expandArticulations (
             for (const int rawCc11     : cc11Values)
             {
                 const int velocity = juce::jlimit (1, 127, rawVelocity);
-                const int cc1Val   = juce::jlimit (0, 127, rawCc1);
-                const int cc11Val  = juce::jlimit (0, 127, rawCc11);
+                const int cc1Val   = (rawCc1  < 0) ? -1 : juce::jlimit (0, 127, rawCc1);
+                const int cc11Val  = (rawCc11 < 0) ? -1 : juce::jlimit (0, 127, rawCc11);
 
                 if (art.type == schemas::ArticulationType::Legato
                     && art.legato.has_value())

@@ -898,14 +898,14 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
     if (const auto cc1Text = overrideCc1Editor.getText().trim();
         cc1Text.isNotEmpty())
     {
-        auto v = common::csvToClampedInts (cc1Text, 0, 127);
+        auto v = common::csvToClampedInts (cc1Text, -1, 127);
         if (! v.empty())
             art.cc1Override = std::move (v);
     }
     if (const auto cc11Text = overrideCc11Editor.getText().trim();
         cc11Text.isNotEmpty())
     {
-        auto v = common::csvToClampedInts (cc11Text, 0, 127);
+        auto v = common::csvToClampedInts (cc11Text, -1, 127);
         if (! v.empty())
             art.cc11Override = std::move (v);
     }

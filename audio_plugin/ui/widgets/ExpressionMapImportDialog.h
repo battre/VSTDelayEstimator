@@ -42,9 +42,10 @@ class ExpressionMapImportDialog final : public juce::Component,
 public:
     enum class AxisChoice
     {
-        Auto,   ///< Probe sensitivity when auto-pruning is enabled, else keep all
-        All,    ///< Always measure all configured values
-        One,    ///< Collapse to a single value (maximum of the configured list)
+        Auto,     ///< Probe sensitivity when auto-pruning is enabled, else keep all
+        All,      ///< Always measure all configured values
+        One,      ///< Collapse to a single value (maximum of the configured list)
+        DontSend, ///< Set -1 ("don't modify") — e.g. when prefix switches via CC1
     };
 
     ExpressionMapImportDialog (project::Project&               project,

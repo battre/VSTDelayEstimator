@@ -24,14 +24,26 @@
 namespace vstdelayest::measure
 {
 
-void appendPanic (juce::MidiBuffer& midi, int sampleStart)
+void appendPanic (juce::MidiBuffer& midi, int sampleStart, bool resetControllers)
 {
     for (int ch = 1; ch <= kPanicChannelCount; ++ch)
     {
-        midi.addEvent (juce::MidiMessage::allNotesOff       (ch), sampleStart);
-        midi.addEvent (juce::MidiMessage::allSoundOff       (ch), sampleStart);
-        midi.addEvent (juce::MidiMessage::allControllersOff (ch), sampleStart);
+        midi.addEvent (juce::MidiMessage::allNotesOff (ch), sampleStart);
+        midi.addEvent (juce::MidiMessage::allSoundOff (ch), sampleStart);
+        if (resetControllers)
+            midi.addEvent (juce::MidiMessage::allControllersOff (ch), sampleStart);
     }
+}
+
+bool prefixSetsController (const schemas::Prefix& prefix, int controller) noexcept
+{
+    for (const auto& ev : prefix.events)
+    {
+        if (const auto* cc = std::get_if<schemas::CcEvent> (&ev))
+            if (cc->controller == controller)
+                return true;
+    }
+    return false;
 }
 
 int appendPrefix (juce::MidiBuffer&            midi,
@@ -88,10 +100,12 @@ int appendPrefix (juce::MidiBuffer&            midi,
 
 void appendCellCcs (juce::MidiBuffer& midi, const Cell& cell, int sampleStart)
 {
-    midi.addEvent (juce::MidiMessage::controllerEvent (
-                       1, 1,  juce::jlimit (0, 127, cell.cc1)),  sampleStart);
-    midi.addEvent (juce::MidiMessage::controllerEvent (
-                       1, 11, juce::jlimit (0, 127, cell.cc11)), sampleStart);
+    if (cell.cc1 >= 0)
+        midi.addEvent (juce::MidiMessage::controllerEvent (
+                           1, 1,  juce::jlimit (0, 127, cell.cc1)),  sampleStart);
+    if (cell.cc11 >= 0)
+        midi.addEvent (juce::MidiMessage::controllerEvent (
+                           1, 11, juce::jlimit (0, 127, cell.cc11)), sampleStart);
 }
 
 }  // namespace vstdelayest::measure

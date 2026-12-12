@@ -87,10 +87,12 @@ std::string cellId (const Cell& c)
             s << "_" << schemas::toString (*c.direction);
     }
 
-    s << "__v" << c.velocity
-      << "__c1_"  << c.cc1
-      << "__c11_" << c.cc11
-      << "__r"  << c.repetitionIndex;
+    s << "__v" << c.velocity;
+    if (c.cc1 >= 0)
+        s << "__c1_" << c.cc1;
+    if (c.cc11 >= 0)
+        s << "__c11_" << c.cc11;
+    s << "__r" << c.repetitionIndex;
     if (c.isWarmup)
         s << "__warmup";
     return s.str();

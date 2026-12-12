@@ -30,7 +30,10 @@
 #include <audio_plugin/hosting/HostedPluginManager.h>
 #include <audio_plugin/io/ExpressionMapIO.h>
 #include <audio_plugin/io/YamlIO.h>
+#include <audio_plugin/measure/Cell.h>
 #include <audio_plugin/measure/DynamicsProber.h>
+#include <audio_plugin/measure/MidiBuilders.h>
+#include <audio_plugin/measure/PlanExpansion.h>
 #include <audio_plugin/measure/RangeProber.h>
 #include <audio_plugin/project/Project.h>
 #include <audio_plugin/project/ProjectScaffold.h>
@@ -863,4 +866,76 @@ TEST (DynamicsProber, DetectsVelocityOnlyAndCc1OnlyDespiteRoundRobins)
     EXPECT_TRUE  (legSpeed.velocitySensitive);
     EXPECT_TRUE  (legSpeed.cc1Probed);
     EXPECT_FALSE (legSpeed.cc1Sensitive);
+}
+
+TEST (MidiBuildersAndImport, NegativeOneCcOmitsControllerEventsAndAutoProtectsPrefixCc)
+{
+    using namespace vstdelayest;
+
+    // 1. appendCellCcs omits CC1/CC11 when -1 and emits when >= 0
+    measure::Cell c;
+    c.articulationName = "CSS Staccato";
+    c.midiNote         = 60;
+    c.velocity         = 80;
+    c.cc1              = -1;
+    c.cc11             = 127;
+
+    juce::MidiBuffer midi;
+    measure::appendCellCcs (midi, c, 0);
+    int cc1Count  = 0;
+    int cc11Count = 0;
+    for (const auto meta : midi)
+    {
+        const auto msg = meta.getMessage();
+        if (msg.isController() && msg.getControllerNumber() == 1)  ++cc1Count;
+        if (msg.isController() && msg.getControllerNumber() == 11) ++cc11Count;
+    }
+    EXPECT_EQ (cc1Count,  0);
+    EXPECT_EQ (cc11Count, 1);
+
+    // 2. cellId omits __c1_ when cc1 == -1 and parseCellId decodes cc1 as nullopt
+    const auto id = measure::cellId (c);
+    EXPECT_EQ (id.find ("__c1_"), std::string::npos);
+    EXPECT_NE (id.find ("__c11_127"), std::string::npos);
+    const auto parsedId = measure::parseCellId (id);
+    ASSERT_TRUE (parsedId.has_value());
+    EXPECT_FALSE (parsedId->cc1.has_value());
+    EXPECT_EQ (parsedId->cc11, 127);
+
+    // 3. PlanExpansion preserves -1 without clamping to 0
+    schemas::Articulation art;
+    art.name         = "CSS Spiccato";
+    art.type         = schemas::ArticulationType::Short;
+    art.range        = schemas::PlayableRange { 60, 60, 1 };
+    art.cc1Override  = std::vector<int> { -1 };
+    art.cc11Override = std::vector<int> { -1 };
+    schemas::MeasurementDefaults defs;
+    defs.velocities        = { 80 };
+    defs.repetitions       = 1;
+    defs.warmupRepetitions = 0;
+
+    const auto expanded = measure::expandArticulations ({ art }, defs);
+    ASSERT_EQ (expanded.size(), 1u);
+    EXPECT_EQ (expanded[0].cc1,  -1);
+    EXPECT_EQ (expanded[0].cc11, -1);
+
+    // 4. ExpressionMapImportDialog auto-sets cc1Override = {-1} when prefix sets CC1
+    io::ParsedExpressionMap map;
+    map.mapName = "CSS Shorts";
+    io::ExpressionMapSlot slot;
+    slot.name          = "Staccatissimo";
+    slot.suggestedType = schemas::ArticulationType::Short;
+    slot.prefix.events.push_back (schemas::CcEvent { 1, 1, 20, {} });  // CC1=20 switches articulation
+    map.slots.push_back (slot);
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "CSS");
+    ui::widgets::ExpressionMapImportDialog dlg (proj, nullptr, map);
+    dlg.setCc1Text ("40, 80, 120");  // user typed a CC1 sweep, but prefix uses CC1 -> must stay -1!
+    dlg.executeImportSynchronously();
+
+    const auto loaded = ui::pages::ArticulationFormIo::load (
+        proj.root().getChildFile ("articulations/Staccatissimo.yaml"));
+    ASSERT_TRUE (loaded.cc1Override.has_value());
+    EXPECT_EQ (*loaded.cc1Override, (std::vector<int> { -1 }));
 }

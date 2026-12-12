@@ -347,10 +347,6 @@ void Pipeline::runOneCell (const Cell& cell,
     // (not the previous cell's, which the panic's all-controllers-off
     // also wipes back to zero — without re-emitting CCs here the prefix
     // would observe CC1 = 0, CC11 = 0).
-    juce::MidiBuffer fullMidi;
-    appendPanic (fullMidi, /*sampleStart*/ 0);
-
-    const int ccStart       = msToSamples (kPanicSettleMs, cfg.sampleRate);
     Cell effectiveCell      = cell;
     if (cfg.articulation.ccRamp.has_value()
         && (cfg.articulation.type == schemas::ArticulationType::Sustain
@@ -361,6 +357,12 @@ void Pipeline::runOneCell (const Cell& cell,
         if (rampCc == 1)       effectiveCell.cc1  = initVal;
         else if (rampCc == 11) effectiveCell.cc11 = initVal;
     }
+
+    const bool resetControllers = (effectiveCell.cc1 >= 0 && effectiveCell.cc11 >= 0);
+    juce::MidiBuffer fullMidi;
+    appendPanic (fullMidi, /*sampleStart*/ 0, resetControllers);
+
+    const int ccStart       = msToSamples (kPanicSettleMs, cfg.sampleRate);
     appendCellCcs (fullMidi, effectiveCell, ccStart);
 
     const int prefixStart   = ccStart + msToSamples (kCcSettleMs, cfg.sampleRate);
