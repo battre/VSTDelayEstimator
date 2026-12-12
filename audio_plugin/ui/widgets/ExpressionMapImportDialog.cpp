@@ -78,9 +78,9 @@ class AxisChoiceCell final : public juce::Component
 public:
     explicit AxisChoiceCell (bool allowDontSend)
     {
-        combo.addItem ("Auto",      1);
-        combo.addItem ("All",       2);
-        combo.addItem ("One (max)", 3);
+        combo.addItem ("Auto", 1);
+        combo.addItem ("All",  2);
+        combo.addItem ("Max",  3);
         if (allowDontSend)
             combo.addItem ("Off (-1)", 4);
         combo.onChange = [this]
@@ -330,9 +330,9 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     header.addColumn ("",            expr_map_dialog_detail::kColCheck,   34);
     header.addColumn ("Name",        expr_map_dialog_detail::kColName,   175);
     header.addColumn ("Type",        expr_map_dialog_detail::kColType,    90);
-    header.addColumn ("Vel",         expr_map_dialog_detail::kColVel,     86);
-    header.addColumn ("CC1",         expr_map_dialog_detail::kColCc1,     86);
-    header.addColumn ("MIDI Prefix", expr_map_dialog_detail::kColPrefix, 195);
+    header.addColumn ("Vel",         expr_map_dialog_detail::kColVel,     82);
+    header.addColumn ("CC1",         expr_map_dialog_detail::kColCc1,     96);
+    header.addColumn ("MIDI Prefix", expr_map_dialog_detail::kColPrefix, 190);
     header.addColumn ("Status",      expr_map_dialog_detail::kColStatus, 170);
     table.setColour (juce::ListBox::backgroundColourId, theme::surface());
     table.setHeaderHeight (24);
@@ -397,6 +397,11 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
         cc11Label, "CC11:", cc11Editor,
         "Inherit (" + expr_map_dialog_detail::formatIntList (mDef.cc11Values) + ")",
         "Optional comma-separated CC11 (Expression) values (0-127, or -1 to leave untouched). Leave blank to inherit project defaults.");
+
+    cc1OffForShortsButton.setTooltip (
+        "Set CC1 to Off (-1) on every Short articulation (useful for libraries like CSS where CC1 switches short articulations).");
+    cc1OffForShortsButton.onClick = [this] { setCc1OffForShorts(); };
+    addAndMakeVisible (cc1OffForShortsButton);
 
     const bool hasPlugin = (firstLoadedPluginId() != 0);
     probeRangeToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
@@ -546,10 +551,12 @@ void ExpressionMapImportDialog::resized()
     b.removeFromBottom (6);
 
     auto dynamicsRow = b.removeFromBottom (26);
+    cc1OffForShortsButton.setBounds (dynamicsRow.removeFromRight (138));
+    dynamicsRow.removeFromRight (10);
     const int dynGap  = 10;
     const int velLblW = 72;
     const int ccLblW  = 40;
-    const int dynEdW  = std::max (80, (dynamicsRow.getWidth() - velLblW - ccLblW * 2 - dynGap * 2) / 3);
+    const int dynEdW  = std::max (70, (dynamicsRow.getWidth() - velLblW - ccLblW * 2 - dynGap * 2) / 3);
     velocitiesLabel .setBounds (dynamicsRow.removeFromLeft (velLblW));
     velocitiesEditor.setBounds (dynamicsRow.removeFromLeft (dynEdW));
     dynamicsRow.removeFromLeft (dynGap);
@@ -573,7 +580,7 @@ void ExpressionMapImportDialog::resized()
     table.setBounds (b);
 
     // Stretch Prefix + Status columns cleanly if dialog is resized wider
-    const int fixedW = 34 + 175 + 90 + 86 + 86 + 18;
+    const int fixedW = 34 + 175 + 90 + 82 + 96 + 18;
     const int avail  = std::max (200, table.getWidth() - fixedW);
     const int prefW  = (avail * 52) / 100;
     const int statW  = std::max (120, avail - prefW);
@@ -688,6 +695,25 @@ void ExpressionMapImportDialog::setRowCc1Choice (int rowIndex, AxisChoice choice
         rows[static_cast<std::size_t> (rowIndex)].cc1Choice = choice;
         table.updateContent();
     }
+}
+
+void ExpressionMapImportDialog::setCc1OffForShorts()
+{
+    int updated = 0;
+    for (auto& r : rows)
+    {
+        if (r.chosenType == schemas::ArticulationType::Short)
+        {
+            r.cc1Choice = AxisChoice::DontSend;
+            ++updated;
+        }
+    }
+    table.updateContent();
+    table.repaint();
+    statusLabel.setText (
+        "Set CC1 = Off (-1) for " + juce::String (updated) + " Short articulation"
+            + (updated == 1 ? "" : "s") + ".",
+        juce::dontSendNotification);
 }
 
 int ExpressionMapImportDialog::getSelectedCount() const noexcept
@@ -869,6 +895,7 @@ void ExpressionMapImportDialog::updateControlStates()
     velocitiesEditor     .setEnabled (canEdit);
     cc1Editor            .setEnabled (canEdit);
     cc11Editor           .setEnabled (canEdit);
+    cc1OffForShortsButton.setEnabled (canEdit && ! rows.empty());
     probeRangeToggle     .setEnabled (canEdit && hasPlugin);
     probeRrToggle        .setEnabled (canEdit && hasPlugin);
     pruneDynamicsToggle  .setEnabled (canEdit && hasPlugin);

@@ -75,6 +75,7 @@ public:
     void setCc11Text       (const juce::String& text);
     void setRowVelChoice   (int rowIndex, AxisChoice choice);
     void setRowCc1Choice   (int rowIndex, AxisChoice choice);
+    void setCc1OffForShorts();
 
     [[nodiscard]] int getTotalRowCount()   const noexcept { return static_cast<int> (rows.size()); }
     [[nodiscard]] int getVisibleRowCount() const noexcept { return static_cast<int> (visibleIndices.size()); }
@@ -167,6 +168,7 @@ private:
     juce::TextEditor              cc1Editor;
     juce::Label                   cc11Label;
     juce::TextEditor              cc11Editor;
+    juce::TextButton              cc1OffForShortsButton { "CC1 Off for Shorts" };
     juce::ToggleButton            probeRangeToggle    { "Probe playable range" };
     juce::ToggleButton            probeRrToggle       { "Probe round robins" };
     juce::ToggleButton            pruneDynamicsToggle { "Auto-prune Vel / CC1" };
