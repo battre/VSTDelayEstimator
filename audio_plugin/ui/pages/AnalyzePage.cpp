@@ -271,7 +271,7 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
             std::string kindName = shortDetectorOverride;
             if (kindName.empty())
                 kindName = art.shortOnset.has_value() ? art.shortOnset->kind
-                                                          : std::string ("rms_derivative");
+                                                          : std::string (schemas::kDefaultShortOnsetDetector);
             if (auto it = m.onsetByDetector.find (kindName); it != m.onsetByDetector.end())
                 return it->second;
             // Legacy fallback chain.  `time_to_peak_ms` returns the first
@@ -292,7 +292,7 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
             std::string kindName = sustainDetectorOverride;
             if (kindName.empty())
                 kindName = art.sustainOnset.has_value() ? art.sustainOnset->kind
-                                                            : std::string ("perceptual_attack_time");
+                                                            : std::string (schemas::kDefaultSustainOnsetDetector);
             if (auto it = m.sustainOnsetByDetector.find (kindName);
                 it != m.sustainOnsetByDetector.end())
                 return it->second;
@@ -304,7 +304,7 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
             std::string kindName = legatoDetectorOverride;
             if (kindName.empty())
                 kindName = art.legatoOnset.has_value() ? art.legatoOnset->kind
-                                                            : std::string ("targeted_spectral_flux");
+                                                            : std::string (schemas::kDefaultLegatoOnsetDetector);
             if (auto it = m.legatoOnsetByDetector.find (kindName);
                 it != m.legatoOnsetByDetector.end())
                 return it->second;
@@ -326,7 +326,7 @@ std::optional<double> pickLegatoAttackMetric (const schemas::Articulation& art,
     std::string kindName = sustainDetectorOverride;
     if (kindName.empty())
         kindName = art.sustainOnset.has_value() ? art.sustainOnset->kind
-                                                : std::string ("perceptual_attack_time");
+                                                : std::string (schemas::kDefaultSustainOnsetDetector);
     if (const auto it = m.sustainOnsetByDetector.find (kindName);
         it != m.sustainOnsetByDetector.end())
         return it->second;
@@ -1061,7 +1061,7 @@ public:
                 // anyway.  Cells from older runs that lack `peak_dbfs`
                 // skip the gate and go through the legacy "no usable
                 // metric" path instead.
-                if (m->peakDbfs.has_value() && *m->peakDbfs < -60.0)
+                if (m->peakDbfs.has_value() && *m->peakDbfs < schemas::kSilentCellFloorDbfs)
                 {
                     result.missing = true;
                     return;
@@ -1999,15 +1999,15 @@ void AnalyzePage::openInspectorForSelectedRow()
     const std::string activeOnset = currentDetectorKind().has_value()
         ? std::string (measure::toString (*currentDetectorKind()))
         : (art.shortOnset.has_value() ? art.shortOnset->kind
-                                       : std::string ("rms_derivative"));
+                                       : std::string (schemas::kDefaultShortOnsetDetector));
     const std::string activeLegato = currentLegatoDetectorKind().has_value()
         ? std::string (measure::toString (*currentLegatoDetectorKind()))
         : (art.legatoOnset.has_value() ? art.legatoOnset->kind
-                                        : std::string ("targeted_spectral_flux"));
+                                        : std::string (schemas::kDefaultLegatoOnsetDetector));
     const std::string activeSustain = currentSustainDetectorKind().has_value()
         ? std::string (measure::toString (*currentSustainDetectorKind()))
         : (art.sustainOnset.has_value() ? art.sustainOnset->kind
-                                         : std::string ("perceptual_attack_time"));
+                                         : std::string (schemas::kDefaultSustainOnsetDetector));
 
     const auto wantKey = sanitiseForCellId (r.displayName.toStdString());
 
@@ -2051,7 +2051,7 @@ void AnalyzePage::openInspectorForSelectedRow()
         if (featFile.existsAsFile())
         {
             if (const auto m = readFeatures (featFile);
-                m.has_value() && m->peakDbfs.has_value() && *m->peakDbfs < -60.0)
+                m.has_value() && m->peakDbfs.has_value() && *m->peakDbfs < schemas::kSilentCellFloorDbfs)
             {
                 isSilent = true;
             }

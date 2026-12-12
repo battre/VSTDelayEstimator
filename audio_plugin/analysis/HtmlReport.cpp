@@ -45,8 +45,6 @@ namespace
 namespace html_report_detail
 {
 
-constexpr double kSilentCellFloorDbfs = -60.0;
-
 struct CellObservation
 {
     std::string                cellId;
@@ -214,7 +212,7 @@ std::string formatShortDetector (const schemas::ShortOnsetConfig& cfg,
     if (k == "perceptual_attack_time")
         return juce::String::formatted ("Perceptual Attack Time (%d ms)",
                                         cfg.rmsWindowMs).toStdString();
-    return k.empty() ? "rms_derivative" : k;
+    return k.empty() ? std::string (schemas::kDefaultShortOnsetDetector) : k;
 }
 
 std::string formatSustainDetector (const schemas::SustainOnsetConfig& cfg,
@@ -236,7 +234,7 @@ std::string formatSustainDetector (const schemas::SustainOnsetConfig& cfg,
     if (k == "perceptual_attack_time")
         return juce::String::formatted ("Perceptual Attack Time (%g dB)",
                                         static_cast<double> (cfg.rmsPeakFloorDb)).toStdString();
-    return k.empty() ? "perceptual_attack_time" : k;
+    return k.empty() ? std::string (schemas::kDefaultSustainOnsetDetector) : k;
 }
 
 std::string formatLegatoDetector (const schemas::LegatoOnsetConfig& cfg,
@@ -262,7 +260,7 @@ std::string formatLegatoDetector (const schemas::LegatoOnsetConfig& cfg,
         return juce::String::formatted ("Harmonic Energy Balance (%d harm., %.0f%%)",
                                         cfg.numHarmonics,
                                         static_cast<double> (cfg.balanceThreshold) * 100.0).toStdString();
-    return k.empty() ? "targeted_spectral_flux" : k;
+    return k.empty() ? std::string (schemas::kDefaultLegatoOnsetDetector) : k;
 }
 
 struct ReadCellFeatures
@@ -326,7 +324,7 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                                   const ReadCellFeatures& f,
                                   const HtmlReportOptions& opts)
 {
-    if (f.peakDbfs.has_value() && *f.peakDbfs < kSilentCellFloorDbfs)
+    if (f.peakDbfs.has_value() && *f.peakDbfs < schemas::kSilentCellFloorDbfs)
         return std::nullopt;
 
     if (isLegatoAttack)
@@ -335,7 +333,7 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                                     ? opts.sustainDetectorOverride
                                     : (art.sustainOnset.has_value() && ! art.sustainOnset->kind.empty()
                                            ? art.sustainOnset->kind
-                                           : std::string ("perceptual_attack_time"));
+                                           : std::string (schemas::kDefaultSustainOnsetDetector));
         if (auto it = f.sustainOnsetByDetector.find (det); it != f.sustainOnsetByDetector.end())
             return it->second;
         if (! f.sustainOnsetByDetector.empty())
@@ -352,7 +350,7 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                                         ? opts.shortDetectorOverride
                                         : (art.shortOnset.has_value() && ! art.shortOnset->kind.empty()
                                                ? art.shortOnset->kind
-                                               : std::string ("rms_derivative"));
+                                               : std::string (schemas::kDefaultShortOnsetDetector));
             if (auto it = f.onsetByDetector.find (det); it != f.onsetByDetector.end())
                 return it->second;
             if (f.peak.has_value())      return f.peak;
@@ -365,7 +363,7 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                                         ? opts.legatoDetectorOverride
                                         : (art.legatoOnset.has_value() && ! art.legatoOnset->kind.empty()
                                                ? art.legatoOnset->kind
-                                               : std::string ("targeted_spectral_flux"));
+                                               : std::string (schemas::kDefaultLegatoOnsetDetector));
             if (auto it = f.legatoOnsetByDetector.find (det); it != f.legatoOnsetByDetector.end())
                 return it->second;
             if (f.pitch.has_value() && f.ninetyPct.has_value())
@@ -383,7 +381,7 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                                         ? opts.sustainDetectorOverride
                                         : (art.sustainOnset.has_value() && ! art.sustainOnset->kind.empty()
                                                ? art.sustainOnset->kind
-                                               : std::string ("perceptual_attack_time"));
+                                               : std::string (schemas::kDefaultSustainOnsetDetector));
             if (auto it = f.sustainOnsetByDetector.find (det); it != f.sustainOnsetByDetector.end())
                 return it->second;
             if (f.ninetyPct.has_value()) return f.ninetyPct;

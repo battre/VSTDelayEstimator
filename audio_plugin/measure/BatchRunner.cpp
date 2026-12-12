@@ -109,7 +109,7 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
         {
             const std::string kindName = art.shortOnset.has_value()
                                              ? art.shortOnset->kind
-                                             : std::string ("rms_derivative");
+                                             : std::string (schemas::kDefaultShortOnsetDetector);
             if (auto it = m.onsetByDetector.find (kindName); it != m.onsetByDetector.end())
                 return it->second;
             if (m.peak.has_value() && m.threshold.has_value())
@@ -122,7 +122,7 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
         {
             const std::string kindName = art.sustainOnset.has_value()
                                              ? art.sustainOnset->kind
-                                             : std::string ("perceptual_attack_time");
+                                             : std::string (schemas::kDefaultSustainOnsetDetector);
             if (auto it = m.sustainOnsetByDetector.find (kindName);
                 it != m.sustainOnsetByDetector.end())
                 return it->second;
@@ -132,7 +132,7 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
         {
             const std::string kindName = art.legatoOnset.has_value()
                                              ? art.legatoOnset->kind
-                                             : std::string ("targeted_spectral_flux");
+                                             : std::string (schemas::kDefaultLegatoOnsetDetector);
             if (auto it = m.legatoOnsetByDetector.find (kindName);
                 it != m.legatoOnsetByDetector.end())
                 return it->second;
@@ -496,7 +496,7 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
             continue;
 
         // Same silence gate as AnalyzePage: drop silent/out-of-range recordings.
-        if (metrics->peakDbfs.has_value() && *metrics->peakDbfs < -60.0)
+        if (metrics->peakDbfs.has_value() && *metrics->peakDbfs < schemas::kSilentCellFloorDbfs)
             continue;
 
         const auto val = batch_detail::selectPrimaryMetric (artIt->second.art, *metrics);

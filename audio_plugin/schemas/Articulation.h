@@ -102,6 +102,18 @@ struct CcRampConfig
     friend bool operator== (const CcRampConfig&, const CcRampConfig&) = default;
 };
 
+/** Shared default onset-detector YAML keys so the schema, Analyze tab,
+ *  HTML report generator, Cell Viewer, and BatchRunner never drift out
+ *  of sync when an articulation omits an explicit detector block. */
+inline constexpr const char* kDefaultShortOnsetDetector   = "rms_derivative";
+inline constexpr const char* kDefaultSustainOnsetDetector = "perceptual_attack_time";
+inline constexpr const char* kDefaultLegatoOnsetDetector  = "targeted_spectral_flux";
+
+/** Peak amplitude floor (dBFS) below which a recorded cell is treated as
+ *  silent / out-of-range and excluded from medians, recommendations, HTML
+ *  reports, and the Cell Viewer. */
+inline constexpr double kSilentCellFloorDbfs = -60.0;
+
 /** Short-articulation onset-detector preferences.  Stored on the
  *  articulation so the analyze tab knows which detector's value to use as
  *  the headline recommendation, and so the cell inspector can render the
@@ -111,8 +123,8 @@ struct CcRampConfig
 struct ShortOnsetConfig
 {
     /** Detector kind expressed as the string used in the YAML / by
-     *  `measure::onsetDetectorKindFromString`.  Default = rms_derivative. */
-    std::string kind            { "rms_derivative" };
+     *  `measure::onsetDetectorKindFromString`.  Default = kDefaultShortOnsetDetector. */
+    std::string kind            { kDefaultShortOnsetDetector };
 
     float  absoluteDbfs              { -40.0f };
     float  peakRelativeDbBelowPeak   { -18.0f };
@@ -147,8 +159,8 @@ struct SustainOnsetConfig
 {
     /** Detector kind expressed as the string used in the YAML / by
      *  `measure::sustainOnsetDetectorKindFromString`.  Default =
-     *  perceptual_attack_time. */
-    std::string kind                  { "perceptual_attack_time" };
+     *  kDefaultSustainOnsetDetector. */
+    std::string kind                  { kDefaultSustainOnsetDetector };
 
     int    rmsWindowMs                { 10 };
     float  sustainPercent             { 0.90f };
@@ -174,8 +186,8 @@ struct LegatoOnsetConfig
 {
     /** Detector kind expressed as the string used in the YAML / by
      *  `measure::legatoOnsetDetectorKindFromString`.  Default =
-     *  targeted_spectral_flux (works on crossfaded, glided, and ensemble legatos). */
-    std::string kind                  { "targeted_spectral_flux" };
+     *  kDefaultLegatoOnsetDetector (works on crossfaded, glided, and ensemble legatos). */
+    std::string kind                  { kDefaultLegatoOnsetDetector };
 
     float pitchConfidence             { 0.8f };
     float arrivalCentsTolerance       { 20.0f };
