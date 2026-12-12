@@ -1140,3 +1140,55 @@ TEST (SustainStrategy, CcRampEmitsMonotonicUpAndHairpinDownClamped)
         EXPECT_TRUE (reachedPeak);
     }
 }
+
+TEST (TrillStrategy, PressesTwoNotesFifteenMsApartAndHoldsBoth)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    schemas::Articulation art;
+    art.name  = "Trill";
+    art.type  = schemas::ArticulationType::Trill;
+    art.range = schemas::PlayableRange { 72, 74, 2 };  // C5..D5
+    schemas::LegatoConfig lc;
+    lc.holdFirstMs = 15;
+    lc.intervals   = { 2 };
+    lc.directions  = { schemas::LegatoDirection::Up };
+    art.legato     = lc;
+
+    schemas::MeasurementDefaults defs;
+    defs.velocities        = { 80 };
+    defs.cc1Values         = { 80 };
+    defs.cc11Values        = { 127 };
+    defs.repetitions       = 1;
+    defs.warmupRepetitions = 0;
+
+    const auto cells = expandArticulations ({ art }, defs);
+    ASSERT_EQ (cells.size(), 1u);
+    EXPECT_EQ (cells[0].previousNote, 72);  // C5
+    EXPECT_EQ (cells[0].midiNote,     74);  // D5
+
+    StrategyConfig cfg;
+    cfg.sampleRate   = 48'000;
+    cfg.articulation = art;
+
+    const auto strat    = makeStrategy (art.type);
+    const auto prepared = strat->prepare (cells[0], cfg);
+
+    int note1On = -1, note2On = -1, note1Off = -1, note2Off = -1;
+    for (const auto ev : prepared.midi)
+    {
+        const auto m = ev.getMessage();
+        if (m.isNoteOn() && m.getNoteNumber() == 72)  note1On  = ev.samplePosition;
+        if (m.isNoteOn() && m.getNoteNumber() == 74)  note2On  = ev.samplePosition;
+        if (m.isNoteOff() && m.getNoteNumber() == 72) note1Off = ev.samplePosition;
+        if (m.isNoteOff() && m.getNoteNumber() == 74) note2Off = ev.samplePosition;
+    }
+
+    ASSERT_GE (note1On, 0);
+    ASSERT_GE (note2On, 0);
+    EXPECT_EQ (note1On, prepared.measurementNoteOnSample);
+    EXPECT_EQ (note2On - note1On, (15 * 48'000) / 1000);  // 15 ms apart
+    EXPECT_GT (note1Off, note2On);
+    EXPECT_EQ (note1Off, note2Off);
+}

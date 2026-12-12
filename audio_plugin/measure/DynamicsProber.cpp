@@ -316,6 +316,17 @@ Result probe (hosting::HostedPluginManager& manager,
             const int noteOff = noteOn + hold;
             midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, static_cast<juce::uint8> (clampedVel)), noteOn);
             midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOff);
+            if (art.type == schemas::ArticulationType::Trill)
+            {
+                const int hi = std::max (art.range.low, art.range.high);
+                const int lo = std::min (art.range.low, art.range.high);
+                int partner  = (midiNote + 2 <= hi) ? (midiNote + 2) : std::max (lo, midiNote - 2);
+                if (partner == midiNote)
+                    partner = std::clamp (midiNote + 2, 0, 127);
+                const int note2On = noteOn + std::max (1, (15 * sampleRate) / 1000);
+                midi.addEvent (juce::MidiMessage::noteOn  (1, partner, static_cast<juce::uint8> (clampedVel)), note2On);
+                midi.addEvent (juce::MidiMessage::noteOff (1, partner), noteOff);
+            }
 
             analysisStart = noteOn + pdc;
             totalSamples  = noteOff + tail + pdc;

@@ -28,6 +28,7 @@ const char* toString (ArticulationType t) noexcept
         case ArticulationType::Short:      return "short";
         case ArticulationType::Sustain:    return "sustain";
         case ArticulationType::Legato:     return "legato";
+        case ArticulationType::Trill:      return "trill";
         case ArticulationType::FromPrefix: return "from-prefix";
     }
     return "sustain";
@@ -38,6 +39,7 @@ std::optional<ArticulationType> articulationTypeFromString (const std::string& s
     if (s == "short")       return ArticulationType::Short;
     if (s == "sustain")     return ArticulationType::Sustain;
     if (s == "legato")      return ArticulationType::Legato;
+    if (s == "trill")       return ArticulationType::Trill;
     if (s == "from-prefix") return ArticulationType::FromPrefix;
     return std::nullopt;
 }

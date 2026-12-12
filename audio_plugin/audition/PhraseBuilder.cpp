@@ -247,6 +247,43 @@ Phrase buildSustainPhrase (const schemas::Articulation& art,
     return buildSingleNotePhrase (notes, opts, "audition-sustain");
 }
 
+Phrase buildTrillPhrase (const schemas::Articulation& art,
+                           const PhraseBuilderOptions& opts)
+{
+    Phrase p;
+    p.name = "audition-trill";
+    constexpr double kCellBeats   = 4.0;
+    constexpr double kSecondDelay = 0.025;  // ~15 ms at 92 BPM
+    constexpr double kHoldBeats   = 3.0;
+
+    const auto notes   = notesForOptions (art, opts, /*isTwoNoteSlur*/ true);
+    const int interval = std::abs (opts.legatoInterval);
+    const int delta    = opts.legatoDirectionUp ? interval : -interval;
+
+    const bool clampToRange = (opts.noteMode == PhraseBuilderOptions::NoteMode::Random);
+    const int partnerLow    = clampToRange
+                                  ? juce::jlimit (kClampedLow, kClampedHigh,
+                                                  std::min (art.range.low, art.range.high))
+                                  : kClampedLow;
+    const int partnerHigh   = clampToRange
+                                  ? juce::jlimit (kClampedLow, kClampedHigh,
+                                                  std::max (art.range.low, art.range.high))
+                                  : kClampedHigh;
+
+    double t = 0.0;
+    for (const auto note : notes)
+    {
+        const int partner = juce::jlimit (partnerLow, partnerHigh, note + delta);
+        p.events.push_back ({ t,                true,  note,    opts.velocity, 0.0 });
+        p.events.push_back ({ t + kSecondDelay, true,  partner, opts.velocity, 0.0 });
+        p.events.push_back ({ t + kHoldBeats,   false, note,    0,             0.0 });
+        p.events.push_back ({ t + kHoldBeats,   false, partner, 0,             0.0 });
+        t += kCellBeats;
+    }
+    p.lengthBeats = std::max (kCellBeats, t);
+    return p;
+}
+
 Phrase buildLegatoPhrase (const schemas::Articulation& art,
                             const PhraseBuilderOptions& opts)
 {
@@ -268,6 +305,7 @@ Phrase buildPhrase (const schemas::Articulation& art,
     {
         case T::Short:      return buildShortPhrase   (art, opts);
         case T::Legato:     return buildLegatoPhrase  (art, opts);
+        case T::Trill:      return buildTrillPhrase   (art, opts);
         case T::Sustain:
         case T::FromPrefix:
         default:            return buildSustainPhrase (art, opts);

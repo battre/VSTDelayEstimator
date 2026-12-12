@@ -111,9 +111,10 @@ int typeToComboId (schemas::ArticulationType t) noexcept
 {
     switch (t)
     {
-        case schemas::ArticulationType::Short:   return 1;
-        case schemas::ArticulationType::Sustain: return 2;
-        case schemas::ArticulationType::Legato:  return 3;
+        case schemas::ArticulationType::Short:      return 1;
+        case schemas::ArticulationType::Sustain:    return 2;
+        case schemas::ArticulationType::Legato:     return 3;
+        case schemas::ArticulationType::Trill:      return 4;
         case schemas::ArticulationType::FromPrefix: return 2;
     }
     return 2;
@@ -125,6 +126,7 @@ schemas::ArticulationType comboIdToType (int id) noexcept
     {
         case 1:  return schemas::ArticulationType::Short;
         case 3:  return schemas::ArticulationType::Legato;
+        case 4:  return schemas::ArticulationType::Trill;
         default: return schemas::ArticulationType::Sustain;
     }
 }
@@ -217,9 +219,10 @@ class TypeCell final : public juce::Component
 public:
     TypeCell()
     {
-        combo.addItem ("Short",   1);
-        combo.addItem ("Sustain", 2);
-        combo.addItem ("Legato",  3);
+        combo.addItem ("Short",           1);
+        combo.addItem ("Sustain",         2);
+        combo.addItem ("Legato",          3);
+        combo.addItem ("Trill (2 notes)", 4);
         combo.onChange = [this]
         {
             if (onChanged)
@@ -954,6 +957,14 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
         lc.directions  = { schemas::LegatoDirection::Up, schemas::LegatoDirection::Down };
         art.legato = lc;
     }
+    else if (art.type == schemas::ArticulationType::Trill)
+    {
+        schemas::LegatoConfig lc;
+        lc.holdFirstMs = 15;
+        lc.intervals   = { 2 };
+        lc.directions  = { schemas::LegatoDirection::Up };
+        art.legato = lc;
+    }
 
     const int selectedStepId = stepBox.getSelectedId();
     const bool hasExplicitStep = (selectedStepId > 0
@@ -1164,6 +1175,17 @@ schemas::Articulation ExpressionMapImportDialog::buildArticulationForRow (const 
             lc.holdFirstMs = 1000;
             lc.intervals   = { 2 };
             lc.directions  = { schemas::LegatoDirection::Up, schemas::LegatoDirection::Down };
+            art.legato = lc;
+        }
+    }
+    else if (art.type == schemas::ArticulationType::Trill)
+    {
+        if (! art.legato.has_value())
+        {
+            schemas::LegatoConfig lc;
+            lc.holdFirstMs = 15;
+            lc.intervals   = { 2 };
+            lc.directions  = { schemas::LegatoDirection::Up };
             art.legato = lc;
         }
     }

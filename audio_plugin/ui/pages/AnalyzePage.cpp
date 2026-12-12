@@ -286,6 +286,7 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
             return m.threshold;
         }
         case T::Sustain:
+        case T::Trill:
         case T::FromPrefix:
         {
             std::string kindName = sustainDetectorOverride;
@@ -1132,6 +1133,7 @@ public:
                         return measure::medianPitchConfidenceInWindow (cc->pitchFrames, startSec, endSec);
                     }
                     if (art.type == schemas::ArticulationType::Sustain
+                        || art.type == schemas::ArticulationType::Trill
                         || art.type == schemas::ArticulationType::FromPrefix)
                     {
                         const int noteOnSample = (kPreRollMs * cc->sampleRate) / 1'000;
@@ -1372,6 +1374,7 @@ public:
 
                 if (! parent.input.sustainDetectorName.empty()
                     && (artIt->second.art.type == schemas::ArticulationType::Sustain
+                        || artIt->second.art.type == schemas::ArticulationType::Trill
                         || artIt->second.art.type == schemas::ArticulationType::FromPrefix)
                     && parent.input.sustainKind.has_value())
                 {

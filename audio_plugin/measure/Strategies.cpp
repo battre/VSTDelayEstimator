@@ -233,7 +233,7 @@ public:
 
 // ── SustainStrategy ──────────────────────────────────────────────────────────
 
-class SustainStrategy final : public Strategy
+class SustainStrategy : public Strategy
 {
 public:
     StrategyOutput prepare (const Cell& cell, const StrategyConfig& cfg) const override
@@ -782,6 +782,53 @@ std::optional<double> medianPitchConfidenceInWindow (
     return 0.5 * (confs[n / 2u - 1u] + confs[n / 2u]);
 }
 
+// ── TrillStrategy ────────────────────────────────────────────────────────────
+
+/** Two-note trill strategy (e.g. CSS Trills): presses Note 1 (start note) and
+ *  Note 2 (trill target note, specifying direction + interval) 15 ms apart,
+ *  holds both together for the sustain duration, then releases both.
+ *  Reuses SustainStrategy::extract so all sustain onset detectors measure the
+ *  trill's attack relative to Note 1. */
+class TrillStrategy final : public SustainStrategy
+{
+public:
+    static constexpr int kTrillSecondNoteDelayMs = 15;
+
+    StrategyOutput prepare (const Cell& cell, const StrategyConfig& cfg) const override
+    {
+        StrategyOutput out;
+        const int sr   = cfg.sampleRate;
+        const int onS  = msToSamples (kPreRollMs, sr);
+        const int on2S = onS + msToSamples (kTrillSecondNoteDelayMs, sr);
+        int holdMs     = kSustainHoldMs;
+        if (cfg.articulation.ccRamp.has_value())
+        {
+            const auto& r = *cfg.articulation.ccRamp;
+            holdMs = std::max (holdMs, std::max (0, r.rampUpMs) + std::max (0, r.rampDownMs));
+        }
+        const int offS = onS + msToSamples (holdMs, sr);
+        if (cfg.articulation.ccRamp.has_value())
+            appendCcRamp (out.midi, 1, *cfg.articulation.ccRamp, onS, sr);
+
+        const int note1 = cell.previousNote.value_or (cell.midiNote);
+        const int note2 = (cell.previousNote.has_value() && cell.midiNote != note1)
+                              ? cell.midiNote
+                              : std::min (127, note1 + 2);
+
+        appendNote (out.midi, 1, note1, cell.velocity, onS,  offS);
+        appendNote (out.midi, 1, note2, cell.velocity, on2S, offS);
+
+        out.measurementNoteOnSample  = onS;
+        out.note1OnSample            = onS;
+        out.measurementNoteOffSample = offS;
+        out.note1MidiNote            = note1;
+        out.targetMidiNote           = note2;
+        out.totalSamples             = offS + msToSamples (kSustainReleaseMs, sr)
+                                       + std::max (0, cfg.pdcSamples);
+        return out;
+    }
+};
+
 // ── Factory ──────────────────────────────────────────────────────────────────
 
 std::unique_ptr<Strategy> makeStrategy (schemas::ArticulationType type)
@@ -791,6 +838,7 @@ std::unique_ptr<Strategy> makeStrategy (schemas::ArticulationType type)
         case schemas::ArticulationType::Short:      return std::make_unique<ShortStrategy>();
         case schemas::ArticulationType::Sustain:    return std::make_unique<SustainStrategy>();
         case schemas::ArticulationType::Legato:     return std::make_unique<LegatoStrategy>();
+        case schemas::ArticulationType::Trill:      return std::make_unique<TrillStrategy>();
         case schemas::ArticulationType::FromPrefix: return std::make_unique<SustainStrategy>();
     }
     return std::make_unique<SustainStrategy>();

@@ -33,6 +33,7 @@ enum class ArticulationType
     Short,
     Sustain,
     Legato,
+    Trill,
     FromPrefix
 };
 

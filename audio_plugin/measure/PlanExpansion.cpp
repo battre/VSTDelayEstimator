@@ -57,6 +57,7 @@ double estimateCellAudioSec (const schemas::Articulation& art)
             strategyMs = kEstPreRollMs + kEstShortTailMs;
             break;
         case schemas::ArticulationType::Sustain:
+        case schemas::ArticulationType::Trill:
         case schemas::ArticulationType::FromPrefix:
             strategyMs = kEstPreRollMs + kEstSustainHoldMs + kEstSustainReleaseMs;
             break;
@@ -186,7 +187,8 @@ std::vector<Cell> expandArticulations (
                 const int cc1Val   = (rawCc1  < 0) ? -1 : juce::jlimit (0, 127, rawCc1);
                 const int cc11Val  = (rawCc11 < 0) ? -1 : juce::jlimit (0, 127, rawCc11);
 
-                if (art.type == schemas::ArticulationType::Legato
+                if ((art.type == schemas::ArticulationType::Legato
+                     || art.type == schemas::ArticulationType::Trill)
                     && art.legato.has_value())
                 {
                     for (const int interval : art.legato->intervals)

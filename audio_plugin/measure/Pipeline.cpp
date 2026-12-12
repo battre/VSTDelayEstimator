@@ -124,6 +124,7 @@ YAML::Node metricsToYaml (const CellMetrics&            m,
                 = art.shortOnset.value_or (schemas::ShortOnsetConfig{});
             break;
         case AT::Sustain:
+        case AT::Trill:
         case AT::FromPrefix:
             metrics["sustain_onset_config"]
                 = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});

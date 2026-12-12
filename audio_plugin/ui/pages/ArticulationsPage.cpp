@@ -57,6 +57,8 @@ ArticulationBadgeSpec articulationTypeBadge (schemas::ArticulationType t) noexce
             return { "Sus",   theme::accent() };
         case schemas::ArticulationType::Legato:
             return { "Leg",   theme::success() };
+        case schemas::ArticulationType::Trill:
+            return { "Trill", juce::Colour (0xffc084fc) };
         case schemas::ArticulationType::FromPrefix:
             return { "Auto",  theme::textDim() };
     }
@@ -221,9 +223,10 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     // hide it from the UI since "the prefix decides" doesn't actually
     // determine a measurement strategy — the user should pick short / sustain
     // / legato explicitly.
-    typeBox.addItem ("short",   1);
-    typeBox.addItem ("sustain", 2);
-    typeBox.addItem ("legato",  3);
+    typeBox.addItem ("short",           1);
+    typeBox.addItem ("sustain",         2);
+    typeBox.addItem ("legato",          3);
+    typeBox.addItem ("Trill (2 notes)", 4);
 
     settleSlider.setSliderStyle (juce::Slider::IncDecButtons);
     settleSlider.setRange (0.0, 5'000.0, 1.0);
@@ -378,19 +381,22 @@ void ArticulationsPage::updateFormState()
     deleteAllButton     .setEnabled (! listEntries.empty());
     copyRangeResetButton.setEnabled (hasSelection && listEntries.size() > 1);
 
-    // The Legato block is only meaningful for type=legato.  Hide rather
-    // than disable so users aren't tempted to fill it in for short / sustain.
-    const bool legato = (typeBox.getText() == "legato");
-    legatoHeader         .setVisible (legato);
+    // The Legato / Trill interval block is meaningful for type=legato or type=trill.
+    const int  typeId  = typeBox.getSelectedId();
+    const bool legato  = (typeId == 3);
+    const bool isTrill = (typeId == 4);
+    legatoHeader.setText (isTrill ? "Trill (2 notes) intervals & direction" : "Legato",
+                          juce::dontSendNotification);
+    legatoHeader         .setVisible (legato || isTrill);
     legatoHoldLabel      .setVisible (legato);
     legatoHoldSlider     .setVisible (legato);
-    legatoIntervalsLabel .setVisible (legato);
-    legatoIntervalsEditor.setVisible (legato);
-    legatoUpToggle       .setVisible (legato);
-    legatoDownToggle     .setVisible (legato);
+    legatoIntervalsLabel .setVisible (legato || isTrill);
+    legatoIntervalsEditor.setVisible (legato || isTrill);
+    legatoUpToggle       .setVisible (legato || isTrill);
+    legatoDownToggle     .setVisible (legato || isTrill);
 
     // Short-onset block: only Short articulations have onset detectors.
-    const bool isShort = (typeBox.getText() == "short");
+    const bool isShort = (typeId == 1);
     shortOnsetHeader.setVisible (isShort);
     shortOnsetPicker.setVisible (isShort);
 
@@ -399,12 +405,12 @@ void ArticulationsPage::updateFormState()
     legatoOnsetHeader.setVisible (legato);
     legatoOnsetPicker.setVisible (legato);
 
-    // Sustain-onset block: Sustain articulations AND Note-1 attack detection
-    // on Legato articulations.
-    const bool isSustain = (typeBox.getText() == "sustain"
-                                || typeBox.getText() == "from-prefix");
+    // Sustain-onset block: Sustain / Trill articulations AND Note-1 attack
+    // detection on Legato articulations.
+    const bool isSustain = (typeId == 2 || typeId == 4 || typeId == 5 || typeId <= 0);
     sustainOnsetHeader.setText (
-        legato ? "Legato attack detector (Note 1)" : "Sustain onset detector",
+        legato ? "Legato attack detector (Note 1)"
+               : (isTrill ? "Trill onset detector" : "Sustain onset detector"),
         juce::dontSendNotification);
     sustainOnsetHeader.setVisible (isSustain || legato);
     sustainOnsetPicker.setVisible (isSustain || legato);
@@ -516,7 +522,8 @@ void ArticulationsPage::resized()
     {
         layoutSingle (legatoHeader, 24);
         y += 4;
-        layoutPair (legatoHoldLabel,      legatoHoldSlider,      32);
+        if (legatoHoldSlider.isVisible())
+            layoutPair (legatoHoldLabel,  legatoHoldSlider,      32);
         layoutPair (legatoIntervalsLabel, legatoIntervalsEditor, 32);
 
         legatoUpToggle  .setBounds (innerPad,        y, 90, 28);
@@ -853,9 +860,14 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
     schemas::Articulation art;
     art.name = nameEditor.getText().toStdString();
 
-    if (auto t = schemas::articulationTypeFromString (
-            typeBox.getText().toStdString()); t.has_value())
-        art.type = *t;
+    switch (typeBox.getSelectedId())
+    {
+        case 1:  art.type = schemas::ArticulationType::Short;      break;
+        case 3:  art.type = schemas::ArticulationType::Legato;     break;
+        case 4:  art.type = schemas::ArticulationType::Trill;      break;
+        case 5:  art.type = schemas::ArticulationType::FromPrefix; break;
+        default: art.type = schemas::ArticulationType::Sustain;    break;
+    }
 
     art.prefix.events    = prefixEditor.getEvents();
     art.prefix.settleMs  = juce::roundToInt (settleSlider.getValue());
@@ -871,10 +883,13 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
 
     art.range = rangePicker.getRange();
 
-    if (art.type == schemas::ArticulationType::Legato)
+    if (art.type == schemas::ArticulationType::Legato
+        || art.type == schemas::ArticulationType::Trill)
     {
         schemas::LegatoConfig l;
-        l.holdFirstMs = juce::roundToInt (legatoHoldSlider.getValue());
+        l.holdFirstMs = (art.type == schemas::ArticulationType::Trill)
+                            ? 15
+                            : juce::roundToInt (legatoHoldSlider.getValue());
         l.intervals   = common::csvToClampedInts (legatoIntervalsEditor.getText(), 1, 127);
         l.directions.clear();
         if (legatoUpToggle  .getToggleState()) l.directions.push_back (schemas::LegatoDirection::Up);
@@ -889,6 +904,7 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
         art.sustainOnset = sustainOnsetPicker.toSchema();
     }
     if (art.type == schemas::ArticulationType::Sustain
+            || art.type == schemas::ArticulationType::Trill
             || art.type == schemas::ArticulationType::FromPrefix)
         art.sustainOnset = sustainOnsetPicker.toSchema();
 
@@ -943,7 +959,8 @@ bool ArticulationsPage::persistFormToDisk()
     // expands to zero cells in the plan, which leaves the user staring at
     // a measurement that ran "successfully" without ever firing a legato
     // note.  Refuse the save with a specific reason so they fix it here.
-    if (art.type == schemas::ArticulationType::Legato)
+    if (art.type == schemas::ArticulationType::Legato
+        || art.type == schemas::ArticulationType::Trill)
     {
         const bool hasLegato     = art.legato.has_value();
         const bool hasIntervals  = hasLegato && ! art.legato->intervals.empty();
@@ -956,8 +973,9 @@ bool ArticulationsPage::persistFormToDisk()
             if (! hasDirections)
                 problems.add ("at least one direction (up and/or down)");
             statusLabel.setText (
-                juce::String ("Can't save: legato needs ")
-                    + problems.joinIntoString (" and ") + ".",
+                juce::String ("Can't save: ")
+                    + (art.type == schemas::ArticulationType::Trill ? "trill" : "legato")
+                    + " needs " + problems.joinIntoString (" and ") + ".",
                 juce::dontSendNotification);
             return false;
         }

@@ -122,6 +122,15 @@ Result probe (hosting::HostedPluginManager& manager,
         const int noteOffSample = noteOnSample + holdSamples;
         midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, static_cast<juce::uint8> (velocity)), noteOnSample);
         midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOffSample);
+        if (art.type == schemas::ArticulationType::Trill)
+        {
+            const int partner = (midiNote + 2 <= 127 && opts.excludedNotes.count (midiNote + 2) == 0)
+                                    ? (midiNote + 2)
+                                    : std::max (0, midiNote - 2);
+            const int note2On = noteOnSample + std::max (1, (15 * sampleRate) / 1000);
+            midi.addEvent (juce::MidiMessage::noteOn  (1, partner, static_cast<juce::uint8> (velocity)), note2On);
+            midi.addEvent (juce::MidiMessage::noteOff (1, partner), noteOffSample);
+        }
 
         const int pdcBefore    = std::max (0, inst->getLatencySamples());
         const int totalSamples = noteOffSample + tailSamples + pdcBefore;

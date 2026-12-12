@@ -653,7 +653,8 @@ void MeasurePage::start()
                                      .value_or (project.data().measurementDefaults.warmupRepetitions);
             line += " — note grid=" + juce::String (noteCount)
                      + ", velocities=" + juce::String (static_cast<int> (vels.size()));
-            if (a.type == schemas::ArticulationType::Legato)
+            if (a.type == schemas::ArticulationType::Legato
+                || a.type == schemas::ArticulationType::Trill)
             {
                 if (! a.legato.has_value())
                     line += ", legato block missing";
@@ -700,6 +701,7 @@ void MeasurePage::start()
                 case schemas::ArticulationType::Short:   w = 1.0; break;
                 case schemas::ArticulationType::Legato:  w = 4.5; break;
                 case schemas::ArticulationType::Sustain:
+                case schemas::ArticulationType::Trill:
                 case schemas::ArticulationType::FromPrefix:
                 default:                                 w = 2.5; break;
             }

@@ -340,3 +340,28 @@ TEST (PhraseBuilder, RandomLegatoClampsTargetWhenIntervalExceedsRange)
         EXPECT_LE (n, 62);
     }
 }
+
+TEST (PhraseBuilder, TrillPressesTwoNotesInQuickSuccession)
+{
+    const auto art = makeArticulation (ArticulationType::Trill, 60, 72, 2);
+    PhraseBuilderOptions opts;
+    opts.noteMode          = PhraseBuilderOptions::NoteMode::SpecificNote;
+    opts.specificNote      = 72;  // C5
+    opts.legatoInterval    = 2;   // whole step -> D5 (74)
+    opts.legatoDirectionUp = true;
+
+    const auto p = buildPhrase (art, opts);
+    ASSERT_EQ (p.events.size(), 4u);
+    EXPECT_TRUE  (p.events[0].noteOn);
+    EXPECT_EQ    (p.events[0].note, 72);
+    EXPECT_DOUBLE_EQ (p.events[0].beats, 0.0);
+
+    EXPECT_TRUE  (p.events[1].noteOn);
+    EXPECT_EQ    (p.events[1].note, 74);
+    EXPECT_GT    (p.events[1].beats, 0.0);
+    EXPECT_LT    (p.events[1].beats, 0.1);  // pressed almost immediately after Note 1
+
+    EXPECT_FALSE (p.events[2].noteOn);
+    EXPECT_FALSE (p.events[3].noteOn);
+    EXPECT_DOUBLE_EQ (p.events[2].beats, p.events[3].beats);
+}

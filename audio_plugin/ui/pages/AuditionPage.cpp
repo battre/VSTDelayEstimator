@@ -298,17 +298,19 @@ void AuditionPage::resized()
     velocitySlider.setBounds (rowVel.removeFromLeft (260));
     bounds.removeFromTop (8);
 
-    // Legato controls.  Hidden for Short / Sustain / FromPrefix; when
-    // visible they occupy their own row so the layout is predictable.
-    if (legatoPatternCombo.isVisible())
+    // Legato / Trill controls.
+    if (legatoPatternCombo.isVisible() || legatoIntervalCombo.isVisible())
     {
         auto rowLeg = bounds.removeFromTop (32);
-        legatoPatternLabel.setBounds (rowLeg.removeFromLeft (90));
-        legatoPatternCombo.setBounds (rowLeg.removeFromLeft (140));
-        rowLeg.removeFromLeft (8);
+        if (legatoPatternCombo.isVisible())
+        {
+            legatoPatternLabel.setBounds (rowLeg.removeFromLeft (90));
+            legatoPatternCombo.setBounds (rowLeg.removeFromLeft (140));
+            rowLeg.removeFromLeft (8);
+        }
         if (legatoIntervalCombo.isVisible())
         {
-            legatoIntervalLabel.setBounds (rowLeg.removeFromLeft (60));
+            legatoIntervalLabel.setBounds (rowLeg.removeFromLeft (legatoPatternCombo.isVisible() ? 60 : 90));
             legatoIntervalCombo.setBounds (rowLeg.removeFromLeft (90));
             rowLeg.removeFromLeft (8);
             legatoDirectionLabel.setBounds (rowLeg.removeFromLeft (70));
@@ -580,6 +582,7 @@ void AuditionPage::refreshControlVisibility()
     const auto type = currentIndex >= 0
                           ? articulations[static_cast<std::size_t> (currentIndex)].data.type
                           : schemas::ArticulationType::Sustain;
+    const bool isTrill = (type == schemas::ArticulationType::Trill);
     const bool patternApplies = type == schemas::ArticulationType::Legato
                                     || type == schemas::ArticulationType::Sustain
                                     || type == schemas::ArticulationType::FromPrefix;
@@ -589,10 +592,11 @@ void AuditionPage::refreshControlVisibility()
     const auto pattern = static_cast<Pattern> (
         std::max (0, legatoPatternCombo.getSelectedId() - 1));
     const bool showSlurControls = patternApplies && pattern == Pattern::TwoNoteSlur;
-    legatoIntervalLabel .setVisible (showSlurControls);
-    legatoIntervalCombo .setVisible (showSlurControls);
-    legatoDirectionLabel.setVisible (showSlurControls);
-    legatoDirectionCombo.setVisible (showSlurControls);
+    const bool showIntervalDir  = showSlurControls || isTrill;
+    legatoIntervalLabel .setVisible (showIntervalDir);
+    legatoIntervalCombo .setVisible (showIntervalDir);
+    legatoDirectionLabel.setVisible (showIntervalDir);
+    legatoDirectionCombo.setVisible (showIntervalDir);
 
     // Note-2 delay slider only makes sense when there's a partner note
     // in flight — hide it for SingleNote / non-pattern articulations.

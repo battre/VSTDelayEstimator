@@ -375,6 +375,7 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
             return std::nullopt;
         }
         case T::Sustain:
+        case T::Trill:
         case T::FromPrefix:
         default:
         {
@@ -961,7 +962,9 @@ juce::String buildReportHtml (const project::Project&  project,
             }
             else
             {
-                r.typeLabel     = "Sustain";
+                r.typeLabel     = (art.type == schemas::ArticulationType::Trill)
+                                      ? "Trill (2 notes)"
+                                      : "Sustain";
                 r.detectorLabel = formatSustainDetector (
                     art.sustainOnset.value_or (schemas::SustainOnsetConfig {}),
                     opts.sustainDetectorOverride);

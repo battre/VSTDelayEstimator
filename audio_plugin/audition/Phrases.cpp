@@ -94,6 +94,7 @@ Phrase defaultPhraseFor (schemas::ArticulationType type)
     {
         case T::Short:      return shortPhrase();
         case T::Legato:     return legatoPhrase();
+        case T::Trill:
         case T::Sustain:
         case T::FromPrefix:
         default:            return sustainPhrase();

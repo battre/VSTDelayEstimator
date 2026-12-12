@@ -117,6 +117,7 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
             return m.threshold;
         }
         case T::Sustain:
+        case T::Trill:
         case T::FromPrefix:
         {
             const std::string kindName = art.sustainOnset.has_value()

@@ -434,6 +434,7 @@ CellAnalysis loadAndAnalyse (const CellInspectorEntry& cell,
     a.isLegatoAttack = (cell.type == schemas::ArticulationType::Legato && cell.inspectLegatoAttack);
     a.isLegato       = (cell.type == schemas::ArticulationType::Legato && ! cell.inspectLegatoAttack);
     a.isSustain      = (cell.type == schemas::ArticulationType::Sustain
+                        || cell.type == schemas::ArticulationType::Trill
                         || cell.type == schemas::ArticulationType::FromPrefix
                         || a.isLegatoAttack);
     a.targetHz = a.isLegatoAttack
