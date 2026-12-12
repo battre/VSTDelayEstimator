@@ -797,8 +797,11 @@ void MeasurePage::onRunFinished()
     const auto runDir = activeOutDir.getFullPathName().isNotEmpty()
                             ? activeOutDir
                             : juce::File (outDirEditor.getText());
-    log.appendLine (p.cancelled ? juce::String ("Cancelled.")
-                                 : juce::String ("Finished."));
+    const double elapsedSec = std::max (
+        0.0, (juce::Time::getMillisecondCounterHiRes() - runStartTimeMs) / 1000.0);
+    const auto elapsedStr = juce::String (measure::formatDurationEstimate (elapsedSec));
+    log.appendLine ((p.cancelled ? juce::String ("Cancelled") : juce::String ("Finished"))
+                    + " in " + elapsedStr + ".");
 
     if (! p.cancelled || p.doneCells > 0)
     {
