@@ -173,6 +173,15 @@ MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
     autoAnalyzeToggle.setToggleState (true, juce::dontSendNotification);
     addAndMakeVisible (autoAnalyzeToggle);
 
+    // Velocity-zone probing toggle: default ON so Legato runs map discrete
+    // velocity-switched speed/portamento zones into <run_dir>/velocity_zones.yaml.
+    probeVelocityZonesToggle.setColour (juce::ToggleButton::textColourId, theme::textDim());
+    probeVelocityZonesToggle.setToggleState (true, juce::dontSendNotification);
+    probeVelocityZonesToggle.setTooltip (
+        "Probes 12 velocities on a mid-range note for selected Legato articulations and saves "
+        "velocity_zones.yaml in the run folder for HTML report step-charts.");
+    addAndMakeVisible (probeVelocityZonesToggle);
+
     progressLabel.setColour (juce::Label::textColourId, theme::textDim());
     progressLabel.setFont (juce::FontOptions (12.0f));
     addAndMakeVisible (progressLabel);
@@ -192,6 +201,7 @@ MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
 
 MeasurePage::~MeasurePage()
 {
+    vzCancelFlag.store (true, std::memory_order_release);
     if (pipeline != nullptr)
     {
         pipeline->cancel();
@@ -242,9 +252,11 @@ void MeasurePage::resized()
     bounds.removeFromTop (8);
 
     auto row4 = bounds.removeFromTop (26);
-    muteToggle       .setBounds (row4.removeFromLeft (130));
-    row4.removeFromLeft (16);
-    autoAnalyzeToggle.setBounds (row4.removeFromLeft (230));
+    muteToggle              .setBounds (row4.removeFromLeft (120));
+    row4.removeFromLeft (14);
+    autoAnalyzeToggle       .setBounds (row4.removeFromLeft (215));
+    row4.removeFromLeft (14);
+    probeVelocityZonesToggle.setBounds (row4.removeFromLeft (235));
     bounds.removeFromTop (10);
 
     progressLabel.setBounds (bounds.removeFromTop (20));
@@ -584,11 +596,12 @@ void MeasurePage::start()
         return;
     }
 
+    const auto pluginId   = firstLoadedPluginId();
     measure::Pipeline::Settings s;
     s.outDir              = outDir;
     s.articulations       = arts;
     s.measurementDefaults = project.data().measurementDefaults;
-    s.pluginId            = firstLoadedPluginId();
+    s.pluginId            = pluginId;
     s.sampleRate          = static_cast<int> (manager.getCurrentSampleRate());
     s.blockSize           = manager.getCurrentBlockSize();
     if (auto* d = manager.getPluginData (s.pluginId))
@@ -715,10 +728,138 @@ void MeasurePage::start()
     for (std::size_t i = plannedCells.size(); i-- > 0;)
         remainingWorkAfter[i] = remainingWorkAfter[i + 1] + cellWorkWeights[i];
 
+    activePluginId = pluginId;
+    vzCancelFlag.store (false, std::memory_order_release);
+    pendingVzArticulations.clear();
+    pendingVzCursor = 0;
+    collectedVzProfiles.clear();
+    if (probeVelocityZonesToggle.getToggleState())
+    {
+        for (const auto& a : arts)
+            if (a.type == schemas::ArticulationType::Legato)
+                pendingVzArticulations.push_back (a);
+    }
+
     if (muteToggle.getToggleState())
         manager.setLiveOutputMuted (true);
 
-    scheduleNextStep();
+    if (! pendingVzArticulations.empty())
+        scheduleNextVelocityZoneProbe();
+    else
+        scheduleNextStep();
+}
+
+void MeasurePage::scheduleNextVelocityZoneProbe()
+{
+    if (pipeline == nullptr)
+        return;
+
+    if (vzCancelFlag.load (std::memory_order_acquire))
+    {
+        pipeline->cancel();
+        onRunFinished();
+        return;
+    }
+
+    if (pendingVzCursor >= pendingVzArticulations.size())
+    {
+        if (! collectedVzProfiles.empty())
+        {
+            try
+            {
+                activeOutDir.createDirectory();
+                measure::saveVelocityZonesFile (
+                    activeOutDir.getChildFile ("velocity_zones.yaml"), collectedVzProfiles);
+                log.appendLine ("Saved velocity_zones.yaml ("
+                                + juce::String (static_cast<int> (collectedVzProfiles.size()))
+                                + " profile"
+                                + (collectedVzProfiles.size() == 1 ? "" : "s") + ").");
+            }
+            catch (const std::exception& e)
+            {
+                log.appendLine (juce::String ("Velocity-zone save warning: ") + e.what());
+            }
+        }
+        statusLabel.setText (app::utf8 (u8"Running… ")
+                                + juce::String (pipeline->cells().size()) + " cells",
+                             juce::dontSendNotification);
+        scheduleNextStep();
+        return;
+    }
+
+    const auto& art = pendingVzArticulations[pendingVzCursor];
+    statusLabel.setText (
+        app::utf8 (u8"Probing velocity zones for ")
+            + juce::String::fromUTF8 (art.name.c_str()) + app::utf8 (u8"…"),
+        juce::dontSendNotification);
+
+    juce::MessageManager::callAsync (
+        [safeThis = juce::Component::SafePointer<MeasurePage> (this)]
+        {
+            if (safeThis == nullptr || safeThis->pipeline == nullptr)
+                return;
+
+            if (safeThis->vzCancelFlag.load (std::memory_order_acquire))
+            {
+                safeThis->pipeline->cancel();
+                safeThis->onRunFinished();
+                return;
+            }
+
+            const auto& curArt = safeThis->pendingVzArticulations[safeThis->pendingVzCursor];
+            try
+            {
+                measure::VelocityZoneProber::Options vzOpts;
+                vzOpts.sampleRate = static_cast<int> (safeThis->manager.getCurrentSampleRate());
+                vzOpts.blockSize  = std::max (64, safeThis->manager.getCurrentBlockSize());
+                vzOpts.repetitionsPerVelocity =
+                    (curArt.roundRobin.has_value() && curArt.roundRobin->count >= 2)
+                        ? std::min (curArt.roundRobin->count, 3)
+                        : 1;
+                vzOpts.cancelFlag = &safeThis->vzCancelFlag;
+
+                auto prof = measure::VelocityZoneProber::probe (
+                    safeThis->manager, safeThis->activePluginId, curArt, vzOpts);
+
+                if (safeThis->vzCancelFlag.load (std::memory_order_acquire))
+                {
+                    safeThis->pipeline->cancel();
+                    safeThis->onRunFinished();
+                    return;
+                }
+
+                if (! prof.zones.empty())
+                {
+                    juce::StringArray zParts;
+                    for (const auto& z : prof.zones)
+                    {
+                        zParts.add (juce::String (z.minVelocity) + "-" + juce::String (z.maxVelocity)
+                                    + " (~" + juce::String (std::lround (z.medianDelayMs)) + " ms)");
+                    }
+                    safeThis->log.appendLine (
+                        "Velocity zones [" + juce::String::fromUTF8 (curArt.name.c_str()) + "]: "
+                        + zParts.joinIntoString (", "));
+                }
+                else
+                {
+                    safeThis->log.appendLine (
+                        "Velocity zones [" + juce::String::fromUTF8 (curArt.name.c_str())
+                        + "]: no valid points detected");
+                }
+
+                if (! prof.points.empty() || ! prof.zones.empty())
+                    safeThis->collectedVzProfiles.push_back (std::move (prof));
+            }
+            catch (const std::exception& e)
+            {
+                safeThis->log.appendLine (
+                    "Velocity-zone probe warning ["
+                    + juce::String::fromUTF8 (curArt.name.c_str()) + "]: " + e.what());
+            }
+
+            ++safeThis->pendingVzCursor;
+            safeThis->scheduleNextVelocityZoneProbe();
+        });
 }
 
 void MeasurePage::scheduleNextStep()
@@ -865,10 +1006,11 @@ void MeasurePage::onRunFinished()
 
 void MeasurePage::cancel()
 {
+    vzCancelFlag.store (true, std::memory_order_release);
     if (pipeline != nullptr)
     {
         pipeline->cancel();
-        log.appendLine (app::utf8 (u8"Cancel requested — finishing in-flight cell."));
+        log.appendLine (app::utf8 (u8"Cancel requested — finishing in-flight step."));
         cancelButton.setEnabled (false);
     }
 }

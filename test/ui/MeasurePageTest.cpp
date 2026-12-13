@@ -284,6 +284,7 @@ TEST (MeasurePageUi, PreRunEstimateAndViewResultsVisibility)
     page.setBounds (0, 0, 880, 700);  // default 1100px window - 220px sidebar
 
     EXPECT_TRUE (page.isAutoAnalyzeEnabled());
+    EXPECT_TRUE (page.isProbeVelocityZonesEnabled());
     EXPECT_EQ (page.getNumRows(), 2);
     EXPECT_EQ (page.getEstimatedTotalCells(), 30);
     EXPECT_TRUE (page.getEstimateText().contains ("30 cells"));

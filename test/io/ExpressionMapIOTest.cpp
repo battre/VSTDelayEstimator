@@ -1531,3 +1531,47 @@ TEST (FindRangesDialog, SilentPluginLeavesExistingRangesUnchanged)
     EXPECT_EQ (loaded.range.high, 88);
     EXPECT_EQ (loaded.range.step, 6);
 }
+
+TEST (ExpressionMapImportDialog, AppliesSamplingProfileAndProtectsCc1OffForShorts)
+{
+    using namespace vstdelayest;
+
+    io::ParsedExpressionMap map;
+    map.mapName = "Strings";
+
+    io::ExpressionMapSlot shortSlot;
+    shortSlot.name          = "Spiccato";
+    shortSlot.suggestedType = schemas::ArticulationType::Short;
+    map.slots.push_back (shortSlot);
+
+    io::ExpressionMapSlot legatoSlot;
+    legatoSlot.name          = "Legato";
+    legatoSlot.suggestedType = schemas::ArticulationType::Legato;
+    map.slots.push_back (legatoSlot);
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "Strings");
+
+    ui::widgets::ExpressionMapImportDialog dlg (proj, nullptr, map);
+    dlg.setCc1OffForShorts();
+    dlg.setSamplingProfile ("balanced");
+    dlg.executeImportSynchronously();
+
+    const auto artDir = proj.root().getChildFile ("articulations");
+    const auto spicc  = ui::pages::ArticulationFormIo::load (artDir.getChildFile ("Spiccato.yaml"));
+    const auto leg    = ui::pages::ArticulationFormIo::load (artDir.getChildFile ("Legato.yaml"));
+
+    ASSERT_TRUE (spicc.velocitiesOverride.has_value());
+    EXPECT_EQ (*spicc.velocitiesOverride, (std::vector<int> { 40, 80, 110 }));
+    ASSERT_TRUE (spicc.cc1Override.has_value());
+    EXPECT_EQ (*spicc.cc1Override, (std::vector<int> { -1 }));
+    ASSERT_TRUE (spicc.repetitionsOverride.has_value());
+    EXPECT_EQ (*spicc.repetitionsOverride, 4);
+    ASSERT_TRUE (spicc.warmupRepetitionsOverride.has_value());
+    EXPECT_EQ (*spicc.warmupRepetitionsOverride, 1);
+
+    ASSERT_TRUE (leg.velocitiesOverride.has_value());
+    EXPECT_EQ (*leg.velocitiesOverride, (std::vector<int> { 40, 80, 110 }));
+    ASSERT_TRUE (leg.legato.has_value());
+    EXPECT_EQ (leg.legato->intervals, (std::vector<int> { 2, 7 }));
+}

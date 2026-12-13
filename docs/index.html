@@ -185,9 +185,9 @@
   </p>
   <ul>
     <li><strong>Auto-classification &amp; filtering</strong> — slots are automatically classified as <em>Short</em>, <em>Sustain</em>, <em>Legato</em>, or <em>Trill (2 notes)</em> (editable per row), with live substring filtering and <em>Select All / None / Visible</em> controls.</li>
-    <li><strong>Step size &amp; dynamics overrides</strong> — choose an explicit playable-range <strong>Step</strong> (semitones, or <em>Auto</em>) and optional comma-separated <strong>Velocities</strong>, <strong>CC1</strong>, and <strong>CC11</strong> lists (or leave blank to inherit project defaults).  Use <code>-1</code> for CC1 or CC11 to leave that controller untouched; slots whose prefix already sets CC1/CC11 are protected automatically, and the <strong>CC1 Off for Shorts</strong> button sets <code>Off (-1)</code> on every Short row in one click (useful for libraries like CSS where CC1 switches short articulations).</li>
+    <li><strong>Sampling profiles, step size &amp; dynamics overrides</strong> — pick a built-in <strong>Profile</strong> (<em>Full</em>, <em>Balanced</em>, <em>Survey (fast)</em>) or any custom named profile from <code>profiles.yaml</code> to pre-fill note density, velocities, CC1/CC11, repetition caps, and legato intervals (defaulting to <code>{ 2, 5, 7 }</code> semitones).  You can also override playable-range <strong>Step</strong> (semitones, or <em>Auto</em>) and comma-separated <strong>Velocities</strong>, <strong>CC1</strong>, and <strong>CC11</strong> lists manually.  Use <code>-1</code> for CC1 or CC11 to leave that controller untouched; slots whose prefix already sets CC1/CC11 are protected automatically, and the <strong>CC1 Off for Shorts</strong> button sets <code>Off (-1)</code> on every Short row in one click (useful when CC1 switches short articulations).</li>
     <li><strong>Per-articulation playable-range probing &amp; 2-note trill fallback</strong> — when a plugin is loaded, runs a fast coarse-then-binary-search probe (~15–22 short offline renders per articulation, automatically excluding keyswitch pitches) to detect each articulation's exact playable note range.  If a single-note probe produces silence, the importer automatically retries as a <strong>2-note trill</strong> and switches the articulation to <em>Trill (2 notes)</em> if it speaks.</li>
-    <li><strong>Automatic round-robin probing</strong> — optionally probes each articulation's round-robin count at its midpoint pitch and stores both the <code>round_robin:</code> report and suggested <code>repetitions</code> override directly in the YAML.</li>
+    <li><strong>Automatic round-robin &amp; Legato velocity-zone probing</strong> — optionally probes each articulation's round-robin count at its midpoint pitch (storing both <code>round_robin:</code> and suggested <code>repetitions</code> in the YAML) and, when <strong>Probe velocity zones (Legato)</strong> is checked, sweeps 12 velocities on a mid-range note for Legato slots to detect discrete velocity-switched speed/portamento zones and save them to <code>&lt;project&gt;/velocity_zones.yaml</code>.</li>
     <li><strong>RR-aware Velocity / CC1 auto-pruning</strong> — per-row <strong>Vel</strong> and <strong>CC1</strong> dropdowns (<em>Auto</em>, <em>All</em>, <em>Max</em>, and <em>Off (-1)</em> for CC1) paired with the <em>Auto-prune Vel / CC1</em> checkbox probe 3 notes with repeated hits (and 2-note overlapping slurs for Legato velocity) to detect unused dynamic axes while accounting for round-robin variance.  Unused axes collapse to their maximum value (saving 3×–6× measurement cells); when in doubt, all values are kept.</li>
     <li><strong>Mute output &amp; transactional Save / Cancel</strong> — live output is muted during probing (with reverb-tail flushing before unmuting).  Clicking <strong>Import Selected</strong> stages all probed results in memory and reports the total planned sample count without modifying disk; click <strong>Save</strong> to write the selected articulations (in <em>Add / update</em> or <em>Replace</em> mode) or <strong>Cancel</strong> at any time to discard without touching previously configured articulations.</li>
   </ul>
@@ -282,7 +282,11 @@
     the newly selected articulations into that folder's
     <code>manifest.yaml</code> (skipping already-completed cells) so
     you can measure subsets of articulations incrementally and analyze
-    them together.  During a run, the remaining-time ETA uses
+    them together.  When <strong>Probe velocity zones (Legato)</strong> is
+    checked (on by default) and at least one selected articulation is
+    <em>Legato</em>, the run first sweeps 12 velocities on a mid-range note
+    and writes <code>&lt;runDir&gt;/velocity_zones.yaml</code> for the HTML
+    report's step-chart.  During a run, the remaining-time ETA uses
     work-weighted cell estimates with a smoothed moving average across
     Short, Sustain, Trill, and Legato cells.
   </p>
@@ -361,9 +365,14 @@
     status/progress row, and the aggregate <strong>Summary Table</strong>
     appear immediately at the top with no scrolling required.  Each table
     row shows one articulation (or articulation × split key) with count,
-    median delay, IQR, a distribution-free 95&nbsp;% confidence interval
-    for the median, the recommended track delay, manual-anchor stats, and
-    diagnostic <strong>Notes</strong>.
+    median delay, IQR, <strong>Spread</strong> (<em>Tight</em>,
+    <em>Moderate</em>, <em>Wide</em>, or blue <strong>Velocity-tiered</strong>
+    when velocity-switched speed zones are detected — displaying
+    within-velocity IQR and inline per-velocity delays such as
+    <code>v40: -311 · v80: -235 · v110: -154 ms</code> instead of flagging
+    a false red <em>Wide</em> spread), a distribution-free 95&nbsp;%
+    confidence interval for the median, the recommended track delay,
+    manual-anchor stats, and diagnostic <strong>Notes</strong>.
   </p>
   <h4>Robust aggregation, confidence intervals &amp; multi-axis spread</h4>
   <ul>
@@ -490,12 +499,18 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <p>
     Click <strong>Export Report…</strong> to write a self-contained
     <code>report.html</code> (inline CSS + SVG charts, print-to-PDF
-    friendly) containing instrument metadata, the full delay cheat-sheet
-    with <strong>IQR</strong> and <strong>SD</strong>, a visual forest
-    comparison chart, suggested track-delay groups, and collapsible
-    per-articulation drilldowns (pitch dependence, velocity dependence,
-    legato direction/interval breakdown, round-robin jitter, and top
-    outliers).
+    friendly) containing instrument metadata, a one-glance
+    <strong>DAW Cheatsheet</strong>, a <strong>paired Legato Summary</strong>
+    (Note-1 attack + Note-2 transition side-by-side), live
+    <strong>Search / Type / Hide CS</strong> filters, the full delay table
+    with <strong>IQR</strong> / within-velocity IQR and <strong>SD</strong>,
+    a visual forest comparison chart, suggested track-delay groups, and
+    collapsible per-articulation drilldowns (velocity-stratified pitch,
+    direction, and interval breakdowns when velocity-tiered, an inline
+    <strong>Velocity-Zone Step Chart</strong> loaded from
+    <code>&lt;runDir&gt;/velocity_zones.yaml</code> or falling back to
+    <code>&lt;project&gt;/velocity_zones.yaml</code>, round-robin jitter,
+    and top outliers).
   </p>
   <p>
     Click <strong>View cells</strong> (or double-click any row) to open
@@ -569,7 +584,7 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   </p>
   <pre><code>vstdelayest-cli validate &lt;batch_plan.yaml&gt;
 vstdelayest-cli run-one &lt;project-dir&gt; [--plan &lt;batch_plan.yaml&gt; --id &lt;id&gt;] [--dry-run] [--no-probe]
-vstdelayest-cli run-batch &lt;batch_plan.yaml&gt; [--max-priority N] [--retry-failed] \
+vstdelayest-cli run-batch &lt;batch_plan.yaml&gt; [--max-priority N] [--retry-failed] [--force] \
                           [--timeout-min M] [--only id1,id2] [--dry-run] \
                           [--no-probe] [--cli-bin &lt;path&gt;]
 vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;]</code></pre>
@@ -595,12 +610,19 @@ vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;
       <code>articulation_exclude</code> lists, plus
       <code>cc1_off_for_shorts</code> (defaults to <code>true</code>).
     </li>
-    <li><strong>Sampling profiles &amp; probing</strong> — choose
-      <code>sampling_profile: survey</code> (fast first pass: ~3 notes
-      across range, 2–3 velocities, 2–3 RR repeats, max 1 warmup, max 2
-      legato intervals) or <code>full</code> (complete configured grid),
-      with <code>probe_range</code>, <code>probe_round_robins</code>, and
-      <code>probe_dynamics</code> toggles.
+    <li><strong>Sampling profiles &amp; probing</strong> — choose a built-in
+      profile — <code>sampling_profile: survey</code> (fast first pass: ~3
+      notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato
+      intervals), <code>balanced</code> (~5 notes, 3 velocities, max 4 RR
+      repeats, 1 warmup, 2 legato intervals), or <code>full</code> (dense
+      grid with <code>{ 2, 5, 7 }</code> default legato intervals) — or
+      define named custom profiles in top-level <code>profiles:</code>,
+      user-global <code>profiles.yaml</code>, or Capture Sprint's
+      <strong>Edit…</strong> Manage Profiles dialog.  Per-instrument
+      <code>probe_range</code>, <code>probe_round_robins</code>,
+      <code>probe_dynamics</code>, and <code>probe_velocity_zones</code>
+      toggles control automatic probing, and <code>run-batch --force</code>
+      re-measures even already-<code>done</code> instruments.
     </li>
     <li><strong>Priorities &amp; statuses</strong> — assign
       <code>priority: 1..4</code> to batch by tier (e.g.
@@ -1713,9 +1735,26 @@ vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;
         <td><code>&lt;project&gt;/latest_summary.yaml</code> &amp;
             <code>…/runs/&lt;run-id&gt;/summary.yaml</code></td>
         <td>Machine-readable per-instrument and per-articulation summary
-            (median, recommended track delay, 95&nbsp;% CI, IQR, valid
-            count, UP/DOWN spread, YIN confidence, RR count, warnings)
-            consumed by <code>master_report.html</code>.</td>
+            (median, recommended track delay, 95&nbsp;% CI, IQR,
+            <code>velocity_tiered</code>, <code>within_velocity_iqr_ms</code>,
+            <code>velocity_track_delays_ms</code>, valid count, UP/DOWN
+            spread, YIN confidence, RR count, warnings) consumed by
+            <code>master_report.html</code>.</td>
+      </tr>
+      <tr>
+        <td>Velocity-zone probe YAML</td>
+        <td><code>…/runs/&lt;run-id&gt;/velocity_zones.yaml</code> (or
+            <code>&lt;project&gt;/velocity_zones.yaml</code>)</td>
+        <td>Discovered Legato velocity-zone step points and boundary bands
+            rendered as an inline SVG step-chart in <code>report.html</code>
+            (falls back to project root if absent from the run directory).</td>
+      </tr>
+      <tr>
+        <td>User sampling profiles</td>
+        <td><code>profiles.yaml</code> (app data directory)</td>
+        <td>Named custom sampling profiles shared across Capture Sprint
+            (<em>Edit…</em> Manage Profiles), <em>Import Expr. Map…</em>,
+            and <code>vstdelayest-cli</code>.</td>
       </tr>
       <tr>
         <td>Batch plan &amp; Master Dashboard</td>

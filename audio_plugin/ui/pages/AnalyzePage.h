@@ -17,6 +17,7 @@
 #pragma once
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -100,6 +101,9 @@ public:
         double                  ci95LowMs       { 0.0 };
         double                  ci95HighMs      { 0.0 };
         int                     recommendedDelayMs { 0 };
+        bool                    velocityTiered     { false };
+        double                  withinVelocityIqrMs { 0.0 };
+        std::map<int, int>      velocityTrackDelaysMs;
         /** Mean of the per-cell manual anchors in this group, in ms
          *  relative to the cell anchor (note 2 for legato, note 1
          *  otherwise).  Empty when no cell in the group has a manual
@@ -158,6 +162,7 @@ private:
     void paintRowBackground (juce::Graphics&, int row, int w, int h, bool selected) override;
     void paintCell (juce::Graphics&, int row, int columnId,
                     int width, int height, bool selected) override;
+    juce::String getCellTooltip (int rowNumber, int columnId) override;
     void cellDoubleClicked (int rowNumber, int columnId,
                               const juce::MouseEvent& e) override;
     void sortOrderChanged (int newSortColumnId, bool isForwards) override;

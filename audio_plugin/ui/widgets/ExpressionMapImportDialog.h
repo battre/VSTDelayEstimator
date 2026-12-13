@@ -19,13 +19,18 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "../../hosting/HostedPluginManager.h"
 #include "../../io/ExpressionMapIO.h"
+#include "../../measure/VelocityZoneProber.h"
 #include "../../project/Project.h"
+#include "../../schemas/BatchPlan.h"
 
 namespace vstdelayest::ui::widgets
 {
@@ -67,6 +72,10 @@ public:
     void setProbeRangeEnabled (bool enabled);
     void setProbeRoundRobinEnabled (bool enabled);
     void setPruneDynamicsEnabled (bool enabled);
+    void setProbeVelocityZonesEnabled (bool enabled);
+    /** Select a built-in or user sampling profile by name (case-insensitive for built-ins)
+     *  and apply its defaults into the dialog controls. */
+    void setSamplingProfile (const juce::String& profileName);
     /** Override the imported PlayableRange step size in semitones (`<= 0` = Auto). */
     void setRangeStepOverride (int semitones);
     /** Set optional comma-separated override lists (blank = inherit project defaults). */
@@ -99,8 +108,9 @@ private:
         AxisChoice                           velChoice  { AxisChoice::Auto };
         AxisChoice                           cc1Choice  { AxisChoice::Auto };
         bool                                 selected   { true };
-        juce::String                         status;
-        std::optional<schemas::Articulation> stagedArt;
+        juce::String                                 status;
+        std::optional<schemas::Articulation>         stagedArt;
+        std::optional<measure::VelocityZoneProfile>  stagedVelocityZones;
     };
 
     // ── TableListBoxModel ────────────────────────────────────────────────────
@@ -115,6 +125,9 @@ private:
     void rebuildFilter();
     void updateSelectionSummary();
     void updateControlStates();
+    void applySelectedProfileToControls();
+    [[nodiscard]] std::string selectedProfileName() const;
+    [[nodiscard]] std::optional<schemas::SamplingProfileConfig> selectedSamplingProfileConfig() const;
     [[nodiscard]] std::uint32_t firstLoadedPluginId() const;
 
     void beginAsyncImport();
@@ -134,6 +147,8 @@ private:
 
     std::vector<SlotRow>          rows;
     std::vector<std::size_t>      visibleIndices;
+    std::map<std::string, schemas::SamplingProfileConfig> userProfiles;
+    std::vector<std::string>      profileNames;
 
     // Async execution state
     bool                          running             { false };
@@ -167,6 +182,8 @@ private:
     // Options panel
     juce::Label                   modeLabel;
     juce::ComboBox                modeBox;
+    juce::Label                   profileLabel;
+    juce::ComboBox                profileBox;
     juce::Label                   stepLabel;
     juce::ComboBox                stepBox;
     juce::Label                   velocitiesLabel;
@@ -175,11 +192,12 @@ private:
     juce::TextEditor              cc1Editor;
     juce::Label                   cc11Label;
     juce::TextEditor              cc11Editor;
-    juce::TextButton              cc1OffForShortsButton { "CC1 Off for Shorts" };
-    juce::ToggleButton            probeRangeToggle    { "Probe playable range" };
-    juce::ToggleButton            probeRrToggle       { "Probe round robins" };
-    juce::ToggleButton            pruneDynamicsToggle { "Auto-prune Vel / CC1" };
-    juce::ToggleButton            muteOutputToggle    { "Mute output" };
+    juce::TextButton              cc1OffForShortsButton    { "CC1 Off for Shorts" };
+    juce::ToggleButton            probeRangeToggle         { "Probe playable range" };
+    juce::ToggleButton            probeRrToggle            { "Probe round robins" };
+    juce::ToggleButton            pruneDynamicsToggle      { "Auto-prune Vel / CC1" };
+    juce::ToggleButton            probeVelocityZonesToggle { "Probe velocity zones (Legato)" };
+    juce::ToggleButton            muteOutputToggle         { "Mute output" };
     juce::Label                   probeHintLabel;
 
     // Footer

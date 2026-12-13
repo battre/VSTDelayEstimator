@@ -1741,8 +1741,11 @@ juce::String buildReportHtml (const project::Project&  project,
         catch (...) {}
     }
 
-    const auto velocityZoneProfiles = measure::loadVelocityZonesFile (
+    auto velocityZoneProfiles = measure::loadVelocityZonesFile (
         runDir.getChildFile ("velocity_zones.yaml"));
+    if (velocityZoneProfiles.empty())
+        velocityZoneProfiles = measure::loadVelocityZonesFile (
+            project.root().getChildFile ("velocity_zones.yaml"));
     std::map<std::string, const measure::VelocityZoneProfile*> vzByKey;
     std::map<std::string, const measure::VelocityZoneProfile*> vzByName;
     for (const auto& prof : velocityZoneProfiles)

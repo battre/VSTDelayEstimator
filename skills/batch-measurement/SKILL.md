@@ -57,7 +57,7 @@ Group discovered instruments into four tiers so the user gets immediate value fr
 
 #### Prep Time + Overnight Run ETA Guide
 
-Choose `sampling_profile: survey` for broad first-pass coverage (~3 notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: balanced` for solid everyday accuracy (~5 notes, 3 velocities, max 4 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: full` for Tier 1 / flagship instruments requiring dense grids, or define custom named profiles under top-level `profiles:` (including custom `cc1` and `cc11` sweeps).
+Choose `sampling_profile: survey` for broad first-pass coverage (~3 notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: balanced` for solid everyday accuracy (~5 notes, 3 velocities, max 4 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: full` for Tier 1 / flagship instruments requiring dense grids (default legato intervals `{ 2, 5, 7 }`), or define custom named profiles under top-level `profiles:` (including custom `cc1` and `cc11` sweeps) or in user-global `profiles.yaml` (via Capture Sprint's **Edit…** Manage Profiles dialog).
 
 | Batch Size | Manual-Prep Capture Sprint (~25 s/patch) | Overnight Run (`survey`, ~2–4 min/inst) | Overnight Run (`full`, ~6–12 min/inst) |
 | :--- | :--- | :--- | :--- |
@@ -108,6 +108,7 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
 - `probe_range` (`bool`, default `true`): Auto-probe playable note range per articulation.
 - `probe_round_robins` (`bool`, default `true`): Auto-probe round-robin count.
 - `probe_dynamics` (`bool`, default `true`): Auto-prune unused velocity / CC1 axes.
+- `probe_velocity_zones` (`bool`, default `true`): Sweep 12 velocities on a mid-range note for Legato articulations to detect discrete velocity-switched speed/portamento zones and save `<run_dir>/velocity_zones.yaml` (rendered as an inline SVG step-chart in `report.html`).
 - `setup_notes` (`string`, optional): Concise human-readable checklist displayed in **Capture Sprint** and `master_report.html`.
 - *CLI-managed metadata (do not hand-edit):* `last_run_dir`, `last_error`, `last_duration_sec`, `last_updated_utc`.
 
@@ -137,6 +138,7 @@ instruments:
     probe_range: true
     probe_round_robins: true
     probe_dynamics: true
+    probe_velocity_zones: true
 
   - id: lib_brass_horns
     library: Orchestral Brass
@@ -188,10 +190,10 @@ instruments:
    # Retry only failed instruments after fixing a patch or timeout
    vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --retry-failed --timeout-min 45
 
-   # Run specific instrument IDs only
-   vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --only lib_strings_vln1,lib_brass_horns
+   # Run specific instrument IDs only (use --force to re-measure already-done items)
+   vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --only lib_strings_vln1,lib_brass_horns --force
    ```
-   Each instrument runs in an isolated child process (`run-one`), updates `batch_plan.yaml` atomically on completion/failure, writes `<project_dir>/latest_summary.yaml` and `<run_dir>/report.html`, and refreshes `master_report.html` automatically.
+   Each instrument runs in an isolated child process (`run-one`), updates `batch_plan.yaml` atomically on completion/failure, writes `<project_dir>/latest_summary.yaml`, `<run_dir>/velocity_zones.yaml` (when Legato velocity zones are probed), and `<run_dir>/report.html`, and refreshes `master_report.html` automatically.
 
 ---
 
@@ -204,7 +206,7 @@ When the user returns after a batch run and asks for a summary or QA review:
 Read:
 1. `batch_plan.yaml` — check `status`, `last_duration_sec`, `last_error`, `last_run_dir`, and `project_dir` for every instrument.
 2. `master_report.html` (optional quick check; contains the embedded JSON summary).
-3. Per-instrument `<project_dir>/latest_summary.yaml` (or `<last_run_dir>/summary.yaml`) — contains per-articulation `name`, `type`, `detector`, `median_ms`, `recommended_track_delay_ms`, `ci_low_ms`, `ci_high_ms`, `iqr_ms`, `n_valid`, `n_total`, `up_down_spread_ms`, `mean_yin_confidence`, `rr_count`, and `warnings`.
+3. Per-instrument `<project_dir>/latest_summary.yaml` (or `<last_run_dir>/summary.yaml`) — contains per-articulation `name`, `type`, `detector`, `median_ms`, `recommended_track_delay_ms`, `ci_low_ms`, `ci_high_ms`, `iqr_ms`, `velocity_tiered`, `within_velocity_iqr_ms`, `velocity_track_delays_ms`, `n_valid`, `n_total`, `up_down_spread_ms`, `mean_yin_confidence`, `rr_count`, and `warnings` (plus `<run_dir>/velocity_zones.yaml` when Legato velocity-zone probing ran).
 
 ### Step 2: Apply Exact `MasterReport` Triage Thresholds
 
@@ -217,7 +219,7 @@ Flag instruments and articulations using the exact thresholds from `audio_plugin
 | Articulation | `silent` | **error** | `n_valid <= 0` | Wrong keyswitch, CC1=0 muting sustain, or unpurged/missing samples. Open project in GUI to verify patch. |
 | Articulation | `low_valid_rate` | **warning** | `n_valid / n_total < 50%` | Out-of-range notes, intermittent voice stealing, or threshold too strict. Inspect cells in GUI **Analyze** tab. |
 | Articulation | `wide_ci` | **warning** | 95% CI width (`ci_high_ms - ci_low_ms`) `> 15.0 ms` | High timing variance or too few samples (`survey` profile). Re-run with `sampling_profile: full` or inspect outliers. |
-| Articulation | `high_iqr` | **warning** | `iqr_ms > 35.0 ms` | Strong velocity/register dependence (e.g., slow soft attacks vs fast loud attacks). Check split-by-Velocity/Note in GUI. |
+| Articulation | `high_iqr` | **warning** | `iqr_ms > 35.0 ms` (or `within_velocity_iqr_ms > 35.0 ms` when `velocity_tiered: true`) | Strong velocity/register dependence or inconsistent within-velocity timing. Velocity-tiered articulations report per-velocity delays in `velocity_track_delays_ms` and are only flagged if within-velocity IQR exceeds 35 ms. |
 | Articulation | `up_down_spread` | **warning** | `up_down_spread_ms > 20.0 ms` | Ascending vs descending legato transitions differ substantially. Inspect Direction split in GUI **Analyze** tab. |
 | Articulation | `low_yin_confidence` | **warning** | `0 < mean_yin_confidence < 0.70` | Detuned ensemble/choir/unison where monophonic YIN struggles. Switch detector to *Harmonic energy balance* / *Targeted spectral flux* (Legato) or *PAT* / *Spectral flux* (Sustain). |
 | Articulation | `single_rr` | **warning** | `rr_count == 1` on `type == short` | Patch may have RR disabled, or short probe hit an identical sample. Verify in **Sanity Checks**. |

@@ -131,6 +131,15 @@ schemas::ArticulationType comboIdToType (int id) noexcept
     }
 }
 
+juce::String profileDisplayName (const std::string& name)
+{
+    const auto norm = schemas::normalizeSamplingProfileName (name);
+    if (norm == "full")     return "Full";
+    if (norm == "balanced") return "Balanced";
+    if (norm == "survey")   return "Survey (fast)";
+    return juce::String::fromUTF8 (name.c_str());
+}
+
 juce::String formatNoteShort (int midiNote)
 {
     return juce::MidiMessage::getMidiNoteName (
@@ -353,6 +362,28 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     modeBox.setSelectedId (1, juce::dontSendNotification);
     addAndMakeVisible (modeBox);
 
+    profileLabel.setColour (juce::Label::textColourId, theme::text());
+    profileLabel.setFont (juce::FontOptions (13.0f));
+    profileLabel.setText ("Profile:", juce::dontSendNotification);
+    addAndMakeVisible (profileLabel);
+
+    userProfiles = schemas::loadUserSamplingProfiles();
+    profileNames = schemas::builtInSamplingProfileNames();
+    for (const auto& [name, cfg] : userProfiles)
+    {
+        juce::ignoreUnused (cfg);
+        if (! schemas::isBuiltInSamplingProfile (name))
+            profileNames.push_back (name);
+    }
+    for (std::size_t i = 0; i < profileNames.size(); ++i)
+        profileBox.addItem (expr_map_dialog_detail::profileDisplayName (profileNames[i]),
+                            static_cast<int> (i) + 1);
+    profileBox.setSelectedId (1, juce::dontSendNotification);
+    profileBox.setTooltip (
+        "Sampling density profile (Full, Balanced, Survey, or custom profiles from profiles.yaml).");
+    profileBox.onChange = [this] { applySelectedProfileToControls(); };
+    addAndMakeVisible (profileBox);
+
     stepLabel.setColour (juce::Label::textColourId, theme::text());
     stepLabel.setFont (juce::FontOptions (13.0f));
     stepLabel.setText ("Step:", juce::dontSendNotification);
@@ -407,17 +438,22 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     addAndMakeVisible (cc1OffForShortsButton);
 
     const bool hasPlugin = (firstLoadedPluginId() != 0);
-    probeRangeToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
-    probeRrToggle      .setColour (juce::ToggleButton::textColourId, theme::text());
-    pruneDynamicsToggle.setColour (juce::ToggleButton::textColourId, theme::text());
-    muteOutputToggle   .setColour (juce::ToggleButton::textColourId, theme::text());
-    probeRangeToggle   .setToggleState (hasPlugin, juce::dontSendNotification);
-    probeRrToggle      .setToggleState (hasPlugin, juce::dontSendNotification);
-    pruneDynamicsToggle.setToggleState (hasPlugin, juce::dontSendNotification);
-    muteOutputToggle   .setToggleState (true,      juce::dontSendNotification);
+    probeRangeToggle        .setColour (juce::ToggleButton::textColourId, theme::text());
+    probeRrToggle           .setColour (juce::ToggleButton::textColourId, theme::text());
+    pruneDynamicsToggle     .setColour (juce::ToggleButton::textColourId, theme::text());
+    probeVelocityZonesToggle.setColour (juce::ToggleButton::textColourId, theme::text());
+    muteOutputToggle        .setColour (juce::ToggleButton::textColourId, theme::text());
+    probeRangeToggle        .setToggleState (hasPlugin, juce::dontSendNotification);
+    probeRrToggle           .setToggleState (hasPlugin, juce::dontSendNotification);
+    pruneDynamicsToggle     .setToggleState (hasPlugin, juce::dontSendNotification);
+    probeVelocityZonesToggle.setToggleState (hasPlugin, juce::dontSendNotification);
+    muteOutputToggle        .setToggleState (true,      juce::dontSendNotification);
     pruneDynamicsToggle.setTooltip (
         "Probes 3 notes with repeated hits to detect whether Velocity and CC1 actually affect each "
         "articulation. Unused axes collapse to a single (maximum) value; in doubt, all values are kept.");
+    probeVelocityZonesToggle.setTooltip (
+        "Sweeps 12 velocities on a mid-range note for Legato articulations to map discrete velocity-switched "
+        "speed/portamento zones and save them to velocity_zones.yaml.");
     muteOutputToggle.setTooltip (
         "Mute live audio output while probing (flushes any lingering tail before unmuting).");
     muteOutputToggle.onClick = [this]
@@ -441,6 +477,7 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     addAndMakeVisible (probeRangeToggle);
     addAndMakeVisible (probeRrToggle);
     addAndMakeVisible (pruneDynamicsToggle);
+    addAndMakeVisible (probeVelocityZonesToggle);
     addAndMakeVisible (muteOutputToggle);
 
     probeHintLabel.setColour (juce::Label::textColourId, theme::textDim());
@@ -491,7 +528,7 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
     rebuildFilter();
     updateControlStates();
 
-    setSize (820, parsed.hasMultiChannel ? 620 : 585);
+    setSize (820, parsed.hasMultiChannel ? 648 : 613);
 }
 
 ExpressionMapImportDialog::~ExpressionMapImportDialog()
@@ -553,16 +590,20 @@ void ExpressionMapImportDialog::resized()
     probeHintLabel.setBounds (b.removeFromBottom (18));
     b.removeFromBottom (4);
 
-    auto probeRow = b.removeFromBottom (24);
-    const int muteW = 115;
-    muteOutputToggle.setBounds (probeRow.removeFromRight (muteW));
-    probeRow.removeFromRight (8);
-    const int thirdProbeW = (probeRow.getWidth() - 16) / 3;
-    probeRangeToggle   .setBounds (probeRow.removeFromLeft (thirdProbeW));
-    probeRow.removeFromLeft (8);
-    probeRrToggle      .setBounds (probeRow.removeFromLeft (thirdProbeW));
-    probeRow.removeFromLeft (8);
-    pruneDynamicsToggle.setBounds (probeRow);
+    auto probeRow2 = b.removeFromBottom (24);
+    const int muteW = 120;
+    muteOutputToggle.setBounds (probeRow2.removeFromRight (muteW));
+    probeRow2.removeFromRight (8);
+    probeVelocityZonesToggle.setBounds (probeRow2);
+    b.removeFromBottom (4);
+
+    auto probeRow1 = b.removeFromBottom (24);
+    const int thirdProbeW = (probeRow1.getWidth() - 16) / 3;
+    probeRangeToggle   .setBounds (probeRow1.removeFromLeft (thirdProbeW));
+    probeRow1.removeFromLeft (8);
+    probeRrToggle      .setBounds (probeRow1.removeFromLeft (thirdProbeW));
+    probeRow1.removeFromLeft (8);
+    pruneDynamicsToggle.setBounds (probeRow1);
     b.removeFromBottom (6);
 
     auto dynamicsRow = b.removeFromBottom (26);
@@ -583,12 +624,16 @@ void ExpressionMapImportDialog::resized()
     b.removeFromBottom (6);
 
     auto modeRow = b.removeFromBottom (26);
-    modeLabel.setBounds (modeRow.removeFromLeft (92));
-    stepBox  .setBounds (modeRow.removeFromRight (160));
+    modeLabel   .setBounds (modeRow.removeFromLeft (84));
+    stepBox     .setBounds (modeRow.removeFromRight (146));
     modeRow.removeFromRight (6);
-    stepLabel.setBounds (modeRow.removeFromRight (40));
-    modeRow.removeFromRight (12);
-    modeBox  .setBounds (modeRow);
+    stepLabel   .setBounds (modeRow.removeFromRight (38));
+    modeRow.removeFromRight (10);
+    profileBox  .setBounds (modeRow.removeFromRight (138));
+    modeRow.removeFromRight (6);
+    profileLabel.setBounds (modeRow.removeFromRight (48));
+    modeRow.removeFromRight (10);
+    modeBox     .setBounds (modeRow);
     b.removeFromBottom (10);
 
     // Table fills remaining space
@@ -669,6 +714,74 @@ void ExpressionMapImportDialog::setProbeRoundRobinEnabled (bool enabled)
 void ExpressionMapImportDialog::setPruneDynamicsEnabled (bool enabled)
 {
     pruneDynamicsToggle.setToggleState (enabled, juce::dontSendNotification);
+}
+
+void ExpressionMapImportDialog::setProbeVelocityZonesEnabled (bool enabled)
+{
+    probeVelocityZonesToggle.setToggleState (enabled, juce::dontSendNotification);
+}
+
+void ExpressionMapImportDialog::setSamplingProfile (const juce::String& profileName)
+{
+    const auto norm = schemas::normalizeSamplingProfileName (profileName.toStdString());
+    for (std::size_t i = 0; i < profileNames.size(); ++i)
+    {
+        if (schemas::normalizeSamplingProfileName (profileNames[i]) == norm)
+        {
+            profileBox.setSelectedId (static_cast<int> (i) + 1, juce::dontSendNotification);
+            applySelectedProfileToControls();
+            return;
+        }
+    }
+}
+
+std::string ExpressionMapImportDialog::selectedProfileName() const
+{
+    const int id = profileBox.getSelectedId();
+    if (id >= 1 && static_cast<std::size_t> (id - 1) < profileNames.size())
+        return profileNames[static_cast<std::size_t> (id - 1)];
+    return "full";
+}
+
+std::optional<schemas::SamplingProfileConfig> ExpressionMapImportDialog::selectedSamplingProfileConfig() const
+{
+    const auto name = selectedProfileName();
+    if (auto builtin = schemas::getBuiltInSamplingProfile (name); builtin.has_value())
+        return builtin;
+    if (const auto it = userProfiles.find (name); it != userProfiles.end())
+        return it->second;
+    return std::nullopt;
+}
+
+void ExpressionMapImportDialog::applySelectedProfileToControls()
+{
+    const auto cfgOpt = selectedSamplingProfileConfig();
+    if (! cfgOpt.has_value())
+        return;
+    const auto& cfg = *cfgOpt;
+
+    velocitiesEditor.setText (
+        cfg.velocities.empty() ? juce::String() : expr_map_dialog_detail::formatIntList (cfg.velocities),
+        juce::dontSendNotification);
+    cc1Editor.setText (
+        cfg.cc1.empty() ? juce::String() : expr_map_dialog_detail::formatIntList (cfg.cc1),
+        juce::dontSendNotification);
+    cc11Editor.setText (
+        cfg.cc11.empty() ? juce::String() : expr_map_dialog_detail::formatIntList (cfg.cc11),
+        juce::dontSendNotification);
+
+    if (cfg.targetNotes >= 2)
+    {
+        stepBox.setSelectedId (expr_map_dialog_detail::kStepAutoId, juce::dontSendNotification);
+    }
+    else if (cfg.noteStep > 0 && stepBox.indexOfItemId (cfg.noteStep) >= 0)
+    {
+        stepBox.setSelectedId (cfg.noteStep, juce::dontSendNotification);
+    }
+    else
+    {
+        stepBox.setSelectedId (expr_map_dialog_detail::kStepAutoId, juce::dontSendNotification);
+    }
 }
 
 void ExpressionMapImportDialog::setRangeStepOverride (int semitones)
@@ -905,16 +1018,18 @@ void ExpressionMapImportDialog::updateControlStates()
     selectNoneButton     .setEnabled (canEdit && ! rows.empty());
     selectVisibleButton  .setEnabled (canEdit && ! visibleIndices.empty());
     deselectVisibleButton.setEnabled (canEdit && ! visibleIndices.empty());
-    modeBox              .setEnabled (canEdit);
-    stepBox              .setEnabled (canEdit);
-    velocitiesEditor     .setEnabled (canEdit);
-    cc1Editor            .setEnabled (canEdit);
-    cc11Editor           .setEnabled (canEdit);
-    cc1OffForShortsButton.setEnabled (canEdit && ! rows.empty());
-    probeRangeToggle     .setEnabled (canEdit && hasPlugin);
-    probeRrToggle        .setEnabled (canEdit && hasPlugin);
-    pruneDynamicsToggle  .setEnabled (canEdit && hasPlugin);
-    muteOutputToggle     .setEnabled (hasPlugin);
+    modeBox                 .setEnabled (canEdit);
+    profileBox              .setEnabled (canEdit);
+    stepBox                 .setEnabled (canEdit);
+    velocitiesEditor        .setEnabled (canEdit);
+    cc1Editor               .setEnabled (canEdit);
+    cc11Editor              .setEnabled (canEdit);
+    cc1OffForShortsButton   .setEnabled (canEdit && ! rows.empty());
+    probeRangeToggle        .setEnabled (canEdit && hasPlugin);
+    probeRrToggle           .setEnabled (canEdit && hasPlugin);
+    pruneDynamicsToggle     .setEnabled (canEdit && hasPlugin);
+    probeVelocityZonesToggle.setEnabled (canEdit && hasPlugin);
+    muteOutputToggle        .setEnabled (hasPlugin);
 
     importButton         .setEnabled (canEdit && getSelectedCount() > 0);
     cancelButton         .setEnabled (! running || ! cancelFlag.load (std::memory_order_acquire));
@@ -952,9 +1067,6 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
     if (art.type == schemas::ArticulationType::Legato)
     {
         schemas::LegatoConfig lc;
-        lc.holdFirstMs = 1000;
-        lc.intervals   = { 2 };
-        lc.directions  = { schemas::LegatoDirection::Up, schemas::LegatoDirection::Down };
         art.legato = lc;
     }
     else if (art.type == schemas::ArticulationType::Trill)
@@ -1084,6 +1196,29 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
     if (cancelFlag.load (std::memory_order_acquire))
         return false;
 
+    // ── Apply selected SamplingProfileConfig (respecting locked CC1/CC11 & explicit UI overrides) ─
+    const bool cc1Locked  = (row.cc1Choice == AxisChoice::DontSend
+                             || measure::prefixSetsController (art.prefix, 1));
+    const bool cc11Locked = measure::prefixSetsController (art.prefix, 11);
+    if (const auto profCfg = selectedSamplingProfileConfig(); profCfg.has_value())
+    {
+        const int preStep = art.range.step;
+        schemas::applySamplingProfileConfig (art, *profCfg, cc1Locked, cc11Locked);
+        if (hasExplicitStep)
+            art.range.step = selectedStepId;
+        else if (profCfg->targetNotes < 2 && selectedProfileName() == "full" && rangeFound)
+            art.range.step = preStep;
+
+        if (auto v = expr_map_dialog_detail::parseMidiIntList (velocitiesEditor.getText(), 1, 127); v.has_value())
+            art.velocitiesOverride = std::move (v);
+        if (! cc1Locked)
+            if (auto c1 = expr_map_dialog_detail::parseMidiIntList (cc1Editor.getText(), -1, 127); c1.has_value())
+                art.cc1Override = std::move (c1);
+        if (! cc11Locked)
+            if (auto c11 = expr_map_dialog_detail::parseMidiIntList (cc11Editor.getText(), -1, 127); c11.has_value())
+                art.cc11Override = std::move (c11);
+    }
+
     // ── Velocity / CC1 pruning (per-row One / All / Auto) ────────────────
     const auto& projDefs = project.data().measurementDefaults;
     const auto effectiveVels = art.velocitiesOverride.has_value()
@@ -1177,6 +1312,52 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
     if (cancelFlag.load (std::memory_order_acquire))
         return false;
 
+    // ── Velocity-zone probing for Legato articulations ───────────────────
+    const bool doVelZones = probeVelocityZonesToggle.getToggleState()
+                            && manager != nullptr && pluginId != 0
+                            && art.type == schemas::ArticulationType::Legato
+                            && (! doRange || rangeFound);
+    if (doVelZones)
+    {
+        try
+        {
+            measure::VelocityZoneProber::Options vzOpts;
+            vzOpts.sampleRate    = static_cast<int> (manager->getCurrentSampleRate());
+            vzOpts.blockSize     = std::max (64, manager->getCurrentBlockSize());
+            vzOpts.excludedNotes = parsed.keyswitchNotes;
+            vzOpts.repetitionsPerVelocity = (art.roundRobin.has_value() && art.roundRobin->count >= 2)
+                                                ? std::min (art.roundRobin->count, 3)
+                                                : 1;
+            vzOpts.cancelFlag    = &cancelFlag;
+
+            auto vzProfile = measure::VelocityZoneProber::probe (*manager, pluginId, art, vzOpts);
+            if (cancelFlag.load (std::memory_order_acquire))
+                return false;
+
+            if (vzProfile.zones.size() >= 2)
+            {
+                juce::StringArray zParts;
+                for (const auto& z : vzProfile.zones)
+                    zParts.add (juce::String (z.minVelocity) + "-" + juce::String (z.maxVelocity));
+                statusParts.add ("Zones: " + zParts.joinIntoString (", "));
+            }
+            else if (vzProfile.zones.size() == 1)
+            {
+                statusParts.add ("1 zone");
+            }
+
+            if (! vzProfile.points.empty() || ! vzProfile.zones.empty())
+                row.stagedVelocityZones = std::move (vzProfile);
+        }
+        catch (const std::exception& e)
+        {
+            statusParts.add (juce::String ("VZ err: ") + e.what());
+        }
+    }
+
+    if (cancelFlag.load (std::memory_order_acquire))
+        return false;
+
     row.stagedArt = art;
 
     const auto est = measure::estimateArticulationRun (art, project.data().measurementDefaults);
@@ -1198,9 +1379,6 @@ schemas::Articulation ExpressionMapImportDialog::buildArticulationForRow (const 
         if (! art.legato.has_value())
         {
             schemas::LegatoConfig lc;
-            lc.holdFirstMs = 1000;
-            lc.intervals   = { 2 };
-            lc.directions  = { schemas::LegatoDirection::Up, schemas::LegatoDirection::Down };
             art.legato = lc;
         }
     }
@@ -1233,6 +1411,28 @@ schemas::Articulation ExpressionMapImportDialog::buildArticulationForRow (const 
 
     if (measure::prefixSetsController (art.prefix, 11))
         art.cc11Override = std::vector<int> { -1 };
+
+    const bool cc1Locked  = (row.cc1Choice == AxisChoice::DontSend
+                             || measure::prefixSetsController (art.prefix, 1));
+    const bool cc11Locked = measure::prefixSetsController (art.prefix, 11);
+    if (const auto profCfg = selectedSamplingProfileConfig(); profCfg.has_value())
+    {
+        const int preStep = art.range.step;
+        schemas::applySamplingProfileConfig (art, *profCfg, cc1Locked, cc11Locked);
+        if (hasExplicitStep)
+            art.range.step = selectedStepId;
+        else if (profCfg->targetNotes < 2 && selectedProfileName() == "full")
+            art.range.step = preStep;
+
+        if (auto v = expr_map_dialog_detail::parseMidiIntList (velocitiesEditor.getText(), 1, 127); v.has_value())
+            art.velocitiesOverride = std::move (v);
+        if (! cc1Locked)
+            if (auto c1 = expr_map_dialog_detail::parseMidiIntList (cc1Editor.getText(), -1, 127); c1.has_value())
+                art.cc1Override = std::move (c1);
+        if (! cc11Locked)
+            if (auto c11 = expr_map_dialog_detail::parseMidiIntList (cc11Editor.getText(), -1, 127); c11.has_value())
+                art.cc11Override = std::move (c11);
+    }
 
     const auto effectiveVels = art.velocitiesOverride.has_value()
                                    ? *art.velocitiesOverride
@@ -1274,6 +1474,7 @@ void ExpressionMapImportDialog::commitStagedToDisk()
     int savedCount      = 0;
     int saveFailedCount = 0;
     int plannedSamples  = 0;
+    std::vector<measure::VelocityZoneProfile> vzProfiles;
 
     for (auto& row : rows)
     {
@@ -1296,6 +1497,8 @@ void ExpressionMapImportDialog::commitStagedToDisk()
                     node["round_robin"] = *art.roundRobin;
                 });
             }
+            if (row.stagedVelocityZones.has_value())
+                vzProfiles.push_back (*row.stagedVelocityZones);
             const auto est = measure::estimateArticulationRun (art, project.data().measurementDefaults);
             plannedSamples += est.totalCells;
             ++savedCount;
@@ -1304,6 +1507,19 @@ void ExpressionMapImportDialog::commitStagedToDisk()
         {
             row.status = juce::String ("Error: ") + e.what();
             ++saveFailedCount;
+        }
+    }
+
+    if (! vzProfiles.empty())
+    {
+        try
+        {
+            measure::saveVelocityZonesFile (
+                project.root().getChildFile ("velocity_zones.yaml"), vzProfiles);
+        }
+        catch (const std::exception&)
+        {
+            // Best-effort velocity-zone profile persistence.
         }
     }
 
@@ -1344,6 +1560,7 @@ void ExpressionMapImportDialog::probeSelectedSynchronously()
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         rows[i].stagedArt.reset();
+        rows[i].stagedVelocityZones.reset();
         if (rows[i].selected)
             pendingQueue.push_back (i);
     }
@@ -1411,7 +1628,8 @@ void ExpressionMapImportDialog::beginAsyncImport()
     const bool willProbe = activePluginId != 0
                            && (probeRangeToggle.getToggleState()
                                || probeRrToggle.getToggleState()
-                               || pruneDynamicsToggle.getToggleState());
+                               || pruneDynamicsToggle.getToggleState()
+                               || probeVelocityZonesToggle.getToggleState());
     if (willProbe && manager != nullptr && muteOutputToggle.getToggleState())
     {
         wasLiveOutputMuted = manager->isLiveOutputMuted();
@@ -1420,7 +1638,10 @@ void ExpressionMapImportDialog::beginAsyncImport()
     }
 
     for (auto& r : rows)
+    {
         r.stagedArt.reset();
+        r.stagedVelocityZones.reset();
+    }
 
     updateControlStates();
     table.updateContent();
@@ -1447,7 +1668,8 @@ void ExpressionMapImportDialog::runNextAsyncStep()
     const bool willProbe = activePluginId != 0
                            && (probeRangeToggle.getToggleState()
                                || probeRrToggle.getToggleState()
-                               || pruneDynamicsToggle.getToggleState());
+                               || pruneDynamicsToggle.getToggleState()
+                               || probeVelocityZonesToggle.getToggleState());
     rows[rowIdx].status = willProbe ? app::utf8 (u8"Probing…") : app::utf8 (u8"Importing…");
 
     statusLabel.setText (

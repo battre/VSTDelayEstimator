@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <memory>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -23,6 +24,7 @@
 #include "../../hosting/HostedPluginManager.h"
 #include "../../measure/Pipeline.h"
 #include "../../measure/PlanExpansion.h"
+#include "../../measure/VelocityZoneProber.h"
 #include "../../project/Project.h"
 #include "../widgets/LogView.h"
 
@@ -76,6 +78,8 @@ public:
 
     [[nodiscard]] bool         isAutoAnalyzeEnabled() const noexcept { return autoAnalyzeToggle.getToggleState(); }
     void                       setAutoAnalyzeEnabled (bool on)       { autoAnalyzeToggle.setToggleState (on, juce::dontSendNotification); }
+    [[nodiscard]] bool         isProbeVelocityZonesEnabled() const noexcept { return probeVelocityZonesToggle.getToggleState(); }
+    void                       setProbeVelocityZonesEnabled (bool on)       { probeVelocityZonesToggle.setToggleState (on, juce::dontSendNotification); }
     [[nodiscard]] bool         isViewResultsVisibleAndEnabled() const noexcept
     {
         return viewResultsButton.isVisible() && viewResultsButton.isEnabled();
@@ -101,6 +105,7 @@ private:
     void chooseOutDir();
     void start();
     void cancel();
+    void scheduleNextVelocityZoneProbe();
     void scheduleNextStep();
     void onRunFinished();
     void persistSelection();
@@ -129,8 +134,9 @@ private:
     juce::TextButton cancelButton  { "Cancel" };
     juce::Label      estimateLabel;
     juce::TextButton viewResultsButton;
-    juce::ToggleButton muteToggle        { "Mute output" };
-    juce::ToggleButton autoAnalyzeToggle { "Auto-analyze when finished" };
+    juce::ToggleButton muteToggle               { "Mute output" };
+    juce::ToggleButton autoAnalyzeToggle        { "Auto-analyze when finished" };
+    juce::ToggleButton probeVelocityZonesToggle { "Probe velocity zones (Legato)" };
     juce::Label      progressLabel;
     juce::ProgressBar progressBar { progressValue };
     double           progressValue { 0.0 };
@@ -151,8 +157,13 @@ private:
     };
     std::vector<Row> rows;
 
-    std::unique_ptr<measure::Pipeline> pipeline;
-    juce::File                         activeOutDir;
+    std::unique_ptr<measure::Pipeline>          pipeline;
+    juce::File                                  activeOutDir;
+    std::uint32_t                               activePluginId { 0 };
+    std::atomic<bool>                           vzCancelFlag   { false };
+    std::vector<schemas::Articulation>          pendingVzArticulations;
+    std::size_t                                 pendingVzCursor { 0 };
+    std::vector<measure::VelocityZoneProfile>   collectedVzProfiles;
     bool                               mergeIntoBrowsedDir { false };
     double                             runStartTimeMs    { 0.0 };
     std::vector<double>                cellWorkWeights;

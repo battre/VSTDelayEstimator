@@ -68,6 +68,20 @@ constexpr int kColRec        = 12;
 constexpr int kColManualAvg  = 13;
 constexpr int kColManualN    = 14;
 constexpr int kColNotes      = 15;
+constexpr int kColSpread     = 16;
+
+juce::String formatPerVelocityDelays (const std::map<int, int>& byVel)
+{
+    if (byVel.empty())
+        return {};
+    juce::StringArray parts;
+    for (const auto& [vel, delayMs] : byVel)
+    {
+        const juce::String sign = (delayMs > 0) ? "+" : "";
+        parts.add ("v" + juce::String (vel) + ": " + sign + juce::String (delayMs));
+    }
+    return parts.joinIntoString (app::utf8 (u8" · ")) + " ms";
+}
 
 using analysis::CellMetricsRead;
 using analysis::pickLegatoAttackMetric;
@@ -228,7 +242,8 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     header.addColumn ("Dir",              kColDir,       60);
     header.addColumn ("N",                kColN,         50);
     header.addColumn ("Median (ms)",      kColMedian,   100);
-    header.addColumn ("IQR (ms)",         kColIqr,       90);
+    header.addColumn ("IQR (ms)",         kColIqr,      122);
+    header.addColumn ("Spread",           kColSpread,   105);
     header.addColumn ("95% CI (ms)",      kColCi95,     110);
     header.addColumn ("Recommended (ms)", kColRec,      130);
     header.addColumn ("Manual avg (ms)",  kColManualAvg, 120);
@@ -1625,15 +1640,20 @@ public:
             const auto recType = g.isLegatoAttack ? schemas::ArticulationType::Sustain
                                                   : entry.art.type;
             const auto rec = analysis::computeRecommendation (agg, {}, recType);
-            r.totalN             = agg.totalN;
-            r.medianMs           = agg.overallMedianMs;
-            r.iqrMs              = agg.overallIqrMs();
-            r.ci95LowMs          = agg.overallCi95LowMs;
-            r.ci95HighMs         = agg.overallCi95HighMs;
-            r.recommendedDelayMs = rec.recommendedTrackDelayMs;
-            r.hasWarnings        = ! rec.warnings.empty();
+            r.totalN                = agg.totalN;
+            r.medianMs              = agg.overallMedianMs;
+            r.iqrMs                 = agg.overallIqrMs();
+            r.ci95LowMs             = agg.overallCi95LowMs;
+            r.ci95HighMs            = agg.overallCi95HighMs;
+            r.recommendedDelayMs    = rec.recommendedTrackDelayMs;
+            r.velocityTiered        = rec.velocityTiered;
+            r.withinVelocityIqrMs   = rec.withinVelocityIqrMs;
+            r.velocityTrackDelaysMs = rec.recommendedTrackDelayMsByVelocity;
+            r.hasWarnings           = ! rec.warnings.empty();
             {
                 juce::StringArray parts;
+                if (rec.velocityTiered && ! rec.recommendedTrackDelayMsByVelocity.empty())
+                    parts.add (formatPerVelocityDelays (rec.recommendedTrackDelayMsByVelocity));
                 if (rec.medianTimeToSilenceMs.has_value())
                     parts.add ("Release: ~" + juce::String (std::lround (*rec.medianTimeToSilenceMs)) + " ms");
                 for (const auto& w : rec.warnings)
@@ -2314,7 +2334,15 @@ void AnalyzePage::sortRows()
                     return *r;
                 break;
             case kColIqr:
-                if (auto r = cmpMetric (a.totalN > 0, a.iqrMs, b.totalN > 0, b.iqrMs); r.has_value())
+                if (auto r = cmpMetric (a.totalN > 0, a.velocityTiered ? a.withinVelocityIqrMs : a.iqrMs,
+                                        b.totalN > 0, b.velocityTiered ? b.withinVelocityIqrMs : b.iqrMs);
+                    r.has_value())
+                    return *r;
+                break;
+            case kColSpread:
+                if (auto r = cmpMetric (a.totalN > 0, a.velocityTiered ? a.withinVelocityIqrMs : a.iqrMs,
+                                        b.totalN > 0, b.velocityTiered ? b.withinVelocityIqrMs : b.iqrMs);
+                    r.has_value())
                     return *r;
                 break;
             case kColCi95:
@@ -2435,8 +2463,42 @@ void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
                           justify = juce::Justification::centredRight; break;
         case kColMedian:  text = r.totalN > 0 ? fmtMs (r.medianMs) : juce::String();
                           justify = juce::Justification::centredRight; break;
-        case kColIqr:     text = r.totalN > 0 ? fmtMs (r.iqrMs) : juce::String();
-                          justify = juce::Justification::centredRight; break;
+        case kColIqr:
+            if (r.totalN > 0)
+            {
+                if (r.velocityTiered)
+                    text = juce::String (r.withinVelocityIqrMs, 1) + " ms (in-vel)";
+                else
+                    text = fmtMs (r.iqrMs);
+            }
+            justify = juce::Justification::centredRight;
+            break;
+        case kColSpread:
+            if (r.totalN > 0)
+            {
+                if (r.velocityTiered)
+                {
+                    text = "Velocity-tiered";
+                    g.setColour (theme::accent());
+                }
+                else if (r.iqrMs <= 15.0)
+                {
+                    text = "Tight";
+                    g.setColour (theme::success());
+                }
+                else if (r.iqrMs <= 35.0)
+                {
+                    text = "Moderate";
+                    g.setColour (juce::Colour (0xffe0a458));
+                }
+                else
+                {
+                    text = "Wide";
+                    g.setColour (juce::Colour (0xfff08a75));
+                }
+            }
+            justify = juce::Justification::centred;
+            break;
         case kColCi95:    text = r.totalN > 0
                               ? (juce::String (r.ci95LowMs, 1) + app::utf8 (u8"–")
                                  + juce::String (r.ci95HighMs, 1))
@@ -2458,13 +2520,38 @@ void AnalyzePage::paintCell (juce::Graphics& g, int row, int columnId,
         case kColNotes:
             text = r.notes;
             if (text.isNotEmpty())
-                g.setColour (r.hasWarnings ? theme::accent() : theme::textDim());
+                g.setColour ((r.hasWarnings || r.velocityTiered) ? theme::accent() : theme::textDim());
             break;
         default: break;
     }
 
     g.drawText (text, pad, 0, width - 2 * pad, height,
                   justify, true);
+}
+
+juce::String AnalyzePage::getCellTooltip (int rowNumber, int columnId)
+{
+    if (rowNumber < 0 || rowNumber >= static_cast<int> (rows.size()))
+        return {};
+    const auto& r = rows[static_cast<std::size_t> (rowNumber)];
+
+    if (r.velocityTiered && (columnId == kColRec || columnId == kColIqr
+                             || columnId == kColSpread || columnId == kColNotes))
+    {
+        juce::String tip;
+        if (! r.velocityTrackDelaysMs.empty())
+            tip = formatPerVelocityDelays (r.velocityTrackDelaysMs);
+        else
+            tip = "Velocity-tiered";
+        tip += " (within-vel IQR: " + juce::String (r.withinVelocityIqrMs, 1)
+               + " ms, pooled IQR: " + juce::String (r.iqrMs, 1) + " ms)";
+        return tip;
+    }
+
+    if (columnId == kColNotes && r.notes.isNotEmpty())
+        return r.notes;
+
+    return {};
 }
 
 void AnalyzePage::exportHtmlReport()

@@ -56,17 +56,31 @@ GUI's **Capture Sprint**:
   ```bash
   vstdelayest-cli validate batch_plan.yaml
   vstdelayest-cli run-one <project-dir> [--plan batch_plan.yaml --id <id>] [--dry-run] [--no-probe]
-  vstdelayest-cli run-batch batch_plan.yaml [--max-priority N] [--retry-failed] \
+  vstdelayest-cli run-batch batch_plan.yaml [--max-priority N] [--retry-failed] [--force] \
                             [--timeout-min M] [--only id1,id2] [--dry-run] \
                             [--no-probe] [--cli-bin <path>]
   vstdelayest-cli report batch_plan.yaml [--out master_report.html]
   ```
 
-- **Expression map import** — imports articulations, keyswitches, CCs, and
-  program changes from both **Cubase `.expressionmap`** and **Logic Pro
-  `.plist`** articulation sets (with `articulation_include` /
-  `articulation_exclude` filters, `cc1_off_for_shorts`, and `survey` / `full`
-  sampling profiles).
+- **Expression map import & sampling profiles** — imports articulations,
+  keyswitches, CCs, and program changes from both **Cubase `.expressionmap`**
+  and **Logic Pro `.plist`** articulation sets (with `articulation_include` /
+  `articulation_exclude` filters, `cc1_off_for_shorts`, and `{ 2, 5, 7 }`
+  default legato intervals).  Choose from built-in **`Full`**, **`Balanced`**,
+  and **`Survey (fast)`** sampling profiles or define named custom profiles in
+  `batch_plan.yaml` (`profiles:`), user-global `profiles.yaml`, or Capture
+  Sprint's **`Edit…`** Manage Profiles dialog (also selectable in the GUI's
+  *Import Expr. Map…* dialog).
+- **Legato velocity-zone probing (`VelocityZoneProber`)** — optionally sweeps
+  12 velocities on a mid-range note for Legato articulations (in *Import Expr.
+  Map…*, *Measure*, and `vstdelayest-cli`) to map discrete velocity-switched
+  speed/portamento zones, saving `velocity_zones.yaml` and rendering an inline
+  SVG step-chart in `report.html`.
+- **Upgraded HTML reports (`report.html`)** — self-contained offline reports
+  featuring a one-glance **DAW Cheatsheet** (copyable track-delay table),
+  **paired Legato Summary** (Note-1 attack + Note-2 transition side-by-side),
+  **velocity-stratified drilldowns** for velocity-tiered articulations,
+  velocity-zone step-charts, and live **Search / Type / Hide CS** filters.
 - **Patch loaders** — supports previously saved project patches
   (`saved_patch`, i.e. `plugin.yaml` + `patch.yaml`), Steinberg
   **`.vstpreset`** files (`vstpreset`), and Kontakt patches

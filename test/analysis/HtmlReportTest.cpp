@@ -449,3 +449,73 @@ TEST (HtmlReport, RendersVelocityZoneStepChartWhenYamlPresent)
     EXPECT_TRUE (html.contains ("-235 ms"));
     EXPECT_TRUE (html.contains ("-150 ms"));
 }
+
+TEST (HtmlReport, FallsBackToProjectRootVelocityZonesWhenRunDirHasNone)
+{
+    TempReportProject tmp;
+
+    schemas::Articulation leg;
+    leg.name  = "Legato";
+    leg.type  = schemas::ArticulationType::Legato;
+    leg.range = schemas::PlayableRange { 55, 79, 6 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legato.yaml"), YAML::Node (leg));
+
+    schemas::Project ps;
+    ps.name          = "Test Strings";
+    ps.articulations = { "articulations/legato.yaml" };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "MockSynth";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    const auto legKey = measure::sanitiseArticulationKey (leg.name);
+    auto addLegato = [&] (const std::string& id, double atkMs, double transMs)
+    {
+        schemas::ManifestCell mc;
+        mc.cellId       = id;
+        mc.featuresPath = "cells/" + id + ".yaml";
+        mc.status       = schemas::CellStatus::Done;
+        manifest.cells.push_back (mc);
+
+        YAML::Node root;
+        root["metrics"]["sustain_onset_ms"]["perceptual_attack_time"] = atkMs;
+        root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"]  = transMs;
+        root["metrics"]["peak_dbfs"]                                  = -14.0;
+        tmp.writeFeatures (mc.featuresPath, root);
+    };
+
+    addLegato (legKey + "__n62from60_up__v40__r0",  60.0, 300.0);
+    addLegato (legKey + "__n62from60_up__v110__r0", 60.0, 140.0);
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    // Persist velocity_zones.yaml ONLY in project.root() (simulating Import Expr. Map probing),
+    // leaving runDir without its own velocity_zones.yaml.
+    measure::VelocityZoneProfile vz;
+    vz.articulationKey  = legKey;
+    vz.articulationName = leg.name;
+    vz.startNote        = 60;
+    vz.probeNote        = 62;
+    vz.points = {
+        { 20,  300.0, true },
+        { 45,  300.0, true },
+        { 85,  140.0, true },
+        { 115, 140.0, true },
+    };
+    vz.zones = measure::detectVelocityZones (vz.points, 30.0);
+    measure::saveVelocityZonesFile (tmp.root.getChildFile ("velocity_zones.yaml"), { vz });
+    ASSERT_FALSE (tmp.runDir.getChildFile ("velocity_zones.yaml").existsAsFile());
+
+    const auto outFile = tmp.root.getChildFile ("report_vz_fallback.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+    EXPECT_TRUE (html.contains ("Velocity-Zone Boundary Probe"));
+    EXPECT_TRUE (html.contains ("2 zones detected"));
+    EXPECT_TRUE (html.contains ("v1&#8211;65"));
+    EXPECT_TRUE (html.contains ("v66&#8211;127"));
+    EXPECT_TRUE (html.contains ("-300 ms"));
+    EXPECT_TRUE (html.contains ("-140 ms"));
+}
