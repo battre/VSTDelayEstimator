@@ -170,7 +170,8 @@ public:
     void ensureReadyProjectsHaveArticulations() const;
 
     /** Collect resolved project directories for instruments that are ready to
-     *  run (`Pending` or `Done` with `SavedPatch` and an existing `project.yaml`). */
+     *  run (`Pending` or interrupted `Running` with `SavedPatch` and an existing
+     *  `project.yaml`; excludes already-`Done` instruments). */
     [[nodiscard]] std::vector<juce::File> readyProjectDirs() const;
 
     /** Ready-to-paste CLI command for running the active plan. */

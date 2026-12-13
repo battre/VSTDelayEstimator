@@ -889,7 +889,7 @@ std::vector<juce::File> CaptureSprintSession::readyProjectDirs() const
     {
         if (inst.loader == schemas::BatchLoaderType::SavedPatch
             && (inst.status == schemas::BatchItemStatus::Pending
-                || inst.status == schemas::BatchItemStatus::Done))
+                || inst.status == schemas::BatchItemStatus::Running))
         {
             const auto dir = resolveInstrumentProjectDir (inst);
             if (dir.getChildFile ("project.yaml").existsAsFile())

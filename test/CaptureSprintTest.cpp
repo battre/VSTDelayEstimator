@@ -980,14 +980,17 @@ TEST (CaptureSprintSession, UpgradingDoneInstrumentFromSurveyToFullResetsStatusA
     session.setShowAll (true);
     ASSERT_NE (session.currentInstrument(), nullptr);
     EXPECT_EQ (session.currentInstrument()->status, schemas::BatchItemStatus::Done);
+    EXPECT_TRUE (session.readyProjectDirs().empty());
 
     // Upgrade from Survey -> Full.
     ASSERT_TRUE (session.setCurrentSamplingProfile (schemas::SamplingProfile::Full, err)) << err;
 
-    // 1. Status is automatically reset from Done -> Pending in batch_plan.yaml.
+    // 1. Status is automatically reset from Done -> Pending in batch_plan.yaml,
+    //    and readyProjectDirs() now includes ONLY this upgraded instrument.
     const auto reloadedPlan = schemas::loadBatchPlan (planFile);
     EXPECT_EQ (reloadedPlan.instruments[0].samplingProfile, schemas::SamplingProfile::Full);
     EXPECT_EQ (reloadedPlan.instruments[0].status, schemas::BatchItemStatus::Pending);
+    ASSERT_EQ (session.readyProjectDirs().size(), 1u);
 
     // 2. Existing articulation YAML is restored to Full defaults.
     const auto legAfter = io::YamlIO::load (legFile).as<schemas::Articulation>();
