@@ -18,6 +18,7 @@
 
 #include <audio_plugin/analysis/HtmlReport.h>
 #include <audio_plugin/io/YamlIO.h>
+#include <audio_plugin/measure/Cell.h>
 #include <audio_plugin/project/Project.h>
 #include <audio_plugin/schemas/Articulation.h>
 #include <audio_plugin/schemas/Manifest.h>
@@ -201,4 +202,156 @@ TEST (HtmlReport, FailsCleanlyWhenRunDirMissing)
     EXPECT_FALSE (res.ok);
     EXPECT_TRUE (res.errorMessage.isNotEmpty());
     EXPECT_FALSE (outFile.existsAsFile());
+}
+
+TEST (HtmlReport, CheatsheetLegatoSummaryVelocityTieredStratificationAndEscaping)
+{
+    TempReportProject tmp;
+
+    // 1. Short articulation with >10 notes (12 notes) to trigger collapsible per-note table
+    schemas::Articulation spicc;
+    spicc.name  = "Spiccato CS";
+    spicc.type  = schemas::ArticulationType::Short;
+    spicc.range = schemas::PlayableRange { 55, 79, 2 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/spiccato_cs.yaml"), YAML::Node (spicc));
+
+    // 2. Velocity-tiered Legato articulation (v40 ~ 311 ms, v80 ~ 235 ms, v110 ~ 154 ms)
+    schemas::Articulation legEsp;
+    legEsp.name  = "Legato Espressivo";
+    legEsp.type  = schemas::ArticulationType::Legato;
+    legEsp.range = schemas::PlayableRange { 55, 79, 6 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legato_espressivo.yaml"), YAML::Node (legEsp));
+
+    // 3. Legato with 12-semitone octave divergence + hostile name for escaping/CSV injection test
+    schemas::Articulation legOct;
+    legOct.name  = "=Legato</script><img src=x>";
+    legOct.type  = schemas::ArticulationType::Legato;
+    legOct.range = schemas::PlayableRange { 55, 79, 6 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legato_oct.yaml"), YAML::Node (legOct));
+
+    schemas::Project ps;
+    ps.name          = "CSS Violins 1 </script>";
+    ps.articulations = {
+        "articulations/spiccato_cs.yaml",
+        "articulations/legato_espressivo.yaml",
+        "articulations/legato_oct.yaml"
+    };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "Kontakt 7";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    auto addShort = [&] (const std::string& id, double ms)
+    {
+        schemas::ManifestCell mc;
+        mc.cellId       = id;
+        mc.featuresPath = "cells/" + id + ".yaml";
+        mc.status       = schemas::CellStatus::Done;
+        manifest.cells.push_back (mc);
+
+        YAML::Node root;
+        root["metrics"]["onset_ms"]["rms_derivative"] = ms;
+        root["metrics"]["peak_dbfs"]                  = -12.0;
+        tmp.writeFeatures (mc.featuresPath, root);
+    };
+
+    // 12 distinct pitches for Spiccato CS (around 58 ms)
+    const auto spiccKey = measure::sanitiseArticulationKey (spicc.name);
+    for (int n = 60; n < 72; ++n)
+        addShort (spiccKey + "__n" + std::to_string (n) + "__v80__r0", 56.0 + static_cast<double> (n - 60) * 0.4);
+
+    auto addLegato = [&] (const std::string& id, double atkMs, double transMs)
+    {
+        schemas::ManifestCell mc;
+        mc.cellId       = id;
+        mc.featuresPath = "cells/" + id + ".yaml";
+        mc.status       = schemas::CellStatus::Done;
+        manifest.cells.push_back (mc);
+
+        YAML::Node root;
+        root["metrics"]["sustain_onset_ms"]["perceptual_attack_time"] = atkMs;
+        root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"]  = transMs;
+        root["metrics"]["peak_dbfs"]                                  = -14.0;
+        tmp.writeFeatures (mc.featuresPath, root);
+    };
+
+    // Legato Espressivo: tight within each velocity, huge spread across v40/v80/v110
+    const auto legEspKey = measure::sanitiseArticulationKey (legEsp.name);
+    const std::vector<std::pair<int, double>> tiers { { 40, 311.0 }, { 80, 235.0 }, { 110, 154.0 } };
+    for (const auto& [vel, baseMs] : tiers)
+    {
+        const std::string v = "__v" + std::to_string (vel);
+        addLegato (legEspKey + "__n62from60_up" + v + "__r0",   63.0, baseMs - 2.0);
+        addLegato (legEspKey + "__n67from60_up" + v + "__r0",   64.0, baseMs + 2.0);
+        addLegato (legEspKey + "__n60from62_down" + v + "__r0", 62.0, baseMs - 1.0);
+        addLegato (legEspKey + "__n60from67_down" + v + "__r0", 65.0, baseMs + 1.0);
+    }
+
+    // Legato with 12-semitone octave divergence (non-octave ~ 110 ms, 12st ~ 220 ms)
+    const auto octKey = measure::sanitiseArticulationKey (legOct.name);
+    addLegato (octKey + "__n62from60_up__v80__r0",   65.0, 108.0);
+    addLegato (octKey + "__n64from60_up__v80__r0",   66.0, 110.0);
+    addLegato (octKey + "__n67from60_up__v80__r0",   64.0, 112.0);
+    addLegato (octKey + "__n60from62_down__v80__r0", 65.0, 109.0);
+    addLegato (octKey + "__n72from60_up__v80__r0",   65.0, 215.0);
+    addLegato (octKey + "__n72from60_up__v80__r1",   66.0, 225.0);
+    addLegato (octKey + "__n60from72_down__v80__r0", 64.0, 220.0);
+
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    const auto outFile = tmp.root.getChildFile ("report_v2.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+
+    // 1. DAW Track Delay Cheatsheet + expanded velocity tiers + copy/export buttons
+    EXPECT_TRUE (html.contains ("DAW Track Delay Cheatsheet"));
+    EXPECT_TRUE (html.contains ("id=\"btn-copy-md\""));
+    EXPECT_TRUE (html.contains ("id=\"btn-export-csv\""));
+    EXPECT_TRUE (html.contains ("Legato Espressivo (v40)"));
+    EXPECT_TRUE (html.contains ("Legato Espressivo (v80)"));
+    EXPECT_TRUE (html.contains ("Legato Espressivo (v110)"));
+
+    // 2. Paired Legato Summary (Phrase Start -> Connected Notes)
+    EXPECT_TRUE (html.contains ("Legato Summary (Phrase Start &#8594; Connected Notes)"));
+    EXPECT_TRUE (html.contains ("Phrase Start (Note 1)"));
+    EXPECT_TRUE (html.contains ("Connected Transition (Note 2)"));
+
+    // 3. Inline velocity delays & within-vel IQR in Overview + Velocity filter pills in Drilldown
+    EXPECT_TRUE (html.contains ("v40: -311"));
+    EXPECT_TRUE (html.contains ("v80: -235"));
+    EXPECT_TRUE (html.contains ("v110: -154 ms"));
+    EXPECT_TRUE (html.contains ("Velocity-tiered"));
+    EXPECT_TRUE (html.contains ("within-vel IQR:"));
+    EXPECT_TRUE (html.contains ("class=\"vel-filter-bar\""));
+    EXPECT_TRUE (html.contains ("data-vel=\"40\""));
+    EXPECT_TRUE (html.contains ("data-vel=\"80\""));
+    EXPECT_TRUE (html.contains ("data-vel=\"110\""));
+    EXPECT_TRUE (html.contains ("data-vel-pane=\"40\""));
+    EXPECT_TRUE (html.contains ("Velocity &#215; Interval"));
+
+    // 4. Octave (12 st) divergence note
+    EXPECT_TRUE (html.contains ("non-12st:"));
+
+    // 5. Collapsible per-note table (> 10 notes)
+    EXPECT_TRUE (html.contains ("<details class=\"nested-table\"><summary>Show per-note table (12 notes)</summary>"));
+
+    // 6. Search & Type-Filter bar + Hide CS attribute
+    EXPECT_TRUE (html.contains ("id=\"art-search\""));
+    EXPECT_TRUE (html.contains ("id=\"btn-hide-cs\""));
+    EXPECT_TRUE (html.contains ("data-filter-type=\"flagged\""));
+    EXPECT_TRUE (html.contains ("data-cs=\"1\""));
+
+    // 7. Strict security: zero external CDN links, no raw </script> breakouts, CSV formula-injection prefix
+    EXPECT_FALSE (html.contains ("http://"));
+    EXPECT_FALSE (html.contains ("https://"));
+    // Exactly one closing </script> tag (the real script terminator)
+    const int firstScriptClose = html.indexOf ("</script>");
+    ASSERT_GT (firstScriptClose, 0);
+    EXPECT_EQ (html.indexOf (firstScriptClose + 9, "</script>"), -1);
+    EXPECT_FALSE (html.contains ("<img src=x>"));
+    EXPECT_TRUE (html.contains ("'=Legato"));
 }

@@ -170,6 +170,100 @@ juce::String escapeHtmlStd (const std::string& s)
     return escapeHtml (juce::String::fromUTF8 (s.c_str()));
 }
 
+/** Escape a UTF-8 string as a JSON string literal safe for embedding inside
+ *  an HTML <script> block (escapes <, >, & as Unicode escapes so </script>
+ *  or HTML entities can never appear verbatim). */
+juce::String escapeJsonString (const std::string& s)
+{
+    const auto js = juce::String::fromUTF8 (s.c_str());
+    juce::String out;
+    out.preallocateBytes (s.size() + 16);
+    out << "\"";
+    for (auto p = js.getCharPointer(); ! p.isEmpty(); ++p)
+    {
+        const auto c = *p;
+        switch (c)
+        {
+            case '"':  out << "\\\""; break;
+            case '\\': out << "\\\\"; break;
+            case '\b': out << "\\b";  break;
+            case '\f': out << "\\f";  break;
+            case '\n': out << "\\n";  break;
+            case '\r': out << "\\r";  break;
+            case '\t': out << "\\t";  break;
+            case '<':  out << "\\u003c"; break;
+            case '>':  out << "\\u003e"; break;
+            case '&':  out << "\\u0026"; break;
+            default:
+                if (c < 0x20)
+                    out << juce::String::formatted ("\\u%04x", static_cast<unsigned int> (c));
+                else
+                    out << juce::String::charToString (c);
+                break;
+        }
+    }
+    out << "\"";
+    return out;
+}
+
+/** Escape a text value for CSV with formula-injection protection (prefixes
+ *  leading =, +, -, @, \t, \r with a single quote so spreadsheet apps never
+ *  execute it as a formula). */
+std::string sanitizeCsvText (const std::string& s)
+{
+    if (s.empty())
+        return s;
+    const char c = s.front();
+    if (c == '=' || c == '+' || c == '-' || c == '@' || c == '\t' || c == '\r')
+        return "'" + s;
+    return s;
+}
+
+bool isConSordinoName (const std::string& name)
+{
+    const auto lower = juce::String::fromUTF8 (name.c_str()).toLowerCase();
+    return lower.endsWith (" cs")
+           || lower.contains (" cs ")
+           || lower.contains ("(cs)")
+           || lower.contains ("-cs")
+           || lower.contains ("con sordino");
+}
+
+std::string fmtDelayNoUnit (int ms)
+{
+    if (ms > 0)
+        return "+" + std::to_string (ms);
+    return std::to_string (ms);
+}
+
+std::string formatInlineVelocityDelays (const ArticulationReportRow& r)
+{
+    std::vector<std::pair<int, int>> pairs;
+    if (! r.recommendation.recommendedTrackDelayMsByVelocity.empty())
+    {
+        for (const auto& [v, d] : r.recommendation.recommendedTrackDelayMsByVelocity)
+            pairs.emplace_back (v, d);
+    }
+    else
+    {
+        for (const auto& b : r.aggregate.perVelocity)
+            if (b.n > 0)
+                pairs.emplace_back (b.velocity, -static_cast<int> (std::lround (b.medianMs)));
+    }
+    if (pairs.empty())
+        return {};
+
+    std::string out;
+    for (std::size_t k = 0; k < pairs.size(); ++k)
+    {
+        if (k > 0)
+            out += " \xc2\xb7 ";  // middle dot
+        out += "v" + std::to_string (pairs[k].first) + ": " + fmtDelayNoUnit (pairs[k].second);
+    }
+    out += " ms";
+    return out;
+}
+
 juce::String noteName (int midiNote)
 {
     return juce::MidiMessage::getMidiNoteName (
@@ -741,6 +835,127 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
   padding: 10px 14px;
   margin-bottom: 8px;
 }
+/* Cheatsheet & Action Buttons */
+.section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 28px 0 12px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+.section-header h2 { margin: 0; border-bottom: none; padding-bottom: 0; }
+.cheatsheet-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn {
+  appearance: none;
+  background: var(--surface-alt);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.btn:hover { background: var(--border); border-color: var(--accent); }
+.cheatsheet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+.cheat-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cheat-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.delay-pill {
+  display: inline-block;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: rgba(90, 169, 255, 0.18);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 15px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.cheat-range { font-size: 11px; color: var(--text-dim); }
+.cheat-members { font-size: 12px; color: var(--text); line-height: 1.45; }
+/* Filter & Velocity Pill Bars */
+.filter-bar, .vel-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.vel-filter-bar {
+  margin: 8px 0 4px;
+  padding: 8px 10px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.vel-filter-label { font-size: 12px; color: var(--text-dim); font-weight: 600; margin-right: 2px; }
+.search-input {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+  min-width: 210px;
+  flex: 1 1 210px;
+  max-width: 320px;
+}
+.search-input:focus { outline: none; border-color: var(--accent); }
+.pill-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill {
+  appearance: none;
+  background: var(--surface);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pill:hover { color: var(--text); border-color: var(--accent); }
+.pill.active {
+  background: rgba(90, 169, 255, 0.22);
+  color: #8ec5ff;
+  border-color: var(--accent);
+}
+.filter-count { margin-left: auto; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.vel-inline { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+/* Collapsible per-note table */
+details.nested-table {
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-alt);
+}
+details.nested-table > summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+details.nested-table > table { border-top: 1px solid var(--border); }
 /* SVG styles */
 .chart-svg, .mini-svg { display: block; max-width: 100%; height: auto; }
 .grid-line { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 3; }
@@ -768,8 +983,598 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
   }
   body { padding: 12px; font-size: 12px; }
   details.drilldown { break-inside: avoid; }
+  .filter-bar, .vel-filter-bar, .cheatsheet-actions { display: none; }
 }
 )CSS";
+}
+
+struct CheatsheetEntry
+{
+    std::string label;
+    int         delayMs  { 0 };
+    std::size_t rowIndex { 0 };
+};
+
+struct CheatsheetCluster
+{
+    int                          medianDelayMs { 0 };
+    int                          minDelayMs    { 0 };
+    int                          maxDelayMs    { 0 };
+    std::vector<CheatsheetEntry> members;
+};
+
+int sortedEntriesMedianDelay (const std::vector<CheatsheetEntry>& entries) noexcept
+{
+    if (entries.empty())
+        return 0;
+    const std::size_t n = entries.size();
+    if (n % 2 == 1)
+        return entries[n / 2].delayMs;
+    return static_cast<int> (std::lround (
+        0.5 * (static_cast<double> (entries[n / 2 - 1].delayMs)
+               + static_cast<double> (entries[n / 2].delayMs))));
+}
+
+std::vector<CheatsheetCluster> buildCheatsheetClusters (
+    const std::vector<ArticulationReportRow>& rows)
+{
+    std::vector<CheatsheetEntry> entries;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        const auto& r = rows[i];
+        if (r.stats.n <= 0)
+            continue;
+
+        if (r.recommendation.velocityTiered && r.aggregate.perVelocity.size() >= 2)
+        {
+            for (const auto& b : r.aggregate.perVelocity)
+            {
+                if (b.n <= 0)
+                    continue;
+                int delay = -static_cast<int> (std::lround (b.medianMs));
+                if (const auto it = r.recommendation.recommendedTrackDelayMsByVelocity.find (b.velocity);
+                    it != r.recommendation.recommendedTrackDelayMsByVelocity.end())
+                {
+                    delay = it->second;
+                }
+                std::string lbl = r.name;
+                if (r.type == schemas::ArticulationType::Legato && r.isLegatoAttack)
+                    lbl += " (Attack, v" + std::to_string (b.velocity) + ")";
+                else
+                    lbl += " (v" + std::to_string (b.velocity) + ")";
+                entries.push_back (CheatsheetEntry { std::move (lbl), delay, i });
+            }
+        }
+        else
+        {
+            const int delay = r.chosenDelayMs.value_or (r.recommendation.recommendedTrackDelayMs);
+            std::string lbl = r.name;
+            if (r.type == schemas::ArticulationType::Legato)
+                lbl += r.isLegatoAttack ? " (Attack)" : " (Trans.)";
+            entries.push_back (CheatsheetEntry { std::move (lbl), delay, i });
+        }
+    }
+
+    // Sort least-negative (fastest) first, breaking ties alphabetically.
+    std::sort (entries.begin(), entries.end(),
+               [] (const CheatsheetEntry& a, const CheatsheetEntry& b)
+               {
+                   if (a.delayMs != b.delayMs)
+                       return a.delayMs > b.delayMs;
+                   return a.label < b.label;
+               });
+
+    constexpr int kMaxDeviationFromMedianMs = 10;
+    std::vector<CheatsheetCluster> clusters;
+    for (const auto& e : entries)
+    {
+        if (clusters.empty())
+        {
+            clusters.push_back (CheatsheetCluster { e.delayMs, e.delayMs, e.delayMs, { e } });
+            continue;
+        }
+        auto& c = clusters.back();
+        std::vector<CheatsheetEntry> candidate = c.members;
+        candidate.push_back (e);
+        const int candMed = sortedEntriesMedianDelay (candidate);
+        const int candMin = std::min (c.minDelayMs, e.delayMs);
+        const int candMax = std::max (c.maxDelayMs, e.delayMs);
+        if (std::abs (candMin - candMed) <= kMaxDeviationFromMedianMs
+            && std::abs (candMax - candMed) <= kMaxDeviationFromMedianMs)
+        {
+            c.members       = std::move (candidate);
+            c.medianDelayMs = candMed;
+            c.minDelayMs    = candMin;
+            c.maxDelayMs    = candMax;
+        }
+        else
+        {
+            clusters.push_back (CheatsheetCluster { e.delayMs, e.delayMs, e.delayMs, { e } });
+        }
+    }
+    return clusters;
+}
+
+juce::String renderPitchDependenceInner (const std::map<int, std::vector<double>>& byPitch)
+{
+    if (byPitch.size() < 2)
+    {
+        if (byPitch.size() == 1)
+        {
+            const auto& [n, vals] = *byPitch.begin();
+            const auto st = computeBasicStats (vals);
+            return "<p class=\"sub\">Single note (" + escapeHtml (noteName (n))
+                   + "): median " + fmt1 (st.median) + " ms (N=" + juce::String (st.n) + ")</p>\n";
+        }
+        return "<p class=\"sub\">No pitch data for this velocity tier.</p>\n";
+    }
+
+    std::vector<std::pair<juce::String, BasicStats>> pitchGroups;
+    pitchGroups.reserve (byPitch.size());
+    for (const auto& [n, vals] : byPitch)
+        pitchGroups.emplace_back (noteName (n), computeBasicStats (vals));
+
+    juce::String out;
+    out << renderGroupedSvg (pitchGroups, "Delay by pitch");
+
+    juce::String tbl;
+    tbl << "<table><thead><tr><th>Note</th><th class=\"num\">N</th>"
+        << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
+        << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
+    for (const auto& [lbl, st] : pitchGroups)
+    {
+        tbl << "<tr><td>" << escapeHtml (lbl) << "</td>"
+            << "<td class=\"num\">" << st.n << "</td>"
+            << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
+            << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
+            << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td></tr>\n";
+    }
+    tbl << "</tbody></table>\n";
+
+    if (pitchGroups.size() > 10)
+    {
+        out << "<details class=\"nested-table\"><summary>Show per-note table ("
+            << static_cast<int> (pitchGroups.size()) << " notes)</summary>\n"
+            << tbl
+            << "</details>\n";
+    }
+    else
+    {
+        out << tbl;
+    }
+    return out;
+}
+
+juce::String renderLegatoDirIntervalInner (
+    const std::vector<CellObservation>& observations,
+    std::optional<int>                  velFilter,
+    bool                                includeVelCrossTable,
+    const std::vector<VelocityBucket>&  perVelocity)
+{
+    std::map<std::string, std::vector<double>> byDir;
+    std::map<int, std::vector<double>>         byInterval;
+    for (const auto& obs : observations)
+    {
+        if (obs.isOutlier)
+            continue;
+        if (velFilter.has_value() && obs.velocity != *velFilter)
+            continue;
+        if (obs.direction.has_value())
+            byDir[*obs.direction].push_back (obs.ms);
+        if (obs.startNote.has_value())
+            byInterval[std::abs (obs.note - *obs.startNote)].push_back (obs.ms);
+    }
+
+    juce::String out;
+    if (! byDir.empty())
+    {
+        out << "<table><thead><tr><th>Direction</th><th class=\"num\">N</th>"
+            << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
+            << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
+        for (const auto& [dir, vals] : byDir)
+        {
+            const auto st = computeBasicStats (vals);
+            out << "<tr><td>" << escapeHtmlStd (dir) << "</td>"
+                << "<td class=\"num\">" << st.n << "</td>"
+                << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
+                << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
+                << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td></tr>\n";
+        }
+        out << "</tbody></table>\n";
+    }
+    if (byInterval.size() >= 2)
+    {
+        out << "<table style=\"margin-top:10px\"><thead><tr><th>Interval</th><th class=\"num\">N</th>"
+            << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
+            << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
+        for (const auto& [semi, vals] : byInterval)
+        {
+            const auto st = computeBasicStats (vals);
+            out << "<tr><td>" << semi << " semi</td>"
+                << "<td class=\"num\">" << st.n << "</td>"
+                << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
+                << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
+                << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td></tr>\n";
+        }
+        out << "</tbody></table>\n";
+    }
+
+    // Compact Velocity x Interval (or Velocity x Direction) summary when viewing All on velocity-tiered legato
+    if (includeVelCrossTable && ! velFilter.has_value() && perVelocity.size() >= 2)
+    {
+        if (byInterval.size() >= 2)
+        {
+            out << "<table style=\"margin-top:10px\"><thead><tr><th>Velocity &#215; Interval</th>";
+            for (const auto& [semi, _] : byInterval)
+                out << "<th class=\"num\">" << semi << " st</th>";
+            out << "</tr></thead><tbody>\n";
+            for (const auto& b : perVelocity)
+            {
+                out << "<tr><td>v" << b.velocity << "</td>";
+                for (const auto& [semi, _] : byInterval)
+                {
+                    std::vector<double> cellVals;
+                    for (const auto& obs : observations)
+                    {
+                        if (obs.isOutlier || obs.velocity != b.velocity || ! obs.startNote.has_value())
+                            continue;
+                        if (std::abs (obs.note - *obs.startNote) == semi)
+                            cellVals.push_back (obs.ms);
+                    }
+                    if (! cellVals.empty())
+                    {
+                        const auto st = computeBasicStats (cellVals);
+                        out << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>";
+                    }
+                    else
+                    {
+                        out << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>";
+                    }
+                }
+                out << "</tr>\n";
+            }
+            out << "</tbody></table>\n";
+        }
+        else if (byDir.size() >= 2)
+        {
+            out << "<table style=\"margin-top:10px\"><thead><tr><th>Velocity &#215; Direction</th>";
+            for (const auto& [dir, _] : byDir)
+                out << "<th class=\"num\">" << escapeHtmlStd (dir) << "</th>";
+            out << "</tr></thead><tbody>\n";
+            for (const auto& b : perVelocity)
+            {
+                out << "<tr><td>v" << b.velocity << "</td>";
+                for (const auto& [dir, _] : byDir)
+                {
+                    std::vector<double> cellVals;
+                    for (const auto& obs : observations)
+                    {
+                        if (obs.isOutlier || obs.velocity != b.velocity || ! obs.direction.has_value())
+                            continue;
+                        if (*obs.direction == dir)
+                            cellVals.push_back (obs.ms);
+                    }
+                    if (! cellVals.empty())
+                    {
+                        const auto st = computeBasicStats (cellVals);
+                        out << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>";
+                    }
+                    else
+                    {
+                        out << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>";
+                    }
+                }
+                out << "</tr>\n";
+            }
+            out << "</tbody></table>\n";
+        }
+    }
+
+    if (out.isEmpty())
+        out = "<p class=\"sub\">No direction/interval data for this velocity tier.</p>\n";
+    return out;
+}
+
+std::string buildMarkdownCheatsheet (
+    const std::string&                               projectName,
+    const std::vector<CheatsheetCluster>&            clusters,
+    const std::vector<std::pair<std::size_t, std::size_t>>& legatoPairs,
+    const std::vector<ArticulationReportRow>&        rows)
+{
+    std::ostringstream md;
+    md << "# " << projectName << " — DAW Track Delay Cheatsheet\n\n";
+    if (! clusters.empty())
+    {
+        md << "## Practical Delay Groups (±10 ms)\n\n";
+        md << "| Group | Rec. Track Delay | Range | Articulations |\n";
+        md << "| --- | ---: | --- | --- |\n";
+        for (std::size_t gi = 0; gi < clusters.size(); ++gi)
+        {
+            const auto& c = clusters[gi];
+            md << "| Group " << (gi + 1) << " | **" << fmtDelayNoUnit (c.medianDelayMs) << " ms** | ";
+            if (c.minDelayMs != c.maxDelayMs)
+                md << fmtDelayNoUnit (c.minDelayMs) << " to " << fmtDelayNoUnit (c.maxDelayMs) << " ms";
+            else
+                md << "—";
+            md << " | ";
+            for (std::size_t m = 0; m < c.members.size(); ++m)
+            {
+                if (m > 0)
+                    md << ", ";
+                md << c.members[m].label;
+            }
+            md << " |\n";
+        }
+        md << "\n";
+    }
+    if (! legatoPairs.empty())
+    {
+        md << "## Legato Summary (Phrase Start → Connected Notes)\n\n";
+        md << "| Articulation | Phrase Start (Note 1) | Connected Transition (Note 2) |\n";
+        md << "| --- | ---: | --- |\n";
+        for (const auto& [atkIdx, trIdx] : legatoPairs)
+        {
+            const auto& atk = rows[atkIdx];
+            const auto& tr  = rows[trIdx];
+            md << "| " << tr.name << " | ";
+            if (atk.stats.n > 0)
+            {
+                const int d = atk.chosenDelayMs.value_or (atk.recommendation.recommendedTrackDelayMs);
+                md << fmtDelayNoUnit (d) << " ms";
+            }
+            else
+            {
+                md << "—";
+            }
+            md << " | ";
+            if (tr.stats.n > 0)
+            {
+                if (tr.recommendation.velocityTiered)
+                    md << formatInlineVelocityDelays (tr);
+                else
+                    md << fmtDelayNoUnit (tr.chosenDelayMs.value_or (tr.recommendation.recommendedTrackDelayMs)) << " ms";
+            }
+            else
+            {
+                md << "—";
+            }
+            md << " |\n";
+        }
+    }
+    return md.str();
+}
+
+juce::String renderReportScript (
+    const std::string&                                      projectName,
+    const std::vector<CheatsheetCluster>&                   clusters,
+    const std::vector<std::pair<std::size_t, std::size_t>>& legatoPairs,
+    const std::vector<ArticulationReportRow>&               rows)
+{
+    const std::string md = buildMarkdownCheatsheet (projectName, clusters, legatoPairs, rows);
+    std::string csvSlug = measure::sanitiseArticulationKey (projectName);
+    if (csvSlug.empty())
+        csvSlug = "delay_report";
+    const std::string csvFilename = csvSlug + "_delays.csv";
+
+    // Build JSON array of CSV rows (header + data rows, expanding velocity-tiered rows).
+    juce::String csvRowsJson = "[";
+    csvRowsJson << "[\"Articulation\",\"Type\",\"VelocityTier\",\"RecommendedDelayMs\","
+                   "\"ChosenDelayMs\",\"MedianMs\",\"IqrMs\",\"WithinVelIqrMs\",\"SdMs\",\"N\",\"Spread\",\"Detector\"]";
+
+    auto appendCsvRow = [&] (const std::string& artName,
+                             const std::string& typeLbl,
+                             const std::string& velTier,
+                             int recDelay,
+                             std::optional<int> chosenDelay,
+                             double medianMs,
+                             double iqrMs,
+                             std::optional<double> withinVelIqr,
+                             double sdMs,
+                             int n,
+                             const std::string& spread,
+                             const std::string& detector)
+    {
+        csvRowsJson << ",["
+                    << escapeJsonString (sanitizeCsvText (artName)) << ","
+                    << escapeJsonString (sanitizeCsvText (typeLbl)) << ","
+                    << escapeJsonString (sanitizeCsvText (velTier)) << ","
+                    << recDelay << ","
+                    << (chosenDelay.has_value() ? juce::String (*chosenDelay) : juce::String ("\"\"")) << ","
+                    << fmt1 (medianMs) << ","
+                    << fmt1 (iqrMs) << ","
+                    << (withinVelIqr.has_value() ? fmt1 (*withinVelIqr) : juce::String ("\"\"")) << ","
+                    << fmt1 (sdMs) << ","
+                    << n << ","
+                    << escapeJsonString (sanitizeCsvText (spread)) << ","
+                    << escapeJsonString (sanitizeCsvText (detector))
+                    << "]";
+    };
+
+    for (const auto& r : rows)
+    {
+        if (r.stats.n <= 0)
+            continue;
+        const std::string spreadLabel = r.recommendation.velocityTiered
+                                            ? "Velocity-tiered"
+                                            : (r.stats.iqr() <= 15.0 ? "Tight"
+                                               : (r.stats.iqr() <= 35.0 ? "Moderate" : "Wide"));
+        if (r.recommendation.velocityTiered && r.aggregate.perVelocity.size() >= 2)
+        {
+            for (const auto& b : r.aggregate.perVelocity)
+            {
+                if (b.n <= 0)
+                    continue;
+                std::vector<double> vals;
+                for (const auto& obs : r.observations)
+                    if (! obs.isOutlier && obs.velocity == b.velocity)
+                        vals.push_back (obs.ms);
+                const auto st = computeBasicStats (vals);
+                int velRec = -static_cast<int> (std::lround (b.medianMs));
+                if (const auto it = r.recommendation.recommendedTrackDelayMsByVelocity.find (b.velocity);
+                    it != r.recommendation.recommendedTrackDelayMsByVelocity.end())
+                {
+                    velRec = it->second;
+                }
+                appendCsvRow (r.name, r.typeLabel, "v" + std::to_string (b.velocity),
+                              velRec, r.chosenDelayMs,
+                              b.medianMs, b.iqrMs(), r.recommendation.withinVelocityIqrMs,
+                              st.sd, b.inlierCount, spreadLabel, r.detectorLabel);
+            }
+        }
+        else
+        {
+            appendCsvRow (r.name, r.typeLabel, "All",
+                          r.recommendation.recommendedTrackDelayMs, r.chosenDelayMs,
+                          r.stats.median, r.stats.iqr(), std::nullopt,
+                          r.stats.sd, r.stats.n, spreadLabel, r.detectorLabel);
+        }
+    }
+    csvRowsJson << "]";
+
+    juce::String js;
+    js << "<script>\n"
+       << "(function() {\n"
+       << "  \"use strict\";\n"
+       << "  var REPORT_DATA = {\n"
+       << "    markdown: " << escapeJsonString (md) << ",\n"
+       << "    csvFilename: " << escapeJsonString (csvFilename) << ",\n"
+       << "    csvRows: " << csvRowsJson << "\n"
+       << "  };\n";
+    js << R"JS(
+  function copyText(text, onDone) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(onDone, function() {
+        fallbackCopy(text, onDone);
+      });
+    } else {
+      fallbackCopy(text, onDone);
+    }
+  }
+  function fallbackCopy(text, onDone) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+    if (onDone) onDone();
+  }
+  function csvEscapeCell(v) {
+    var s = String(v === null || v === undefined ? "" : v);
+    if (/[",\r\n]/.test(s)) {
+      return "\"" + s.replace(/"/g, "\"\"") + "\"";
+    }
+    return s;
+  }
+  var copyBtn = document.getElementById("btn-copy-md");
+  if (copyBtn) {
+    var origLabel = copyBtn.textContent;
+    copyBtn.addEventListener("click", function() {
+      copyText(REPORT_DATA.markdown, function() {
+        copyBtn.textContent = "Copied!";
+        setTimeout(function() { copyBtn.textContent = origLabel; }, 1500);
+      });
+    });
+  }
+  var csvBtn = document.getElementById("btn-export-csv");
+  if (csvBtn) {
+    csvBtn.addEventListener("click", function() {
+      var lines = REPORT_DATA.csvRows.map(function(row) {
+        return row.map(csvEscapeCell).join(",");
+      });
+      var blob = new Blob([lines.join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8;" });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url;
+      a.download = REPORT_DATA.csvFilename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    });
+  }
+
+  // Overview + Drilldown Search & Type Filter
+  var searchInput = document.getElementById("art-search");
+  var typeButtons = Array.prototype.slice.call(document.querySelectorAll("[data-filter-type]"));
+  var hideCsBtn = document.getElementById("btn-hide-cs");
+  var countEl = document.getElementById("filter-count");
+  var overviewRows = Array.prototype.slice.call(document.querySelectorAll("tr.overview-row"));
+  var drillCards = Array.prototype.slice.call(document.querySelectorAll("details[data-drilldown=\"1\"]"));
+  var activeType = "all";
+  var hideCs = false;
+
+  function matchesFilters(el, query) {
+    var name = el.getAttribute("data-name") || "";
+    var type = el.getAttribute("data-type") || "";
+    var flagged = el.getAttribute("data-flagged") === "1";
+    var isCs = el.getAttribute("data-cs") === "1";
+    if (hideCs && isCs) return false;
+    if (query && name.indexOf(query) === -1) return false;
+    if (activeType === "flagged") return flagged;
+    if (activeType !== "all" && type !== activeType) return false;
+    return true;
+  }
+
+  function applyFilters() {
+    var q = searchInput ? searchInput.value.trim().toLowerCase() : "";
+    var shown = 0;
+    overviewRows.forEach(function(tr) {
+      var ok = matchesFilters(tr, q);
+      tr.hidden = !ok;
+      if (ok) shown += 1;
+    });
+    drillCards.forEach(function(card) {
+      card.hidden = !matchesFilters(card, q);
+    });
+    if (countEl) {
+      countEl.textContent = "Showing " + shown + " / " + overviewRows.length + " rows";
+    }
+  }
+
+  if (searchInput) {
+    searchInput.addEventListener("input", applyFilters);
+  }
+  typeButtons.forEach(function(btn) {
+    btn.addEventListener("click", function() {
+      activeType = btn.getAttribute("data-filter-type") || "all";
+      typeButtons.forEach(function(b) { b.classList.toggle("active", b === btn); });
+      applyFilters();
+    });
+  });
+  if (hideCsBtn) {
+    hideCsBtn.addEventListener("click", function() {
+      hideCs = !hideCs;
+      hideCsBtn.classList.toggle("active", hideCs);
+      hideCsBtn.setAttribute("aria-pressed", hideCs ? "true" : "false");
+      applyFilters();
+    });
+  }
+
+  // Velocity-Stratified Drilldown Pill Bars
+  var velBars = Array.prototype.slice.call(document.querySelectorAll(".vel-filter-bar"));
+  velBars.forEach(function(bar) {
+    var pills = Array.prototype.slice.call(bar.querySelectorAll("button[data-vel]"));
+    var drill = bar.closest("details.drilldown");
+    if (!drill) return;
+    pills.forEach(function(pill) {
+      pill.addEventListener("click", function() {
+        var targetVel = pill.getAttribute("data-vel");
+        pills.forEach(function(p) { p.classList.toggle("active", p === pill); });
+        var panes = Array.prototype.slice.call(drill.querySelectorAll(".vel-pane[data-vel-pane]"));
+        panes.forEach(function(pane) {
+          pane.hidden = pane.getAttribute("data-vel-pane") !== targetVel;
+        });
+      });
+    });
+  });
+})();
+</script>
+)JS";
+    return js;
 }
 
 juce::String buildReportHtml (const project::Project&  project,
@@ -1038,8 +1843,153 @@ juce::String buildReportHtml (const project::Project&  project,
     }
     html << "</div>\n";
 
-    // Executive overview table
+    // Build DAW Track Delay Cheatsheet clusters (±10 ms around group median)
+    const auto cheatsheetClusters = buildCheatsheetClusters (rows);
+
+    // Collect paired Legato Attack + Legato Transition rows
+    std::vector<std::pair<std::size_t, std::size_t>> legatoPairs;
+    for (const auto& art : artOrder)
+    {
+        if (art.type != schemas::ArticulationType::Legato)
+            continue;
+        const auto key = measure::sanitiseArticulationKey (art.name);
+        const auto atkIt = keyToAttackRow.find (key);
+        const auto trIt  = keyToPrimaryRow.find (key);
+        if (atkIt != keyToAttackRow.end() && trIt != keyToPrimaryRow.end())
+        {
+            if (rows[atkIt->second].stats.n > 0 || rows[trIt->second].stats.n > 0)
+                legatoPairs.emplace_back (atkIt->second, trIt->second);
+        }
+    }
+
+    // DAW Track Delay Cheatsheet (Top-of-Report)
+    if (! cheatsheetClusters.empty())
+    {
+        html << "<div class=\"section-header\">\n"
+             << "  <h2>DAW Track Delay Cheatsheet</h2>\n"
+             << "  <div class=\"cheatsheet-actions\">\n"
+             << "    <button type=\"button\" class=\"btn\" id=\"btn-copy-md\">Copy Markdown Cheatsheet</button>\n"
+             << "    <button type=\"button\" class=\"btn\" id=\"btn-export-csv\">Export CSV</button>\n"
+             << "  </div>\n"
+             << "</div>\n"
+             << "<div class=\"panel\">\n"
+             << "<div class=\"cheatsheet-grid\">\n";
+        for (std::size_t gi = 0; gi < cheatsheetClusters.size(); ++gi)
+        {
+            const auto& c = cheatsheetClusters[gi];
+            html << "  <div class=\"cheat-card\">\n"
+                 << "    <div class=\"cheat-head\">\n"
+                 << "      <span class=\"delay-pill\">" << escapeHtml (fmtDelay (c.medianDelayMs)) << "</span>\n";
+            if (c.minDelayMs != c.maxDelayMs)
+            {
+                html << "      <span class=\"cheat-range\">("
+                     << escapeHtml (fmtDelay (c.minDelayMs)) << " to "
+                     << escapeHtml (fmtDelay (c.maxDelayMs)) << ")</span>\n";
+            }
+            html << "    </div>\n"
+                 << "    <div class=\"cheat-members\">";
+            for (std::size_t m = 0; m < c.members.size(); ++m)
+            {
+                if (m > 0)
+                    html << ", ";
+                const auto& mem = c.members[m];
+                html << "<a href=\"#art-" << mem.rowIndex << "\" title=\""
+                     << escapeHtml (fmtDelay (mem.delayMs)) << "\">"
+                     << escapeHtmlStd (mem.label) << "</a>";
+            }
+            html << "</div>\n  </div>\n";
+        }
+        html << "</div>\n</div>\n";
+    }
+
+    // Paired Composer View: Legato Summary (Phrase Start -> Connected Notes)
+    if (! legatoPairs.empty())
+    {
+        html << "<h2>Legato Summary (Phrase Start &#8594; Connected Notes)</h2>\n"
+             << "<div class=\"panel\">\n<table>\n<thead>\n<tr>\n"
+             << "  <th>Articulation</th>\n"
+             << "  <th class=\"num\">Phrase Start (Note 1)</th>\n"
+             << "  <th>Connected Transition (Note 2)</th>\n"
+             << "</tr>\n</thead>\n<tbody>\n";
+        for (const auto& [atkIdx, trIdx] : legatoPairs)
+        {
+            const auto& atk = rows[atkIdx];
+            const auto& tr  = rows[trIdx];
+            html << "<tr>\n"
+                 << "  <td><a href=\"#art-" << trIdx << "\">" << escapeHtmlStd (tr.name) << "</a></td>\n"
+                 << "  <td class=\"num\">";
+            if (atk.stats.n > 0)
+            {
+                const int d = atk.chosenDelayMs.value_or (atk.recommendation.recommendedTrackDelayMs);
+                html << "<span class=\"" << (atk.chosenDelayMs.has_value() ? "delay-chosen" : "delay-val")
+                     << "\">" << escapeHtml (fmtDelay (d)) << "</span>";
+                if (atk.recommendation.velocityTiered)
+                {
+                    const auto velLine = formatInlineVelocityDelays (atk);
+                    if (! velLine.empty())
+                        html << "<span class=\"sub vel-inline\">" << escapeHtmlStd (velLine) << "</span>";
+                }
+            }
+            else
+            {
+                html << "<span class=\"sub\">&#8212;</span>";
+            }
+            html << "</td>\n  <td>";
+            if (tr.stats.n > 0)
+            {
+                if (tr.recommendation.velocityTiered)
+                {
+                    const auto velLine = formatInlineVelocityDelays (tr);
+                    html << "<span class=\"delay-val\">"
+                         << escapeHtmlStd (! velLine.empty() ? velLine : fmtDelay (tr.recommendation.recommendedTrackDelayMs).toStdString())
+                         << "</span>";
+                    if (tr.chosenDelayMs.has_value())
+                        html << "<span class=\"sub\">chosen: " << escapeHtml (fmtDelay (*tr.chosenDelayMs)) << "</span>";
+                }
+                else
+                {
+                    const int d = tr.chosenDelayMs.value_or (tr.recommendation.recommendedTrackDelayMs);
+                    html << "<span class=\"" << (tr.chosenDelayMs.has_value() ? "delay-chosen" : "delay-val")
+                         << "\">" << escapeHtml (fmtDelay (d)) << "</span>";
+                }
+            }
+            else
+            {
+                html << "<span class=\"sub\">&#8212;</span>";
+            }
+            html << "</td>\n</tr>\n";
+        }
+        html << "</tbody>\n</table>\n</div>\n";
+    }
+
+    auto rowFilterType = [] (const ArticulationReportRow& r) -> const char*
+    {
+        if (r.type == schemas::ArticulationType::Short)
+            return "short";
+        if (r.type == schemas::ArticulationType::Legato)
+            return "legato";
+        return "sustain";
+    };
+    auto rowIsFlagged = [] (const ArticulationReportRow& r) -> bool
+    {
+        const bool wideNonTiered = (! r.recommendation.velocityTiered && r.stats.n > 0 && r.stats.iqr() > 35.0);
+        return wideNonTiered || r.recommendation.octaveDivergenceDetected || ! r.recommendation.warnings.empty();
+    };
+
+    // Executive overview table + interactive filter bar
     html << "<h2>Delay Overview</h2>\n"
+         << "<div class=\"filter-bar\" id=\"overview-filter-bar\">\n"
+         << "  <input type=\"search\" id=\"art-search\" class=\"search-input\" placeholder=\"Filter articulations&#8230;\" aria-label=\"Filter articulations\">\n"
+         << "  <div class=\"pill-group\" role=\"group\" aria-label=\"Filter by type\">\n"
+         << "    <button type=\"button\" class=\"pill active\" data-filter-type=\"all\">All</button>\n"
+         << "    <button type=\"button\" class=\"pill\" data-filter-type=\"short\">Short</button>\n"
+         << "    <button type=\"button\" class=\"pill\" data-filter-type=\"sustain\">Sustain</button>\n"
+         << "    <button type=\"button\" class=\"pill\" data-filter-type=\"legato\">Legato</button>\n"
+         << "    <button type=\"button\" class=\"pill\" data-filter-type=\"flagged\">Flagged</button>\n"
+         << "  </div>\n"
+         << "  <button type=\"button\" class=\"pill toggle-pill\" id=\"btn-hide-cs\" aria-pressed=\"false\">Hide CS</button>\n"
+         << "  <span class=\"filter-count\" id=\"filter-count\">Showing " << rows.size() << " / " << rows.size() << " rows</span>\n"
+         << "</div>\n"
          << "<div class=\"panel\">\n<table>\n<thead>\n<tr>\n"
          << "  <th>Articulation</th>\n"
          << "  <th>Type</th>\n"
@@ -1061,8 +2011,13 @@ juce::String buildReportHtml (const project::Project&  project,
         const juce::String rrStr    = (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
                                           ? ("RR " + juce::String (r.art.roundRobin->count))
                                           : juce::String();
+        const juce::String dataName = (juce::String::fromUTF8 (r.name.c_str()) + " "
+                                       + juce::String::fromUTF8 (r.typeLabel.c_str())).toLowerCase();
 
-        html << "<tr>\n"
+        html << "<tr class=\"overview-row\" data-name=\"" << escapeHtml (dataName)
+             << "\" data-type=\"" << rowFilterType (r)
+             << "\" data-flagged=\"" << (rowIsFlagged (r) ? "1" : "0")
+             << "\" data-cs=\"" << (isConSordinoName (r.name) ? "1" : "0") << "\">\n"
              << "  <td><a href=\"#art-" << i << "\">" << escapeHtmlStd (r.name) << "</a></td>\n"
              << "  <td><span class=\"badge badge-type\">" << escapeHtmlStd (r.typeLabel) << "</span></td>\n"
              << "  <td>" << rangeStr
@@ -1072,7 +2027,19 @@ juce::String buildReportHtml (const project::Project&  project,
         if (r.stats.n > 0)
         {
             html << "  <td class=\"num delay-val\">"
-                 << escapeHtml (fmtDelay (r.recommendation.recommendedTrackDelayMs)) << "</td>\n"
+                 << escapeHtml (fmtDelay (r.recommendation.recommendedTrackDelayMs));
+            if (r.recommendation.velocityTiered)
+            {
+                const auto velLine = formatInlineVelocityDelays (r);
+                if (! velLine.empty())
+                    html << "<span class=\"sub vel-inline\">" << escapeHtmlStd (velLine) << "</span>";
+            }
+            if (r.recommendation.octaveDivergenceDetected && r.recommendation.nonOctaveMedianMs.has_value())
+            {
+                const int nonOctDelay = -static_cast<int> (std::lround (*r.recommendation.nonOctaveMedianMs));
+                html << "<span class=\"sub\">non-12st: " << escapeHtml (fmtDelay (nonOctDelay)) << "</span>";
+            }
+            html << "</td>\n"
                  << "  <td class=\"num\">";
             if (r.chosenDelayMs.has_value())
                 html << "<span class=\"delay-chosen\">" << escapeHtml (fmtDelay (*r.chosenDelayMs)) << "</span>";
@@ -1080,9 +2047,15 @@ juce::String buildReportHtml (const project::Project&  project,
                 html << "<span class=\"sub\">&#8212;</span>";
             html << "</td>\n"
                  << "  <td class=\"num\">" << fmt1 (r.stats.median) << " ms"
-                 << "<span class=\"sub\">p10&#8211;p90: " << fmt1 (r.stats.p10) << "&#8211;" << fmt1 (r.stats.p90) << "</span></td>\n"
+                 << "<span class=\"sub\">p10&#8211;p90: " << fmt1 (r.stats.p10) << "&#8211;" << fmt1 (r.stats.p90) << "</span>";
+            if (r.recommendation.octaveDivergenceDetected && r.recommendation.nonOctaveMedianMs.has_value())
+                html << "<span class=\"sub\">non-12st: " << fmt1 (*r.recommendation.nonOctaveMedianMs) << " ms</span>";
+            html << "</td>\n"
                  << "  <td class=\"num\">" << fmt1 (r.stats.iqr()) << " ms"
-                 << "<span class=\"sub\">" << fmt1 (r.stats.q1) << "&#8211;" << fmt1 (r.stats.q3) << "</span></td>\n"
+                 << "<span class=\"sub\">" << fmt1 (r.stats.q1) << "&#8211;" << fmt1 (r.stats.q3) << "</span>";
+            if (r.recommendation.velocityTiered)
+                html << "<span class=\"sub\">within-vel: " << fmt1 (r.recommendation.withinVelocityIqrMs) << " ms</span>";
+            html << "</td>\n"
                  << "  <td class=\"num\">&#177;" << fmt1 (r.stats.sd) << " ms</td>\n"
                  << "  <td class=\"num\">" << r.stats.n;
             if (r.aggregate.overallOutlierCount > 0)
@@ -1179,7 +2152,13 @@ juce::String buildReportHtml (const project::Project&  project,
     for (std::size_t i = 0; i < rows.size(); ++i)
     {
         const auto& r = rows[i];
-        html << "<details class=\"drilldown\" id=\"art-" << i << "\">\n"
+        const juce::String dataName = (juce::String::fromUTF8 (r.name.c_str()) + " "
+                                       + juce::String::fromUTF8 (r.typeLabel.c_str())).toLowerCase();
+        html << "<details class=\"drilldown\" id=\"art-" << i
+             << "\" data-drilldown=\"1\" data-name=\"" << escapeHtml (dataName)
+             << "\" data-type=\"" << rowFilterType (r)
+             << "\" data-flagged=\"" << (rowIsFlagged (r) ? "1" : "0")
+             << "\" data-cs=\"" << (isConSordinoName (r.name) ? "1" : "0") << "\">\n"
              << "<summary>"
              << "<span>" << escapeHtmlStd (r.name) << "</span>"
              << "<span class=\"badge badge-type\">" << escapeHtmlStd (r.typeLabel) << "</span>";
@@ -1252,9 +2231,25 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</ul>\n";
         }
 
+        const bool isVelStratified = r.recommendation.velocityTiered
+                                     && r.aggregate.perVelocity.size() >= 2;
+        if (isVelStratified)
+        {
+            html << "<div class=\"vel-filter-bar\" data-vel-drill=\"art-" << i << "\">\n"
+                 << "  <span class=\"vel-filter-label\">Velocity tier:</span>\n"
+                 << "  <button type=\"button\" class=\"pill active\" data-vel=\"all\">All</button>\n";
+            for (const auto& b : r.aggregate.perVelocity)
+            {
+                const int velRec = -static_cast<int> (std::lround (b.medianMs));
+                html << "  <button type=\"button\" class=\"pill\" data-vel=\"" << b.velocity
+                     << "\">v" << b.velocity << " (" << escapeHtml (fmtDelay (velRec)) << ")</button>\n";
+            }
+            html << "</div>\n";
+        }
+
         html << "<div class=\"drill-grid\">\n";
 
-        // 1. Pitch dependence
+        // 1. Pitch dependence (with velocity-stratified panes when velocityTiered, and collapsible table when > 10 notes)
         std::map<int, std::vector<double>> byPitch;
         for (const auto& obs : r.observations)
             if (! obs.isOutlier)
@@ -1262,24 +2257,28 @@ juce::String buildReportHtml (const project::Project&  project,
 
         if (byPitch.size() >= 2)
         {
-            std::vector<std::pair<juce::String, BasicStats>> pitchGroups;
-            for (const auto& [n, vals] : byPitch)
-                pitchGroups.emplace_back (noteName (n), computeBasicStats (vals));
-
-            html << "<div>\n<h3>Pitch Dependence</h3>\n"
-                 << renderGroupedSvg (pitchGroups, "Delay by pitch")
-                 << "<table><thead><tr><th>Note</th><th class=\"num\">N</th>"
-                 << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
-                 << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
-            for (const auto& [lbl, st] : pitchGroups)
+            html << "<div>\n<h3>Pitch Dependence</h3>\n";
+            if (isVelStratified)
             {
-                html << "<tr><td>" << escapeHtml (lbl) << "</td>"
-                     << "<td class=\"num\">" << st.n << "</td>"
-                     << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
-                     << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
-                     << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td></tr>\n";
+                html << "<div class=\"vel-pane\" data-vel-pane=\"all\">\n"
+                     << renderPitchDependenceInner (byPitch)
+                     << "</div>\n";
+                for (const auto& b : r.aggregate.perVelocity)
+                {
+                    std::map<int, std::vector<double>> byPitchVel;
+                    for (const auto& obs : r.observations)
+                        if (! obs.isOutlier && obs.velocity == b.velocity)
+                            byPitchVel[obs.note].push_back (obs.ms);
+                    html << "<div class=\"vel-pane\" data-vel-pane=\"" << b.velocity << "\" hidden>\n"
+                         << renderPitchDependenceInner (byPitchVel)
+                         << "</div>\n";
+                }
             }
-            html << "</tbody></table>\n</div>\n";
+            else
+            {
+                html << renderPitchDependenceInner (byPitch);
+            }
+            html << "</div>\n";
         }
 
         // 2. Velocity dependence
@@ -1313,54 +2312,38 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</tbody></table>\n</div>\n";
         }
 
-        // 3. Legato Transition breakdown (Direction & Interval)
+        // 3. Legato Transition breakdown (Direction & Interval, velocity-stratified when velocityTiered)
         if (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack)
         {
-            std::map<std::string, std::vector<double>> byDir;
-            std::map<int, std::vector<double>>         byInterval;
+            std::map<std::string, std::vector<double>> byDirCheck;
+            std::map<int, std::vector<double>>         byIntervalCheck;
             for (const auto& obs : r.observations)
             {
                 if (obs.isOutlier)
                     continue;
                 if (obs.direction.has_value())
-                    byDir[*obs.direction].push_back (obs.ms);
+                    byDirCheck[*obs.direction].push_back (obs.ms);
                 if (obs.startNote.has_value())
-                    byInterval[std::abs (obs.note - *obs.startNote)].push_back (obs.ms);
+                    byIntervalCheck[std::abs (obs.note - *obs.startNote)].push_back (obs.ms);
             }
-            if (byDir.size() >= 2 || byInterval.size() >= 2)
+            if (byDirCheck.size() >= 2 || byIntervalCheck.size() >= 2)
             {
                 html << "<div>\n<h3>Legato Direction &amp; Interval</h3>\n";
-                if (! byDir.empty())
+                if (isVelStratified)
                 {
-                    html << "<table><thead><tr><th>Direction</th><th class=\"num\">N</th>"
-                         << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
-                         << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
-                    for (const auto& [dir, vals] : byDir)
+                    html << "<div class=\"vel-pane\" data-vel-pane=\"all\">\n"
+                         << renderLegatoDirIntervalInner (r.observations, std::nullopt, true, r.aggregate.perVelocity)
+                         << "</div>\n";
+                    for (const auto& b : r.aggregate.perVelocity)
                     {
-                        const auto st = computeBasicStats (vals);
-                        html << "<tr><td>" << escapeHtmlStd (dir) << "</td>"
-                             << "<td class=\"num\">" << st.n << "</td>"
-                             << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
-                             << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
-                             << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td></tr>\n";
+                        html << "<div class=\"vel-pane\" data-vel-pane=\"" << b.velocity << "\" hidden>\n"
+                             << renderLegatoDirIntervalInner (r.observations, b.velocity, false, r.aggregate.perVelocity)
+                             << "</div>\n";
                     }
-                    html << "</tbody></table>\n";
                 }
-                if (byInterval.size() >= 2)
+                else
                 {
-                    html << "<table style=\"margin-top:10px\"><thead><tr><th>Interval</th><th class=\"num\">N</th>"
-                         << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
-                         << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
-                    for (const auto& [semi, vals] : byInterval)
-                    {
-                        const auto st = computeBasicStats (vals);
-                        html << "<tr><td>" << semi << " semi</td>"
-                             << "<td class=\"num\">" << st.n << "</td>"
-                             << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
-                             << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
-                             << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td></tr>\n";
-                    }
-                    html << "</tbody></table>\n";
+                    html << renderLegatoDirIntervalInner (r.observations, std::nullopt, false, r.aggregate.perVelocity);
                 }
                 html << "</div>\n";
             }
@@ -1418,7 +2401,9 @@ juce::String buildReportHtml (const project::Project&  project,
          << "IQR (p75 &minus; p25) and sample SD (&plusmn;) summarize inlier spread after MAD/Tukey outlier filtering.</p>\n"
          << "</div>\n</details>\n";
 
-    html << "</div>\n</body>\n</html>\n";
+    html << "</div>\n"
+         << renderReportScript (project.name().toStdString(), cheatsheetClusters, legatoPairs, rows)
+         << "</body>\n</html>\n";
     return html;
 }
 
