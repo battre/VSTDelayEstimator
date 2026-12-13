@@ -30,6 +30,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 #include "Aggregate.h"
+#include "AnalyzeSession.h"
 #include "Recommend.h"
 #include "../io/YamlIO.h"
 #include "../measure/Cell.h"
@@ -263,60 +264,11 @@ std::string formatLegatoDetector (const schemas::LegatoOnsetConfig& cfg,
     return k.empty() ? std::string (schemas::kDefaultLegatoOnsetDetector) : k;
 }
 
-struct ReadCellFeatures
-{
-    std::map<std::string, double> onsetByDetector;
-    std::map<std::string, double> sustainOnsetByDetector;
-    std::map<std::string, double> legatoOnsetByDetector;
-    std::optional<double>         threshold;
-    std::optional<double>         peak;
-    std::optional<double>         ninetyPct;
-    std::optional<double>         pitch;
-    std::optional<double>         peakDbfs;
-    std::optional<double>         timeToSilenceMs;
-    std::optional<double>         pitchConfidence;
-    std::optional<double>         manualAnchorMs;
-    std::optional<double>         manualAttackAnchorMs;
-};
+using ReadCellFeatures = CellMetricsRead;
 
 std::optional<ReadCellFeatures> loadCellFeatures (const juce::File& file)
 {
-    try
-    {
-        const auto root = io::YamlIO::load (file);
-        const auto m    = root["metrics"];
-        if (! m)
-            return std::nullopt;
-        ReadCellFeatures r;
-        if (m["time_to_threshold_ms"])     r.threshold       = m["time_to_threshold_ms"].as<double>();
-        if (m["time_to_peak_ms"])          r.peak            = m["time_to_peak_ms"].as<double>();
-        if (m["time_to_90pct_sustain_ms"]) r.ninetyPct       = m["time_to_90pct_sustain_ms"].as<double>();
-        if (m["time_to_pitch_arrival_ms"]) r.pitch           = m["time_to_pitch_arrival_ms"].as<double>();
-        if (m["peak_dbfs"])                r.peakDbfs        = m["peak_dbfs"].as<double>();
-        if (m["time_to_silence_ms"])       r.timeToSilenceMs = m["time_to_silence_ms"].as<double>();
-        if (m["post_attack_pitch_confidence"])
-            r.pitchConfidence = m["post_attack_pitch_confidence"].as<double>();
-
-        if (auto onset = m["onset_ms"]; onset && onset.IsMap())
-            for (auto it = onset.begin(); it != onset.end(); ++it)
-                r.onsetByDetector.emplace (it->first.as<std::string>(), it->second.as<double>());
-        if (auto sus = m["sustain_onset_ms"]; sus && sus.IsMap())
-            for (auto it = sus.begin(); it != sus.end(); ++it)
-                r.sustainOnsetByDetector.emplace (it->first.as<std::string>(), it->second.as<double>());
-        if (auto leg = m["legato_onset_ms"]; leg && leg.IsMap())
-            for (auto it = leg.begin(); it != leg.end(); ++it)
-                r.legatoOnsetByDetector.emplace (it->first.as<std::string>(), it->second.as<double>());
-
-        if (root["manual_anchor_ms"])
-            r.manualAnchorMs = root["manual_anchor_ms"].as<double>();
-        if (root["manual_attack_anchor_ms"])
-            r.manualAttackAnchorMs = root["manual_attack_anchor_ms"].as<double>();
-        return r;
-    }
-    catch (...)
-    {
-        return std::nullopt;
-    }
+    return readCellFeatures (file);
 }
 
 std::optional<double> pickMetric (const schemas::Articulation& art,
@@ -324,71 +276,16 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                                   const ReadCellFeatures& f,
                                   const HtmlReportOptions& opts)
 {
-    if (f.peakDbfs.has_value() && *f.peakDbfs < schemas::kSilentCellFloorDbfs)
+    if (isSilentCell (f))
         return std::nullopt;
 
     if (isLegatoAttack)
-    {
-        const std::string det = ! opts.sustainDetectorOverride.empty()
-                                    ? opts.sustainDetectorOverride
-                                    : (art.sustainOnset.has_value() && ! art.sustainOnset->kind.empty()
-                                           ? art.sustainOnset->kind
-                                           : std::string (schemas::kDefaultSustainOnsetDetector));
-        if (auto it = f.sustainOnsetByDetector.find (det); it != f.sustainOnsetByDetector.end())
-            return it->second;
-        if (! f.sustainOnsetByDetector.empty())
-            return f.sustainOnsetByDetector.begin()->second;
-        return std::nullopt;
-    }
+        return pickLegatoAttackMetric (art, f, opts.sustainDetectorOverride);
 
-    using T = schemas::ArticulationType;
-    switch (art.type)
-    {
-        case T::Short:
-        {
-            const std::string det = ! opts.shortDetectorOverride.empty()
-                                        ? opts.shortDetectorOverride
-                                        : (art.shortOnset.has_value() && ! art.shortOnset->kind.empty()
-                                               ? art.shortOnset->kind
-                                               : std::string (schemas::kDefaultShortOnsetDetector));
-            if (auto it = f.onsetByDetector.find (det); it != f.onsetByDetector.end())
-                return it->second;
-            if (f.peak.has_value())      return f.peak;
-            if (f.threshold.has_value()) return f.threshold;
-            return std::nullopt;
-        }
-        case T::Legato:
-        {
-            const std::string det = ! opts.legatoDetectorOverride.empty()
-                                        ? opts.legatoDetectorOverride
-                                        : (art.legatoOnset.has_value() && ! art.legatoOnset->kind.empty()
-                                               ? art.legatoOnset->kind
-                                               : std::string (schemas::kDefaultLegatoOnsetDetector));
-            if (auto it = f.legatoOnsetByDetector.find (det); it != f.legatoOnsetByDetector.end())
-                return it->second;
-            if (f.pitch.has_value() && f.ninetyPct.has_value())
-                return std::max (*f.pitch, *f.ninetyPct);
-            if (f.pitch.has_value())     return f.pitch;
-            if (f.ninetyPct.has_value()) return f.ninetyPct;
-            return std::nullopt;
-        }
-        case T::Sustain:
-        case T::Trill:
-        case T::FromPrefix:
-        default:
-        {
-            const std::string det = ! opts.sustainDetectorOverride.empty()
-                                        ? opts.sustainDetectorOverride
-                                        : (art.sustainOnset.has_value() && ! art.sustainOnset->kind.empty()
-                                               ? art.sustainOnset->kind
-                                               : std::string (schemas::kDefaultSustainOnsetDetector));
-            if (auto it = f.sustainOnsetByDetector.find (det); it != f.sustainOnsetByDetector.end())
-                return it->second;
-            if (f.ninetyPct.has_value()) return f.ninetyPct;
-            if (f.peak.has_value())      return f.peak;
-            return std::nullopt;
-        }
-    }
+    return pickPrimaryMetric (art, f,
+                              opts.shortDetectorOverride,
+                              opts.legatoDetectorOverride,
+                              opts.sustainDetectorOverride);
 }
 
 void finalizeRow (ArticulationReportRow& row)
@@ -1029,7 +926,7 @@ juce::String buildReportHtml (const project::Project&  project,
                     obs.direction       = parsed->direction;
                     obs.ms              = *ms;
                     obs.manualAnchorMs  = features->manualAnchorMs;
-                    obs.pitchConfidence = features->pitchConfidence;
+                    obs.pitchConfidence = features->postAttackPitchConfidence;
                     obs.timeToSilenceMs = features->timeToSilenceMs;
                     rows[rowIt->second].observations.push_back (std::move (obs));
                     countedCell = true;
@@ -1052,7 +949,7 @@ juce::String buildReportHtml (const project::Project&  project,
                         obs.cc11            = parsed->cc11;
                         obs.ms              = *atkMs;
                         obs.manualAnchorMs  = features->manualAttackAnchorMs;
-                        obs.pitchConfidence = features->pitchConfidence;
+                        obs.pitchConfidence = features->postAttackPitchConfidence;
                         rows[atkIt->second].observations.push_back (std::move (obs));
                         countedCell = true;
                     }

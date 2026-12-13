@@ -26,6 +26,7 @@ add_executable(VSTDelayEstimatorTest
   analysis/PitchTest.cpp
   analysis/RecommendTest.cpp
   analysis/HtmlReportTest.cpp
+  analysis/CellAnalysisAndSessionTest.cpp
   check/SanityChecksTest.cpp
   ui/FormIoTest.cpp
   ui/MeasurePageTest.cpp

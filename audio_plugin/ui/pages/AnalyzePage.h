@@ -29,6 +29,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "../../analysis/PitchDetector.h"
+#include "../../analysis/AnalyzeSession.h"
 #include "../../analysis/Recommend.h"
 #include "../../measure/LegatoOnsetDetector.h"
 #include "../../measure/OnsetDetector.h"
@@ -220,17 +221,7 @@ private:
     juce::Label                         sustainDetectorLabel;
     widgets::SustainOnsetDetectorPicker sustainPicker { /*includeAuto*/ true };
 
-    /** Loaded once per cell, kept in memory while the page is open so
-     *  slider tweaks recompute without touching disk. */
-    struct CachedCell
-    {
-        juce::AudioBuffer<float> audio;
-        int sampleRate { 48'000 };
-        int pdcSamples { 0 };
-        /** YIN pitch frames computed once on first load; reused by every
-         *  legato detector re-run during slider drags. */
-        std::vector<analysis::PitchFrame> pitchFrames;
-    };
+    using CachedCell = analysis::CachedCellAudio;
     struct AudioCacheState
     {
         /** Guards inserts / lookups / clears on @ref entries when the

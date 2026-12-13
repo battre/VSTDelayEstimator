@@ -23,6 +23,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "../../analysis/CellAnalysis.h"
 #include "../../hosting/PreviewAudioPlayer.h"
 #include "../../measure/LegatoOnsetDetector.h"
 #include "../../measure/OnsetDetector.h"
@@ -32,56 +33,7 @@
 namespace vstdelayest::ui::widgets
 {
 
-/** Per-cell descriptor handed to the inspector.  Carries everything the
- *  visualisation needs without forcing the caller to drag the project
- *  state around: the WAV path drives playback + waveform + YIN, the
- *  features YAML supplies the measured metric times, and the inline
- *  schedule fields (kPreRoll + holdFirstMs) reproduce the MIDI markers
- *  the strategy embedded in the rendered audio. */
-struct CellInspectorEntry
-{
-    juce::File              wavFile;
-    juce::File              featuresFile;
-    juce::String            label;
-    schemas::ArticulationType type { schemas::ArticulationType::Sustain };
-    int                     destinationNote { 60 };
-    /** The held (previous) note for legato cells.  When set, the pitch
-     *  lane widens its y-axis to span both notes and draws reference
-     *  bands for each so the user can see the transition. */
-    std::optional<int>      startNote;
-    int                     holdFirstMs     { 1000 };  ///< legato only
-    std::optional<std::string> direction;              ///< "up"/"down" for legato
-    /** Name of the onset detector the article's recommendation is
-     *  computed from (matches the YAML keys under `metrics.onset_ms`,
-     *  e.g. "rms_derivative").  Used by the inspector to highlight the
-     *  active recommendation line over the per-detector markers. */
-    std::string             activeOnsetDetector;
-    /** Snapshot of the Analyze tab's detector parameters at the moment the
-     *  inspector was opened.  The inspector re-runs every detector on the
-     *  cell's audio with these values, so the per-detector lines reflect
-     *  the *current* slider settings (rather than whatever was used at
-     *  measurement time) and the label can show the parameter that
-     *  produced each line (e.g. "Peak Relative (-10 dB)"). */
-    measure::OnsetDetectorConfig detectorConfig {};
-    /** Legato-detector parameters snapshot, parallel to @ref detectorConfig.
-     *  Drives the per-detector vlines + recommendation line for Legato
-     *  cells.  Only consulted when the cell is Legato. */
-    measure::LegatoOnsetDetectorConfig legatoDetectorConfig {};
-    /** YAML key of the active legato detector (e.g. "pitch_slope_peak");
-     *  determines which line is highlighted as the recommendation. */
-    std::string activeLegatoOnsetDetector;
-    /** Sustain-detector parameters snapshot, parallel to @ref detectorConfig.
-     *  Drives the per-detector vlines + recommendation line for Sustain
-     *  cells.  Only consulted when the cell is Sustain / FromPrefix. */
-    measure::SustainOnsetDetectorConfig sustainDetectorConfig {};
-    /** YAML key of the active sustain detector (e.g. "rms_derivative_peak");
-     *  determines which line is highlighted as the recommendation. */
-    std::string activeSustainOnsetDetector;
-    /** Legato-only: when true, the inspector anchors on Note 1 (the initial
-     *  phrase-start attack, clamped to Note 2's onset) and runs the Sustain
-     *  detector family instead of Note 2's Legato transition detectors. */
-    bool inspectLegatoAttack { false };
-};
+using CellInspectorEntry = analysis::CellAnalysisInput;
 
 /** Free-standing DocumentWindow that hosts the cell-inspector view.  The
  *  AnalyzePage opens one of these when the user clicks "View cells" on a
