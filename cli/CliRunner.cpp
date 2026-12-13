@@ -262,9 +262,10 @@ void importExpressionMapIfNeeded (project::Project&               project,
         else if (art.type == schemas::ArticulationType::Trill)
         {
             schemas::LegatoConfig lc;
-            lc.intervals  = { 1, 2 };
-            lc.directions = { schemas::LegatoDirection::Up };
-            art.legato    = lc;
+            lc.holdFirstMs = 15;
+            lc.intervals   = { 2 };
+            lc.directions  = { schemas::LegatoDirection::Up };
+            art.legato     = lc;
         }
 
         if (! batchInst.velocities.empty())
@@ -278,7 +279,9 @@ void importExpressionMapIfNeeded (project::Project&               project,
         else if (! batchInst.cc1.empty())
             art.cc1Override = batchInst.cc1;
 
-        if (! batchInst.cc11.empty())
+        if (measure::prefixSetsController (art.prefix, 11))
+            art.cc11Override = std::vector<int> { -1 };
+        else if (! batchInst.cc11.empty())
             art.cc11Override = batchInst.cc11;
 
         schemas::applySamplingProfile (art, batchInst.samplingProfile);
@@ -1409,7 +1412,8 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                 continue;
             }
 
-            bool modified = false;
+            bool modified   = false;
+            bool rangeFound = ! doRangeProbe;
 
             if (doRangeProbe)
             {
@@ -1418,15 +1422,45 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                 ropts.sampleRate    = sampleRate;
                 ropts.blockSize     = std::max (64, blockSize);
                 ropts.excludedNotes = keyswitchNotes;
-                const auto r = measure::RangeProber::probe (manager, restore.pluginId, art, ropts);
+                auto r = measure::RangeProber::probe (manager, restore.pluginId, art, ropts);
+
+                bool detectedAsTwoNoteTrill = false;
+                if (! r.found && art.type != schemas::ArticulationType::Trill)
+                {
+                    // Fallback: some patches (e.g. CSS Trill / Legato Trill) stay
+                    // silent on a single note and only sound when two notes are
+                    // pressed in quick succession.  Retry as a 2-note trill.
+                    auto trillProbeArt = art;
+                    trillProbeArt.type = schemas::ArticulationType::Trill;
+                    const auto trillRes = measure::RangeProber::probe (
+                        manager, restore.pluginId, trillProbeArt, ropts);
+                    if (trillRes.found)
+                    {
+                        r                      = trillRes;
+                        detectedAsTwoNoteTrill = true;
+                        art.type               = schemas::ArticulationType::Trill;
+                        schemas::LegatoConfig lc;
+                        lc.holdFirstMs = 15;
+                        lc.intervals   = { 2 };
+                        lc.directions  = { schemas::LegatoDirection::Up };
+                        art.legato     = lc;
+                    }
+                }
+
                 if (r.found)
                 {
+                    rangeFound     = true;
                     art.range.low  = r.low;
                     art.range.high = r.high;
                     art.range.step = r.step;
                     modified = true;
                     out << "  range: " << art.range.low << ".." << art.range.high
-                        << " (step " << art.range.step << ")\n";
+                        << " (step " << art.range.step << ")"
+                        << (detectedAsTwoNoteTrill ? " (2-note trill)" : "") << "\n";
+                }
+                else
+                {
+                    out << "  no sound detected (skipping RR & dynamics probe)\n";
                 }
             }
 
@@ -1438,7 +1472,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                     art.range.step = batchInst->stepOverride;
             }
 
-            if (doRrProbe)
+            if (doRrProbe && rangeFound)
             {
                 out << "[run-one] Probing round-robins for '" << art.name << "'...\n";
                 try
@@ -1474,7 +1508,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                 }
             }
 
-            if (doDynamicsProbe)
+            if (doDynamicsProbe && rangeFound)
             {
                 const auto& effVels = art.velocitiesOverride.has_value()
                                           ? *art.velocitiesOverride

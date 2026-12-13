@@ -77,9 +77,10 @@ void importExpressionMapIntoProjectIfMissing (Project&                        pr
         else if (art.type == schemas::ArticulationType::Trill)
         {
             schemas::LegatoConfig lc;
-            lc.intervals  = { 1, 2 };
-            lc.directions = { schemas::LegatoDirection::Up };
-            art.legato    = lc;
+            lc.holdFirstMs = 15;
+            lc.intervals   = { 2 };
+            lc.directions  = { schemas::LegatoDirection::Up };
+            art.legato     = lc;
         }
 
         if (! inst.velocities.empty())
@@ -93,7 +94,9 @@ void importExpressionMapIntoProjectIfMissing (Project&                        pr
         else if (! inst.cc1.empty())
             art.cc1Override = inst.cc1;
 
-        if (! inst.cc11.empty())
+        if (measure::prefixSetsController (art.prefix, 11))
+            art.cc11Override = std::vector<int> { -1 };
+        else if (! inst.cc11.empty())
             art.cc11Override = inst.cc11;
 
         schemas::applySamplingProfile (art, inst.samplingProfile);
