@@ -36,6 +36,7 @@ add_executable(VSTDelayEstimatorTest
   audition/PhraseBuilderTest.cpp
   BatchPlanTest.cpp
   VstPresetLoaderTest.cpp
+  KontaktNkiLoaderTest.cpp
 )
 
 target_link_libraries(VSTDelayEstimatorTest PRIVATE

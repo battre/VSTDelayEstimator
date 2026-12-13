@@ -1,0 +1,348 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "KontaktNkiLoader.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+
+namespace vstdelayest::hosting
+{
+
+namespace
+{
+
+constexpr int kInitialDropDelayMs = 600;
+constexpr int kRetryDropDelayMs   = 300;
+constexpr int kMaxDropAttempts    = 35;
+
+constexpr int kDropPollStepMs        = 50;
+constexpr int kSettlePollStepMs      = 250;
+constexpr int kStableAfterChangeMs   = 1500;
+constexpr int kFallbackUnchangedMs   = 2500;
+
+struct ScopedBoolGuard
+{
+    bool& flag;
+    explicit ScopedBoolGuard (bool& f) noexcept : flag (f) { flag = true; }
+    ~ScopedBoolGuard() { flag = false; }
+};
+
+std::uint64_t fnv1a64 (const void* data, std::size_t size) noexcept
+{
+    std::uint64_t hash = 14695981039346656037ull;
+    const auto* bytes = static_cast<const std::uint8_t*> (data);
+    for (std::size_t i = 0; i < size; ++i)
+    {
+        hash ^= static_cast<std::uint64_t> (bytes[i]);
+        hash *= 1099511628211ull;
+    }
+    return hash;
+}
+
+struct StateFingerprint
+{
+    std::size_t   size { 0 };
+    std::uint64_t hash { 0 };
+
+    bool operator== (const StateFingerprint&) const noexcept = default;
+};
+
+StateFingerprint captureStateFingerprint (juce::AudioPluginInstance& plugin)
+{
+    juce::MemoryBlock state;
+    try
+    {
+        plugin.getStateInformation (state);
+    }
+    catch (...)
+    {
+        return {};
+    }
+    return { state.getSize(), fnv1a64 (state.getData(), state.getSize()) };
+}
+
+class TemporaryPluginEditorWindow final : public juce::DocumentWindow
+{
+public:
+    TemporaryPluginEditorWindow (const juce::String&         title,
+                                 juce::AudioProcessorEditor* editorOwned)
+        : juce::DocumentWindow (title,
+                                juce::Colours::black,
+                                juce::DocumentWindow::closeButton)
+    {
+        setUsingNativeTitleBar (true);
+        setResizable (editorOwned->isResizable(), false);
+        setContentOwned (editorOwned, /*resizeToFit=*/true);
+        centreWithSize (getWidth(), getHeight());
+        setVisible (true);
+    }
+
+    ~TemporaryPluginEditorWindow() override
+    {
+        clearContentComponent();
+    }
+
+    void closeButtonPressed() override
+    {
+        setVisible (false);
+    }
+};
+
+}  // namespace
+
+KontaktNkiLoader::~KontaktNkiLoader()
+{
+    cancel();
+}
+
+void KontaktNkiLoader::startLoading (juce::Component*   editorComponent,
+                                     const juce::File&  nkiFile,
+                                     CompletionCallback onComplete)
+{
+    cancel();
+
+    if (! nkiFile.existsAsFile())
+    {
+        if (onComplete)
+            onComplete (false, "Kontakt patch file does not exist: "
+                                   + nkiFile.getFullPathName().toStdString());
+        return;
+    }
+
+    if (editorComponent == nullptr)
+    {
+        if (onComplete)
+            onComplete (false, "Plugin editor component is null.");
+        return;
+    }
+
+    if (! isSyntheticDropSupported())
+    {
+        if (onComplete)
+            onComplete (false, "Kontakt NKI drag-and-drop is only supported on macOS and Windows.");
+        return;
+    }
+
+    targetEditor       = editorComponent;
+    targetFile         = nkiFile;
+    completionCallback = std::move (onComplete);
+    attemptsRemaining  = kMaxDropAttempts;
+    loading            = true;
+
+    startTimer (kInitialDropDelayMs);
+}
+
+void KontaktNkiLoader::cancel()
+{
+    stopTimer();
+    loading            = false;
+    attemptsRemaining  = 0;
+    targetEditor       = nullptr;
+    targetFile         = juce::File();
+    completionCallback = {};
+}
+
+void KontaktNkiLoader::finish (bool success, const std::string& message)
+{
+    stopTimer();
+    loading           = false;
+    attemptsRemaining = 0;
+    targetEditor      = nullptr;
+    targetFile        = juce::File();
+
+    auto cb = std::move (completionCallback);
+    completionCallback = {};
+    if (cb)
+        cb (success, message);
+}
+
+void KontaktNkiLoader::timerCallback()
+{
+    if (isDropping)
+        return;
+
+    // CRITICAL: Stop the timer BEFORE dispatching the synthetic drop because
+    // large Kontakt libraries open a modal Progress dialog that pumps a nested
+    // macOS run loop inside performDragOperation:.
+    stopTimer();
+
+    if (! loading)
+        return;
+
+    if (targetEditor == nullptr)
+    {
+        finish (false, "Plugin editor was closed before NKI could be dropped.");
+        return;
+    }
+
+    bool dropped = false;
+    {
+        const ScopedBoolGuard guard (isDropping);
+        dropped = trySyntheticDrop (targetEditor.getComponent(), targetFile);
+    }
+
+    // cancel() may have been called during a nested run loop inside performDragOperation:.
+    if (! loading)
+        return;
+
+    if (dropped)
+    {
+        finish (true, "Dropped " + targetFile.getFileName().toStdString());
+        return;
+    }
+
+    --attemptsRemaining;
+    if (attemptsRemaining <= 0)
+    {
+        finish (false, "Timed out waiting for Kontakt editor to accept NKI drop.");
+        return;
+    }
+
+    startTimer (kRetryDropDelayMs);
+}
+
+bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
+                               const juce::File&          nkiFile,
+                               int                        settleTimeoutMs,
+                               std::string&               errorOut,
+                               int                        dropTimeoutMs)
+{
+    errorOut.clear();
+
+    if (! nkiFile.existsAsFile())
+    {
+        errorOut = "Kontakt patch file does not exist: " + nkiFile.getFullPathName().toStdString();
+        return false;
+    }
+
+    if (! KontaktNkiLoader::isSyntheticDropSupported())
+    {
+        errorOut = "Kontakt NKI drag-and-drop is only supported on macOS and Windows.";
+        return false;
+    }
+
+    auto* messageManager = juce::MessageManager::getInstanceWithoutCreating();
+    if (messageManager == nullptr)
+    {
+        errorOut = "JUCE MessageManager is not initialized; cannot run Kontakt NKI drag-and-drop.";
+        return false;
+    }
+
+    const auto initialFingerprint = captureStateFingerprint (plugin);
+
+    juce::Component* editorComponent = plugin.getActiveEditor();
+    std::unique_ptr<TemporaryPluginEditorWindow> tempWindow;
+    if (editorComponent == nullptr)
+    {
+        auto* rawEditor = plugin.createEditorAndMakeActive();
+        if (rawEditor == nullptr)
+        {
+            errorOut = "Plugin did not provide an editor for Kontakt NKI drag-and-drop.";
+            return false;
+        }
+
+        // RAII window owns rawEditor and guarantees clean teardown on every exit path.
+        tempWindow = std::make_unique<TemporaryPluginEditorWindow> (
+            plugin.getName() + " — Loading " + nkiFile.getFileName(),
+            rawEditor);
+        editorComponent = tempWindow->getContentComponent();
+    }
+
+    KontaktNkiLoader loader;
+    bool             dropDone = false;
+    bool             dropOk   = false;
+    std::string      dropMsg;
+
+    loader.startLoading (editorComponent,
+                         nkiFile,
+                         [&] (bool ok, const std::string& msg)
+                         {
+                             dropDone = true;
+                             dropOk   = ok;
+                             dropMsg  = msg;
+                         });
+
+    const int effectiveDropTimeoutMs = std::max (500, dropTimeoutMs);
+    const auto dropDeadline = std::chrono::steady_clock::now()
+                              + std::chrono::milliseconds (effectiveDropTimeoutMs);
+
+    while (! dropDone && std::chrono::steady_clock::now() < dropDeadline)
+        KontaktNkiLoader::pumpDispatchLoopUntil (kDropPollStepMs);
+
+    if (! dropDone)
+    {
+        loader.cancel();
+        errorOut = "Timed out after " + std::to_string (effectiveDropTimeoutMs)
+                   + " ms waiting for Kontakt NKI drop.";
+        return false;
+    }
+
+    if (! dropOk)
+    {
+        errorOut = dropMsg.empty() ? "Kontakt NKI synthetic drop failed." : dropMsg;
+        return false;
+    }
+
+    // Wait for Kontakt to finish loading samples by polling plugin state
+    // until it has changed from the initial blank state and remained stable,
+    // or until a minimum fallback settle window elapses.
+    const int  effectiveSettleMs = std::max (kFallbackUnchangedMs, settleTimeoutMs);
+    const auto settleStart       = std::chrono::steady_clock::now();
+    const auto settleDeadline    = settleStart + std::chrono::milliseconds (effectiveSettleMs);
+
+    bool             stateChanged   = false;
+    StateFingerprint lastState      = initialFingerprint;
+    auto             lastChangeTime = settleStart;
+
+    while (std::chrono::steady_clock::now() < settleDeadline)
+    {
+        KontaktNkiLoader::pumpDispatchLoopUntil (kSettlePollStepMs);
+
+        const auto now = std::chrono::steady_clock::now();
+        const auto cur = captureStateFingerprint (plugin);
+
+        if (cur != initialFingerprint)
+            stateChanged = true;
+
+        if (cur != lastState)
+        {
+            lastState      = cur;
+            lastChangeTime = now;
+        }
+
+        if (stateChanged)
+        {
+            const auto stableMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                      now - lastChangeTime).count();
+            if (stableMs >= kStableAfterChangeMs)
+                break;
+        }
+        else
+        {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                       now - settleStart).count();
+            if (elapsedMs >= kFallbackUnchangedMs)
+                break;
+        }
+    }
+
+    return true;
+}
+
+}  // namespace vstdelayest::hosting

@@ -176,6 +176,8 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/hosting/PreviewAudioPlayer.cpp
   audio_plugin/hosting/HostedPluginManager.cpp
   audio_plugin/hosting/VstPresetLoader.cpp
+  audio_plugin/hosting/NksPresetLoader.cpp
+  audio_plugin/hosting/KontaktNkiLoader.cpp
   audio_plugin/measure/OfflineRenderer.cpp
   audio_plugin/measure/Features.cpp
   audio_plugin/measure/Cell.cpp
@@ -204,6 +206,13 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/audition/PhraseBuilder.cpp
   audio_plugin/audition/AuditionEngine.cpp
 )
+if(APPLE)
+  target_sources(vstdelayest_engine PRIVATE audio_plugin/hosting/KontaktNkiLoader.mm)
+  set_source_files_properties(audio_plugin/hosting/KontaktNkiLoader.mm
+    PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+else()
+  target_sources(vstdelayest_engine PRIVATE audio_plugin/hosting/KontaktNkiLoader_other.cpp)
+endif()
 set_target_properties(vstdelayest_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(vstdelayest_engine PUBLIC
   ${CMAKE_CURRENT_SOURCE_DIR}

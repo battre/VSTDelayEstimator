@@ -411,12 +411,19 @@ TEST (CliRunner, ValidateAndLoaderStubs)
                          "--id", "vst_preset_item" }, out, err), 0);
     EXPECT_EQ (err.str().find ("not yet implemented"), std::string::npos);
 
-    // kontakt_nki_dnd returns structured "not yet implemented" error
+    // kontakt_nki_dnd works in --dry-run (implemented in Phase 3) and reports a clear error
+    // when executed without articulations / patch file
+    out.str (""); err.str ("");
+    EXPECT_EQ (runCli ({ "run-one", tmp.dir.getChildFile ("proj_nki").getFullPathName().toStdString(),
+                         "--plan", planFile.getFullPathName().toStdString(),
+                         "--id", "nki_item", "--dry-run" }, out, err), 0);
+    EXPECT_NE (out.str().find ("kontakt_nki_dnd"), std::string::npos);
+
     out.str (""); err.str ("");
     EXPECT_NE (runCli ({ "run-one", tmp.dir.getChildFile ("proj_nki").getFullPathName().toStdString(),
                          "--plan", planFile.getFullPathName().toStdString(),
                          "--id", "nki_item" }, out, err), 0);
-    EXPECT_NE (err.str().find ("not yet implemented"), std::string::npos);
+    EXPECT_EQ (err.str().find ("not yet implemented"), std::string::npos);
 
     // needs_manual_prep skips cleanly with exit 0
     out.str (""); err.str ("");
