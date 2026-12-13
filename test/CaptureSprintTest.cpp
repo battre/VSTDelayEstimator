@@ -916,3 +916,85 @@ TEST (CaptureSprintSession, IgnoresCubaseDirectionsMapsInArtConductorAndPairedFo
     EXPECT_EQ (genFiles[0].getFileName(), "Cellos A.expressionmap");
     EXPECT_EQ (genFiles[1].getFileName(), "Horn D.expressionmap");
 }
+
+TEST (CaptureSprintSession, UpgradingDoneInstrumentFromSurveyToFullResetsStatusAndArticulations)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir = tmp.child ("maps");
+    mapsDir.createDirectory();
+    mapsDir.getChildFile ("Violins.plist").replaceWithText (R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Name</key><string>Violins</string>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>Name</key><string>Legato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>24</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>)xml");
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+
+    project::CreateSprintOptions opts;
+    opts.samplingProfile = schemas::SamplingProfile::Survey;
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (
+        mapsDir, outRoot, "Test Strings", planFile, err, opts)) << err;
+
+    // Capture in Survey mode so articulations/legato.yaml gets Survey overrides.
+    const std::string payload = "FAKE_STATE";
+    juce::MemoryBlock state (payload.data(), payload.size());
+    ASSERT_TRUE (session.captureCurrent (makeSyntheticPluginDesc(), state, 48000, 512, err)) << err;
+
+    const auto legFile = outRoot.getChildFile ("violins/articulations/legato.yaml");
+    ASSERT_TRUE (legFile.existsAsFile());
+    {
+        const auto leg = io::YamlIO::load (legFile).as<schemas::Articulation>();
+        EXPECT_TRUE (leg.repetitionsOverride.has_value());
+        EXPECT_EQ (*leg.repetitionsOverride, 2);
+        EXPECT_GT (leg.range.step, 3);
+        ASSERT_TRUE (leg.legato.has_value());
+        EXPECT_EQ (leg.legato->intervals.size(), 2u);
+    }
+
+    // Mark instrument Done on disk (simulating a completed Survey batch run) and reload.
+    {
+        auto diskPlan = schemas::loadBatchPlan (planFile);
+        diskPlan.instruments[0].status = schemas::BatchItemStatus::Done;
+        schemas::saveBatchPlan (planFile, diskPlan);
+    }
+
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+    session.setShowAll (true);
+    ASSERT_NE (session.currentInstrument(), nullptr);
+    EXPECT_EQ (session.currentInstrument()->status, schemas::BatchItemStatus::Done);
+
+    // Upgrade from Survey -> Full.
+    ASSERT_TRUE (session.setCurrentSamplingProfile (schemas::SamplingProfile::Full, err)) << err;
+
+    // 1. Status is automatically reset from Done -> Pending in batch_plan.yaml.
+    const auto reloadedPlan = schemas::loadBatchPlan (planFile);
+    EXPECT_EQ (reloadedPlan.instruments[0].samplingProfile, schemas::SamplingProfile::Full);
+    EXPECT_EQ (reloadedPlan.instruments[0].status, schemas::BatchItemStatus::Pending);
+
+    // 2. Existing articulation YAML is restored to Full defaults.
+    const auto legAfter = io::YamlIO::load (legFile).as<schemas::Articulation>();
+    EXPECT_FALSE (legAfter.velocitiesOverride.has_value());
+    EXPECT_FALSE (legAfter.repetitionsOverride.has_value());
+    EXPECT_FALSE (legAfter.warmupRepetitionsOverride.has_value());
+    EXPECT_EQ (legAfter.range.step, 3);
+    ASSERT_TRUE (legAfter.legato.has_value());
+    EXPECT_EQ (legAfter.legato->intervals, schemas::LegatoConfig {}.intervals);
+}

@@ -548,7 +548,12 @@ bool CaptureSprintSession::setCurrentSamplingProfile (schemas::SamplingProfile p
 
     const auto previousInst = *inst;
     inst->samplingProfile   = profile;
-    inst->lastUpdatedUtc    = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+    if (inst->status == schemas::BatchItemStatus::Done)
+    {
+        inst->status = schemas::BatchItemStatus::Pending;
+        inst->lastError.clear();
+    }
+    inst->lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
 
     if (loaded && planFile.getFullPathName().isNotEmpty())
     {
@@ -563,6 +568,49 @@ bool CaptureSprintSession::setCurrentSamplingProfile (schemas::SamplingProfile p
             return false;
         }
     }
+
+    // Update any existing articulation YAMLs in <project_dir>/articulations/ so
+    // upgrading Survey -> Full (or switching Full -> Survey) takes effect on
+    // the next run without stale downsampled overrides lingering on disk.
+    const auto projDir = resolveInstrumentProjectDir (*inst);
+    if (projDir.getChildFile ("project.yaml").existsAsFile())
+    {
+        try
+        {
+            const auto proj = ProjectIO::load (projDir);
+            for (const auto& artFile : proj.articulationFiles())
+            {
+                auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
+                if (profile == schemas::SamplingProfile::Full)
+                {
+                    if (! inst->velocities.empty())
+                        art.velocitiesOverride = inst->velocities;
+                    else
+                        art.velocitiesOverride.reset();
+
+                    art.repetitionsOverride.reset();
+                    art.warmupRepetitionsOverride.reset();
+                    art.range.step = inst->stepOverride > 0 ? inst->stepOverride : 3;
+
+                    if (art.type == schemas::ArticulationType::Legato && art.legato.has_value())
+                        art.legato->intervals = schemas::LegatoConfig {}.intervals;
+                }
+                else
+                {
+                    schemas::applySamplingProfile (art, schemas::SamplingProfile::Survey);
+                    if (inst->stepOverride > 0)
+                        art.range.step = inst->stepOverride;
+                }
+                io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+            }
+        }
+        catch (...)
+        {
+            // Non-fatal: batch_plan.yaml is already saved; individual articulation errors
+            // will surface on run.
+        }
+    }
+
     return true;
 }
 

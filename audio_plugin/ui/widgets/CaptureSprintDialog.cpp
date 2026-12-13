@@ -1177,6 +1177,8 @@ void CaptureSprintDialog::handlePriorityChanged()
 
 void CaptureSprintDialog::handleSamplingProfileChanged()
 {
+    const auto* before = session.currentInstrument();
+    const bool wasDone = (before != nullptr && before->status == schemas::BatchItemStatus::Done);
     const auto profile = (profileCombo.getSelectedId() == 2)
                              ? schemas::SamplingProfile::Survey
                              : schemas::SamplingProfile::Full;
@@ -1185,7 +1187,16 @@ void CaptureSprintDialog::handleSamplingProfileChanged()
     {
         setFeedback ("Failed to update sampling profile: " + juce::String (err), /*isError=*/true);
         syncUIFromSession();
+        return;
     }
+
+    if (wasDone)
+    {
+        setFeedback (juce::String ("Switched to ")
+                     + (profile == schemas::SamplingProfile::Full ? "Full" : "Survey")
+                     + app::utf8 (u8" — reset status to Pending so only this instrument re-runs."));
+    }
+    syncUIFromSession();
 }
 
 void CaptureSprintDialog::handleCc1OffForShortsToggled()
