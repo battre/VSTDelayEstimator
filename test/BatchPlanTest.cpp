@@ -1,0 +1,622 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include <gtest/gtest.h>
+
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <juce_core/juce_core.h>
+
+#include "../audio_plugin/io/YamlIO.h"
+#include "../audio_plugin/schemas/Articulation.h"
+#include "../audio_plugin/schemas/BatchPlan.h"
+#include "../audio_plugin/schemas/InstrumentSummary.h"
+#include "../cli/CliRunner.h"
+
+namespace
+{
+
+using namespace vstdelayest::schemas;
+using namespace vstdelayest::cli;
+
+struct ScopedTempDir
+{
+    juce::File dir;
+
+    explicit ScopedTempDir (const juce::String& prefix)
+    {
+#if JUCE_WINDOWS
+        const auto base = juce::File::getSpecialLocation (juce::File::tempDirectory);
+#else
+        const auto base = juce::File ("/tmp");
+#endif
+        dir = base.getNonexistentChildFile (prefix, "", false);
+        const auto r = dir.createDirectory();
+        EXPECT_TRUE (r.wasOk());
+    }
+
+    ~ScopedTempDir()
+    {
+        dir.deleteRecursively();
+    }
+};
+
+#if ! JUCE_WINDOWS
+juce::File writeExecutableScript (const juce::File& dir,
+                                  const juce::String& name,
+                                  const juce::String& body)
+{
+    const auto f = dir.getChildFile (name);
+    EXPECT_TRUE (f.replaceWithText (body, false, false, "\n"));
+    EXPECT_TRUE (f.setExecutePermission (true));
+    return f;
+}
+#endif
+
+// ── Enum conversions ──────────────────────────────────────────────────────────
+
+TEST (BatchPlanSchema, EnumRoundTrips)
+{
+    for (const auto l : { BatchLoaderType::SavedPatch,
+                          BatchLoaderType::VstPreset,
+                          BatchLoaderType::KontaktNkiDnd,
+                          BatchLoaderType::NeedsManualPrep })
+    {
+        EXPECT_EQ (batchLoaderTypeFromString (toString (l)), l);
+    }
+    EXPECT_EQ (batchLoaderTypeFromString ("unknown_loader"), std::nullopt);
+
+    for (const auto s : { BatchItemStatus::Pending,
+                          BatchItemStatus::NeedsPrep,
+                          BatchItemStatus::Running,
+                          BatchItemStatus::Done,
+                          BatchItemStatus::Failed,
+                          BatchItemStatus::Skipped })
+    {
+        EXPECT_EQ (batchItemStatusFromString (toString (s)), s);
+    }
+    EXPECT_EQ (batchItemStatusFromString ("bogus"), std::nullopt);
+
+    for (const auto p : { SamplingProfile::Full, SamplingProfile::Survey })
+        EXPECT_EQ (samplingProfileFromString (toString (p)), p);
+    EXPECT_EQ (samplingProfileFromString ("fast"), std::nullopt);
+}
+
+// ── BatchPlan YAML round-trip & validation ────────────────────────────────────
+
+TEST (BatchPlanSchema, YamlRoundTripAllFields)
+{
+    BatchPlan plan;
+    plan.schemaVersion     = 1;
+    plan.name              = "Orchestral Survey";
+    plan.outputRoot        = "/tmp/batch_projects";
+    plan.defaultTimeoutMin = 45;
+
+    BatchInstrument inst;
+    inst.id                  = "css_violins_1";
+    inst.library             = "Cinematic Studio Strings";
+    inst.instrument          = "Violins I";
+    inst.projectDir          = "css_violins_1";
+    inst.priority            = 1;
+    inst.status              = BatchItemStatus::Pending;
+    inst.pluginName          = "Kontakt 8";
+    inst.pluginFormat        = "VST3";
+    inst.pluginPath          = "/Library/Audio/Plug-Ins/VST3/Kontakt 8.vst3";
+    inst.loader              = BatchLoaderType::KontaktNkiDnd;
+    inst.patchPath           = "/Volumes/Samples/CSS/Violins I.nki";
+    inst.expressionMapPath   = "/Users/domi/Maps/CSS_Violins_1.expressionmap";
+    inst.articulationInclude = { "legato", "sustain*", "spiccato" };
+    inst.articulationExclude = { "*fx*", "bartok" };
+    inst.cc1OffForShorts     = false;
+    inst.velocities          = { 40, 80, 120 };
+    inst.cc1                 = { 40, 100 };
+    inst.cc11                = { 127 };
+    inst.stepOverride        = 4;
+    inst.samplingProfile     = SamplingProfile::Survey;
+    inst.probeRange          = true;
+    inst.probeRoundRobins    = false;
+    inst.probeDynamics       = true;
+    inst.setupNotes          = "Set legato speed to default; disable reverb.";
+    inst.lastRunDir          = "runs/2026-12-13T18-00-00Z";
+    inst.lastError           = "";
+    inst.lastDurationSec     = 123.5;
+    inst.lastUpdatedUtc      = "2026-12-13T18:02:03Z";
+
+    plan.instruments.push_back (inst);
+
+    const std::string yaml = batchPlanToYaml (plan);
+    const BatchPlan decoded = batchPlanFromYaml (yaml);
+    EXPECT_EQ (decoded, plan);
+
+    // Disk atomic round-trip
+    ScopedTempDir tmp ("vde_batch_plan_");
+    const auto file = tmp.dir.getChildFile ("batch_plan.yaml");
+    saveBatchPlan (file, plan);
+    EXPECT_EQ (loadBatchPlan (file), plan);
+}
+
+TEST (BatchPlanSchema, DefaultsAndInvalidYaml)
+{
+    const std::string minimalYaml = R"(
+instruments:
+  - id: test_inst
+    project_dir: ./proj
+)";
+    const auto plan = batchPlanFromYaml (minimalYaml);
+    EXPECT_EQ (plan.schemaVersion, 1);
+    EXPECT_EQ (plan.defaultTimeoutMin, 30);
+    ASSERT_EQ (plan.instruments.size(), 1u);
+    const auto& inst = plan.instruments[0];
+    EXPECT_EQ (inst.priority, 2);
+    EXPECT_EQ (inst.status, BatchItemStatus::Pending);
+    EXPECT_EQ (inst.loader, BatchLoaderType::SavedPatch);
+    EXPECT_EQ (inst.samplingProfile, SamplingProfile::Full);
+    EXPECT_TRUE (inst.cc1OffForShorts);
+    EXPECT_TRUE (inst.probeRange);
+    EXPECT_TRUE (inst.probeRoundRobins);
+    EXPECT_TRUE (inst.probeDynamics);
+
+    EXPECT_THROW ((void) batchPlanFromYaml ("not: [valid: yaml"), vstdelayest::io::YamlIOError);
+    EXPECT_THROW ((void) batchPlanFromYaml ("- just a list"), vstdelayest::io::YamlIOError);
+
+    const std::string badStatusYaml = R"(
+instruments:
+  - id: bad
+    project_dir: ./p
+    status: exploded
+)";
+    EXPECT_THROW ((void) batchPlanFromYaml (badStatusYaml), vstdelayest::io::YamlIOError);
+
+    // Explicit YAML null fields should safely use defaults rather than throwing.
+    const std::string nullFieldsYaml = R"(
+name:
+output_root: ~
+instruments:
+  - id: null_test
+    project_dir: ./p
+    setup_notes:
+    last_run_dir: ~
+    last_error: null
+    velocities:
+)";
+    const auto nullPlan = batchPlanFromYaml (nullFieldsYaml);
+    ASSERT_EQ (nullPlan.instruments.size(), 1u);
+    EXPECT_EQ (nullPlan.instruments[0].id, "null_test");
+    EXPECT_TRUE (nullPlan.instruments[0].lastError.empty());
+    EXPECT_TRUE (nullPlan.instruments[0].velocities.empty());
+
+    // Malformed scalar where a sequence is expected must fail decode.
+    const std::string badSeqYaml = R"(
+instruments:
+  - id: bad_seq
+    project_dir: ./p
+    velocities: 100
+)";
+    EXPECT_THROW ((void) batchPlanFromYaml (badSeqYaml), vstdelayest::io::YamlIOError);
+}
+
+TEST (BatchPlanSchema, ValidationCatchesErrors)
+{
+    BatchPlan plan;
+    plan.schemaVersion     = 0;
+    plan.defaultTimeoutMin = -5;
+
+    BatchInstrument a;
+    a.id         = "dup";
+    a.projectDir = "p1";
+    a.priority   = 5;
+    a.velocities = { 0, 128 };
+    a.cc1        = { -2 };
+    a.cc11       = { 200 };
+    plan.instruments.push_back (a);
+
+    BatchInstrument b;
+    b.id         = "dup";
+    b.projectDir = "";
+    b.priority   = 1;
+    plan.instruments.push_back (b);
+
+    const auto val = validateBatchPlan (plan);
+    EXPECT_FALSE (val.ok);
+    EXPECT_GE (val.errors.size(), 8u);
+}
+
+// ── InstrumentSummary YAML round-trip ─────────────────────────────────────────
+
+TEST (InstrumentSummarySchema, YamlRoundTrip)
+{
+    InstrumentSummary sum;
+    sum.schemaVersion = 1;
+    sum.id            = "css_violins_1";
+    sum.library       = "Cinematic Studio Strings";
+    sum.instrument    = "Violins I";
+    sum.status        = BatchItemStatus::Done;
+    sum.runDir        = "/tmp/proj/runs/2026-12-13";
+    sum.reportHtml    = "/tmp/proj/runs/2026-12-13/report.html";
+    sum.durationSec   = 87.25;
+    sum.pluginName    = "Kontakt 8";
+    sum.completedUtc  = "2026-12-13T18:10:00Z";
+
+    ArticulationSummary leg;
+    leg.name                    = "Legato";
+    leg.type                    = ArticulationType::Legato;
+    leg.detector                = "targeted_spectral_flux";
+    leg.medianMs                = 112.4;
+    leg.recommendedTrackDelayMs = -112;
+    leg.ciLowMs                 = 108.0;
+    leg.ciHighMs                = 117.5;
+    leg.iqrMs                   = 14.2;
+    leg.nValid                  = 46;
+    leg.nTotal                  = 48;
+    leg.upDownSpreadMs          = 12.5;
+    leg.meanYinConfidence       = 0.91;
+    leg.rrCount                 = 4;
+    leg.warnings                = { "Legato direction spread: 12.5 ms" };
+    sum.articulations.push_back (leg);
+
+    const auto yaml = instrumentSummaryToYaml (sum);
+    EXPECT_EQ (instrumentSummaryFromYaml (yaml), sum);
+
+    ScopedTempDir tmp ("vde_inst_sum_");
+    const auto file = tmp.dir.getChildFile ("summary.yaml");
+    saveInstrumentSummary (file, sum);
+    EXPECT_EQ (loadInstrumentSummary (file), sum);
+}
+
+// ── SamplingProfile & Articulation Filtering ──────────────────────────────────
+
+TEST (BatchPlanHelpers, ApplySamplingProfileSurveyVsFull)
+{
+    Articulation fullArt;
+    fullArt.name       = "Legato";
+    fullArt.type       = ArticulationType::Legato;
+    fullArt.range      = { 55, 91, 3 };
+    fullArt.legato     = LegatoConfig { 1000, { 2, 5, 7, 12 }, { LegatoDirection::Up, LegatoDirection::Down } };
+
+    Articulation copyForFull = fullArt;
+    applySamplingProfile (copyForFull, SamplingProfile::Full);
+    EXPECT_EQ (copyForFull, fullArt);
+
+    Articulation surveyArt = fullArt;
+    applySamplingProfile (surveyArt, SamplingProfile::Survey);
+    ASSERT_TRUE (surveyArt.velocitiesOverride.has_value());
+    EXPECT_EQ (surveyArt.velocitiesOverride->size(), 2u);
+    EXPECT_EQ (surveyArt.range.step, 18);  // span 36 / 2 = 18 -> 3 notes (55, 73, 91)
+    ASSERT_TRUE (surveyArt.repetitionsOverride.has_value());
+    EXPECT_LE (*surveyArt.repetitionsOverride, 3);
+    EXPECT_GE (*surveyArt.repetitionsOverride, 2);
+    ASSERT_TRUE (surveyArt.warmupRepetitionsOverride.has_value());
+    EXPECT_EQ (*surveyArt.warmupRepetitionsOverride, 1);
+    ASSERT_TRUE (surveyArt.legato.has_value());
+    EXPECT_EQ (surveyArt.legato->intervals.size(), 2u);
+}
+
+TEST (BatchPlanHelpers, ArticulationIncludeExcludeFiltering)
+{
+    EXPECT_TRUE (matchesArticulationFilters ("Legato Expressive", {}, {}));
+    EXPECT_TRUE (matchesArticulationFilters ("Legato Expressive", { "legato" }, {}));
+    EXPECT_FALSE (matchesArticulationFilters ("Spiccato", { "legato", "sustain" }, {}));
+    EXPECT_TRUE (matchesArticulationFilters ("Spiccato Short", { "*short" }, {}));
+    EXPECT_FALSE (matchesArticulationFilters ("Spiccato FX", { "spiccato" }, { "*fx*" }));
+    EXPECT_TRUE (matchesArticulationFilters ("Sustain Vib", { "sustain*" }, { "non-vib" }));
+    EXPECT_FALSE (matchesArticulationFilters ("Sustain Non-Vib", { "sustain*" }, { "non-vib" }));
+}
+
+// ── CLI Argument Parsing ──────────────────────────────────────────────────────
+
+TEST (CliRunner, ParseArgs)
+{
+    EXPECT_EQ (parseCliArgs ({}).command, CliCommand::Help);
+    EXPECT_EQ (parseCliArgs ({ "--help" }).command, CliCommand::Help);
+    EXPECT_EQ (parseCliArgs ({ "help" }).command, CliCommand::Help);
+
+    const auto val = parseCliArgs ({ "validate", "plan.yaml" });
+    EXPECT_EQ (val.command, CliCommand::Validate);
+    EXPECT_EQ (val.planPath, "plan.yaml");
+    EXPECT_EQ (parseCliArgs ({ "validate" }).command, CliCommand::Error);
+
+    const auto r1 = parseCliArgs ({ "run-one", "/tmp/p", "--plan", "b.yaml", "--id", "v1", "--dry-run", "--no-probe" });
+    EXPECT_EQ (r1.command, CliCommand::RunOne);
+    EXPECT_EQ (r1.projectDir, "/tmp/p");
+    EXPECT_EQ (r1.planPath, "b.yaml");
+    EXPECT_EQ (r1.instrumentId, "v1");
+    EXPECT_TRUE (r1.dryRun);
+    EXPECT_TRUE (r1.noProbe);
+
+    // --plan without --id is an error
+    EXPECT_EQ (parseCliArgs ({ "run-one", "/tmp/p", "--plan", "b.yaml" }).command, CliCommand::Error);
+
+    const auto rb = parseCliArgs ({ "run-batch", "b.yaml",
+                                    "--max-priority", "2",
+                                    "--retry-failed",
+                                    "--timeout-min", "15",
+                                    "--only", "a,b",
+                                    "--dry-run",
+                                    "--cli-bin", "/usr/local/bin/vstdelayest-cli" });
+    EXPECT_EQ (rb.command, CliCommand::RunBatch);
+    EXPECT_EQ (rb.planPath, "b.yaml");
+    EXPECT_EQ (rb.maxPriority, 2);
+    EXPECT_TRUE (rb.retryFailed);
+    EXPECT_EQ (rb.timeoutMin, 15);
+    EXPECT_EQ (rb.onlyIds, (std::vector<std::string> { "a", "b" }));
+    EXPECT_TRUE (rb.dryRun);
+    EXPECT_EQ (rb.cliBin, "/usr/local/bin/vstdelayest-cli");
+
+    EXPECT_EQ (parseCliArgs ({ "run-batch", "b.yaml", "--max-priority", "9" }).command, CliCommand::Error);
+    EXPECT_EQ (parseCliArgs ({ "run-batch", "b.yaml", "--timeout-min", "0" }).command, CliCommand::Error);
+    EXPECT_EQ (parseCliArgs ({ "unknown-cmd" }).command, CliCommand::Error);
+}
+
+// ── CLI validate & run-one loader handling ────────────────────────────────────
+
+TEST (CliRunner, ValidateAndLoaderStubs)
+{
+    ScopedTempDir tmp ("vde_cli_val_");
+    const auto planFile = tmp.dir.getChildFile ("batch_plan.yaml");
+
+    BatchPlan plan;
+    plan.name = "Loader Stub Test";
+
+    BatchInstrument p1;
+    p1.id         = "vst_preset_item";
+    p1.projectDir = "proj_vst";
+    p1.loader     = BatchLoaderType::VstPreset;
+    plan.instruments.push_back (p1);
+
+    BatchInstrument p2;
+    p2.id         = "nki_item";
+    p2.projectDir = "proj_nki";
+    p2.loader     = BatchLoaderType::KontaktNkiDnd;
+    plan.instruments.push_back (p2);
+
+    BatchInstrument p3;
+    p3.id         = "manual_item";
+    p3.projectDir = "proj_manual";
+    p3.loader     = BatchLoaderType::NeedsManualPrep;
+    p3.status     = BatchItemStatus::NeedsPrep;
+    plan.instruments.push_back (p3);
+
+    saveBatchPlan (planFile, plan);
+
+    std::ostringstream out, err;
+    EXPECT_EQ (runCli ({ "validate", planFile.getFullPathName().toStdString() }, out, err), 0);
+    EXPECT_NE (out.str().find ("Status: VALID"), std::string::npos);
+
+    // vstpreset returns structured "not yet implemented" error
+    out.str (""); err.str ("");
+    EXPECT_NE (runCli ({ "run-one", tmp.dir.getChildFile ("proj_vst").getFullPathName().toStdString(),
+                         "--plan", planFile.getFullPathName().toStdString(),
+                         "--id", "vst_preset_item" }, out, err), 0);
+    EXPECT_NE (err.str().find ("not yet implemented"), std::string::npos);
+
+    // kontakt_nki_dnd returns structured "not yet implemented" error
+    out.str (""); err.str ("");
+    EXPECT_NE (runCli ({ "run-one", tmp.dir.getChildFile ("proj_nki").getFullPathName().toStdString(),
+                         "--plan", planFile.getFullPathName().toStdString(),
+                         "--id", "nki_item" }, out, err), 0);
+    EXPECT_NE (err.str().find ("not yet implemented"), std::string::npos);
+
+    // needs_manual_prep skips cleanly with exit 0
+    out.str (""); err.str ("");
+    EXPECT_EQ (runCli ({ "run-one", tmp.dir.getChildFile ("proj_manual").getFullPathName().toStdString(),
+                         "--plan", planFile.getFullPathName().toStdString(),
+                         "--id", "manual_item" }, out, err), 0);
+    EXPECT_NE (out.str().find ("needs_manual_prep"), std::string::npos);
+}
+
+// ── run-batch Subprocess Orchestration, Resumability, & Watchdog Timeout ──────
+
+#if ! JUCE_WINDOWS
+TEST (CliRunner, RunBatchOrchestrationResumabilityAndWatchdog)
+{
+    ScopedTempDir tmp ("vde_cli_batch_");
+    const auto planFile = tmp.dir.getChildFile ("batch_plan.yaml");
+
+    // Mock CLI script:
+    //   - "ok_p1": succeeds and writes latest_summary.yaml
+    //   - "fail_once": fails first time (when marker missing), succeeds on retry
+    //   - "hang_item": sleeps 5s so watchdog kills it
+    //   - "low_prio_p3": succeeds (only runs when max-priority >= 3)
+    const auto markerFile = tmp.dir.getChildFile ("fail_once_ran");
+    const juce::String scriptBody =
+        "#!/bin/sh\n"
+        "PROJ_DIR=\"$2\"\n"
+        "ID=\"$6\"\n"
+        "mkdir -p \"$PROJ_DIR\"\n"
+        "if [ \"$ID\" = \"ok_p1\" ]; then\n"
+        "  printf 'schema_version: 1\\nid: ok_p1\\nstatus: done\\nrun_dir: %s/runs/r1\\nduration_sec: 0.1\\narticulations: []\\n' \"$PROJ_DIR\" > \"$PROJ_DIR/latest_summary.yaml\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$ID\" = \"fail_once\" ]; then\n"
+        "  if [ ! -f \"" + markerFile.getFullPathName() + "\" ]; then\n"
+        "    touch \"" + markerFile.getFullPathName() + "\"\n"
+        "    printf 'schema_version: 1\\nid: fail_once\\nstatus: failed\\nerror: Simulated plugin crash\\narticulations: []\\n' > \"$PROJ_DIR/latest_summary.yaml\"\n"
+        "    exit 1\n"
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"$ID\" = \"hang_item\" ]; then\n"
+        "  sleep 5\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n";
+
+    const auto mockBin = writeExecutableScript (tmp.dir, "mock_cli.sh", scriptBody);
+
+    BatchPlan plan;
+    plan.name       = "Orchestration Test";
+    plan.outputRoot = tmp.dir.getChildFile ("projects").getFullPathName().toStdString();
+
+    auto makeInst = [] (const std::string& id, int prio, BatchItemStatus status)
+    {
+        BatchInstrument bi;
+        bi.id         = id;
+        bi.projectDir = id;
+        bi.priority   = prio;
+        bi.status     = status;
+        return bi;
+    };
+
+    plan.instruments.push_back (makeInst ("already_done", 1, BatchItemStatus::Done));
+    plan.instruments.push_back (makeInst ("needs_prep_item", 1, BatchItemStatus::NeedsPrep));
+    plan.instruments.push_back (makeInst ("ok_p1", 1, BatchItemStatus::Pending));
+    plan.instruments.push_back (makeInst ("fail_once", 2, BatchItemStatus::Pending));
+    plan.instruments.push_back (makeInst ("hang_item", 2, BatchItemStatus::Pending));
+    plan.instruments.push_back (makeInst ("low_prio_p3", 3, BatchItemStatus::Pending));
+    saveBatchPlan (planFile, plan);
+
+    // Pass 1: --max-priority 2 --timeout-sec 0.5
+    std::ostringstream out1, err1;
+    const int rc1 = runCli ({ "run-batch", planFile.getFullPathName().toStdString(),
+                              "--max-priority", "2",
+                              "--timeout-sec", "0.5",
+                              "--cli-bin", mockBin.getFullPathName().toStdString() },
+                            out1, err1);
+    EXPECT_NE (rc1, 0);  // fail_once + hang_item failed
+
+    const auto afterPass1 = loadBatchPlan (planFile);
+    ASSERT_EQ (afterPass1.instruments.size(), 6u);
+    EXPECT_EQ (afterPass1.instruments[0].status, BatchItemStatus::Done);       // untouched
+    EXPECT_EQ (afterPass1.instruments[1].status, BatchItemStatus::NeedsPrep);  // skipped
+    EXPECT_EQ (afterPass1.instruments[2].status, BatchItemStatus::Done);       // ok_p1 succeeded
+    EXPECT_FALSE (afterPass1.instruments[2].lastRunDir.empty());
+    EXPECT_EQ (afterPass1.instruments[3].status, BatchItemStatus::Failed);     // fail_once failed
+    EXPECT_EQ (afterPass1.instruments[3].lastError, "Simulated plugin crash");
+    EXPECT_EQ (afterPass1.instruments[4].status, BatchItemStatus::Failed);     // hang_item timed out
+    EXPECT_NE (afterPass1.instruments[4].lastError.find ("Timed out"), std::string::npos);
+    EXPECT_EQ (afterPass1.instruments[5].status, BatchItemStatus::Pending);    // P3 skipped
+
+    // Pass 2: resume with --retry-failed --only fail_once,low_prio_p3
+    std::ostringstream out2, err2;
+    const int rc2 = runCli ({ "run-batch", planFile.getFullPathName().toStdString(),
+                              "--retry-failed",
+                              "--only", "fail_once,low_prio_p3",
+                              "--cli-bin", mockBin.getFullPathName().toStdString() },
+                            out2, err2);
+    EXPECT_EQ (rc2, 0);
+
+    const auto afterPass2 = loadBatchPlan (planFile);
+    EXPECT_EQ (afterPass2.instruments[3].status, BatchItemStatus::Done);       // fail_once recovered
+    EXPECT_TRUE (afterPass2.instruments[3].lastError.empty());
+    EXPECT_EQ (afterPass2.instruments[4].status, BatchItemStatus::Failed);     // hang_item untouched by --only
+    EXPECT_EQ (afterPass2.instruments[5].status, BatchItemStatus::Done);       // low_prio_p3 ran
+}
+
+TEST (CliRunner, RunBatchSignalCrashVerbosePipeDryRunAndResumeRunning)
+{
+    ScopedTempDir tmp ("vde_cli_edge_");
+    const auto planFile = tmp.dir.getChildFile ("batch_plan.yaml");
+
+    // Mock CLI script:
+    //   - "crash_sigabrt": kills itself with SIGABRT (tests WIFSIGNALED crash handling)
+    //   - "verbose_ok": writes ~256 KB to stdout & stderr (tests non-blocking pipe draining)
+    //   - "was_running": succeeds (tests resuming an item left in "running" after interruption)
+    const juce::String scriptBody =
+        "#!/bin/sh\n"
+        "PROJ_DIR=\"$2\"\n"
+        "ID=\"$6\"\n"
+        "mkdir -p \"$PROJ_DIR\"\n"
+        "if [ \"$ID\" = \"crash_sigabrt\" ]; then\n"
+        "  kill -ABRT $$\n"
+        "fi\n"
+        "if [ \"$ID\" = \"verbose_ok\" ]; then\n"
+        "  dd if=/dev/zero bs=4096 count=64 2>/dev/null | tr '\\0' 'A'\n"
+        "  printf 'schema_version: 1\\nid: verbose_ok\\nstatus: done\\nrun_dir: %s/runs/v1\\nduration_sec: 0.1\\narticulations: []\\n' \"$PROJ_DIR\" > \"$PROJ_DIR/latest_summary.yaml\"\n"
+        "  exit 0\n"
+        "fi\n"
+        "exit 0\n";
+
+    const auto mockBin = writeExecutableScript (tmp.dir, "mock_edge.sh", scriptBody);
+
+    BatchPlan plan;
+    plan.name       = "Edge Cases Test";
+    plan.outputRoot = tmp.dir.getChildFile ("projects").getFullPathName().toStdString();
+
+    BatchInstrument crashItem;
+    crashItem.id         = "crash_sigabrt";
+    crashItem.projectDir = "crash_sigabrt";
+    crashItem.priority   = 1;
+    crashItem.status     = BatchItemStatus::Pending;
+
+    BatchInstrument verboseItem;
+    verboseItem.id         = "verbose_ok";
+    verboseItem.projectDir = "verbose_ok";
+    verboseItem.priority   = 1;
+    verboseItem.status     = BatchItemStatus::Pending;
+
+    BatchInstrument runningItem;
+    runningItem.id         = "was_running";
+    runningItem.projectDir = "was_running";
+    runningItem.priority   = 1;
+    runningItem.status     = BatchItemStatus::Running;
+
+    BatchInstrument manualPending;
+    manualPending.id         = "manual_pending";
+    manualPending.projectDir = "manual_pending";
+    manualPending.priority   = 1;
+    manualPending.loader     = BatchLoaderType::NeedsManualPrep;
+    manualPending.status     = BatchItemStatus::Pending;
+
+    plan.instruments = { crashItem, verboseItem, runningItem, manualPending };
+    saveBatchPlan (planFile, plan);
+
+    // Pre-seed a stale latest_summary.yaml in crash_sigabrt to verify it is NOT
+    // inherited after the child crashes.
+    const auto crashProjDir = tmp.dir.getChildFile ("projects").getChildFile ("crash_sigabrt");
+    ASSERT_TRUE (crashProjDir.createDirectory().wasOk());
+    InstrumentSummary staleSum;
+    staleSum.id     = "crash_sigabrt";
+    staleSum.status = BatchItemStatus::Failed;
+    staleSum.error  = "STALE ERROR FROM OLD RUN";
+    saveInstrumentSummary (crashProjDir.getChildFile ("latest_summary.yaml"), staleSum);
+
+    // 1. --dry-run must NOT mutate batch_plan.yaml.
+    std::ostringstream dryOut, dryErr;
+    EXPECT_EQ (runCli ({ "run-batch", planFile.getFullPathName().toStdString(),
+                         "--dry-run",
+                         "--cli-bin", mockBin.getFullPathName().toStdString() },
+                       dryOut, dryErr), 0);
+    const auto afterDry = loadBatchPlan (planFile);
+    EXPECT_EQ (afterDry, plan);
+
+    // 2. Real run: crash_sigabrt must fail with signal error (NOT marked Done, NOT stale error),
+    //    verbose_ok must succeed without pipe deadlock, was_running must resume & succeed,
+    //    manual_pending must remain Pending (skipped as needs_prep).
+    std::ostringstream out, err;
+    const int rc = runCli ({ "run-batch", planFile.getFullPathName().toStdString(),
+                             "--timeout-sec", "5",
+                             "--cli-bin", mockBin.getFullPathName().toStdString() },
+                           out, err);
+    EXPECT_NE (rc, 0);
+
+    const auto afterRun = loadBatchPlan (planFile);
+    ASSERT_EQ (afterRun.instruments.size(), 4u);
+    EXPECT_EQ (afterRun.instruments[0].status, BatchItemStatus::Failed);
+    EXPECT_NE (afterRun.instruments[0].lastError.find ("crashed (signal"), std::string::npos);
+    EXPECT_EQ (afterRun.instruments[0].lastError.find ("STALE"), std::string::npos);
+
+    EXPECT_EQ (afterRun.instruments[1].status, BatchItemStatus::Done);
+    EXPECT_FALSE (afterRun.instruments[1].lastRunDir.empty());
+
+    EXPECT_EQ (afterRun.instruments[2].status, BatchItemStatus::Done);
+
+    EXPECT_EQ (afterRun.instruments[3].status, BatchItemStatus::Pending);
+}
+#endif
+
+}  // namespace

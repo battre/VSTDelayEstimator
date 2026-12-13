@@ -1,0 +1,101 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <juce_core/juce_core.h>
+
+#include "../io/YamlInclude.h"
+#include "Articulation.h"
+#include "BatchPlan.h"
+
+namespace vstdelayest::schemas
+{
+
+/** Per-articulation machine-readable summary emitted at the end of `run-one`
+ *  inside `summary.yaml` for downstream consumption by MasterReport (Phase 5). */
+struct ArticulationSummary
+{
+    std::string              name;
+    ArticulationType         type { ArticulationType::Sustain };
+    std::string              detector;
+    double                   medianMs                { 0.0 };
+    int                      recommendedTrackDelayMs { 0 };
+    double                   ciLowMs                 { 0.0 };
+    double                   ciHighMs                { 0.0 };
+    double                   iqrMs                   { 0.0 };
+    int                      nValid                  { 0 };
+    int                      nTotal                  { 0 };
+    std::optional<double>    upDownSpreadMs;
+    std::optional<double>    meanYinConfidence;
+    int                      rrCount                 { 0 };
+    std::vector<std::string> warnings;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+    friend bool operator== (const ArticulationSummary&, const ArticulationSummary&) = default;
+#pragma clang diagnostic pop
+};
+
+/** Machine-readable per-instrument summary (`summary.yaml` / `latest_summary.yaml`). */
+struct InstrumentSummary
+{
+    int                              schemaVersion { 1 };
+    std::string                      id;
+    std::string                      library;
+    std::string                      instrument;
+    BatchItemStatus                  status      { BatchItemStatus::Done };
+    std::string                      runDir;
+    std::string                      reportHtml;
+    double                           durationSec { 0.0 };
+    std::string                      pluginName;
+    std::string                      completedUtc;
+    std::string                      error;
+    std::vector<ArticulationSummary> articulations;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+    friend bool operator== (const InstrumentSummary&, const InstrumentSummary&) = default;
+#pragma clang diagnostic pop
+};
+
+[[nodiscard]] std::string instrumentSummaryToYaml (const InstrumentSummary& summary);
+[[nodiscard]] InstrumentSummary instrumentSummaryFromYaml (const std::string& yamlText);
+[[nodiscard]] InstrumentSummary loadInstrumentSummary (const juce::File& file);
+void saveInstrumentSummary (const juce::File& file, const InstrumentSummary& summary);
+
+}  // namespace vstdelayest::schemas
+
+namespace YAML
+{
+template<>
+struct convert<vstdelayest::schemas::ArticulationSummary>
+{
+    static Node encode (const vstdelayest::schemas::ArticulationSummary& rhs);
+    static bool decode (const Node& node, vstdelayest::schemas::ArticulationSummary& rhs);
+};
+
+template<>
+struct convert<vstdelayest::schemas::InstrumentSummary>
+{
+    static Node encode (const vstdelayest::schemas::InstrumentSummary& rhs);
+    static bool decode (const Node& node, vstdelayest::schemas::InstrumentSummary& rhs);
+};
+}  // namespace YAML

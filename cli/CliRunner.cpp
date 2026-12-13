@@ -1,0 +1,1619 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "CliRunner.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <iomanip>
+#include <map>
+#include <set>
+#include <sstream>
+#include <unordered_map>
+
+#if ! JUCE_WINDOWS
+#include <cerrno>
+#include <csignal>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#include "../audio_plugin/analysis/Aggregate.h"
+#include "../audio_plugin/analysis/AnalyzeSession.h"
+#include "../audio_plugin/analysis/HtmlReport.h"
+#include "../audio_plugin/analysis/Recommend.h"
+#include "../audio_plugin/check/RoundRobinCheck.h"
+#include "../audio_plugin/hosting/HostedPluginManager.h"
+#include "../audio_plugin/io/ExpressionMapIO.h"
+#include "../audio_plugin/io/YamlIO.h"
+#include "../audio_plugin/measure/Cell.h"
+#include "../audio_plugin/measure/DynamicsProber.h"
+#include "../audio_plugin/measure/MidiBuilders.h"
+#include "../audio_plugin/measure/Pipeline.h"
+#include "../audio_plugin/measure/RangeProber.h"
+#include "../audio_plugin/project/PluginLoader.h"
+#include "../audio_plugin/project/ProjectIO.h"
+#include "../audio_plugin/project/ProjectScaffold.h"
+#include "../audio_plugin/schemas/Articulation.h"
+#include "../audio_plugin/schemas/Manifest.h"
+#include "../audio_plugin/schemas/Plugin.h"
+
+namespace vstdelayest::cli
+{
+
+namespace
+{
+
+std::string nowUtcIso()
+{
+    return juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+}
+
+std::vector<std::string> splitCommaList (const std::string& csv)
+{
+    std::vector<std::string> out;
+    std::stringstream ss (csv);
+    std::string item;
+    while (std::getline (ss, item, ','))
+    {
+        if (! item.empty())
+            out.push_back (item);
+    }
+    return out;
+}
+
+bool parseIntStrict (const std::string& s, int& outVal)
+{
+    try
+    {
+        std::size_t idx = 0;
+        const int val = std::stoi (s, &idx);
+        if (idx != s.size())
+            return false;
+        outVal = val;
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+bool parseDoubleStrict (const std::string& s, double& outVal)
+{
+    try
+    {
+        std::size_t idx = 0;
+        const double val = std::stod (s, &idx);
+        if (idx != s.size() || ! std::isfinite (val))
+            return false;
+        outVal = val;
+        return true;
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+juce::File resolveRelativePath (const std::string& rawPath, const juce::File& baseDir)
+{
+    if (rawPath.empty())
+        return {};
+    const juce::String p (rawPath);
+    if (juce::File::isAbsolutePath (p))
+        return juce::File (p);
+    if (baseDir.getFullPathName().isNotEmpty())
+        return baseDir.getChildFile (p);
+    return juce::File::getCurrentWorkingDirectory().getChildFile (p);
+}
+
+juce::File makeUniqueRunDir (const project::Project& proj)
+{
+    const auto stamp = juce::Time::getCurrentTime().toISO8601 (true)
+                           .replaceCharacter (':', '-');
+    const auto runsDir = proj.root().getChildFile ("runs");
+    auto candidate = runsDir.getChildFile (stamp);
+    int suffix = 1;
+    while (candidate.exists())
+    {
+        candidate = runsDir.getChildFile (stamp + "_" + juce::String (suffix));
+        ++suffix;
+    }
+    return candidate;
+}
+
+std::string effectiveDetectorName (const schemas::Articulation& art)
+{
+    switch (art.type)
+    {
+        case schemas::ArticulationType::Short:
+            return art.shortOnset.has_value() ? art.shortOnset->kind
+                                              : std::string (schemas::kDefaultShortOnsetDetector);
+        case schemas::ArticulationType::Legato:
+            return art.legatoOnset.has_value() ? art.legatoOnset->kind
+                                               : std::string (schemas::kDefaultLegatoOnsetDetector);
+        case schemas::ArticulationType::Sustain:
+        case schemas::ArticulationType::Trill:
+        case schemas::ArticulationType::FromPrefix:
+            return art.sustainOnset.has_value() ? art.sustainOnset->kind
+                                                : std::string (schemas::kDefaultSustainOnsetDetector);
+    }
+    return schemas::kDefaultSustainOnsetDetector;
+}
+
+int pickSafeMidNote (int low, int high, const std::set<int>& excluded)
+{
+    const int mid = std::clamp ((low + high) / 2, 0, 127);
+    if (excluded.count (mid) == 0)
+        return mid;
+    for (int offset = 1; offset <= 24; ++offset)
+    {
+        if (mid + offset <= high && excluded.count (mid + offset) == 0)
+            return mid + offset;
+        if (mid - offset >= low && excluded.count (mid - offset) == 0)
+            return mid - offset;
+    }
+    return mid;
+}
+
+void writeFailureSummary (const juce::File&               projectDir,
+                          const schemas::BatchInstrument* batchInst,
+                          double                          durationSec,
+                          const std::string&              errorMsg)
+{
+    if (! projectDir.isDirectory())
+        return;
+
+    schemas::InstrumentSummary summary;
+    summary.status       = schemas::BatchItemStatus::Failed;
+    summary.durationSec  = durationSec;
+    summary.completedUtc = nowUtcIso();
+    summary.error        = errorMsg;
+    if (batchInst != nullptr)
+    {
+        summary.id         = batchInst->id;
+        summary.library    = batchInst->library;
+        summary.instrument = batchInst->instrument;
+        summary.pluginName = batchInst->pluginName;
+    }
+
+    try
+    {
+        schemas::saveInstrumentSummary (projectDir.getChildFile ("latest_summary.yaml"), summary);
+    }
+    catch (...)
+    {
+        // Best-effort failure summary persistence.
+    }
+}
+
+void importExpressionMapIfNeeded (project::Project&               project,
+                                  const schemas::BatchInstrument& batchInst,
+                                  const juce::File&               planDir,
+                                  std::set<int>&                  outKeyswitchNotes,
+                                  std::ostream&                   out)
+{
+    if (batchInst.expressionMapPath.empty())
+        return;
+
+    const auto exprFile = resolveRelativePath (batchInst.expressionMapPath, planDir);
+    const auto parsed = io::ExpressionMapIO::load (exprFile);
+    if (! parsed.ok())
+    {
+        throw std::runtime_error ("Failed to load expression map '"
+                                  + exprFile.getFullPathName().toStdString()
+                                  + "': " + parsed.errorMessage.toStdString());
+    }
+
+    outKeyswitchNotes = parsed.keyswitchNotes;
+
+    if (project.hasArticulations())
+    {
+        out << "[run-one] Project already has " << project.articulationFiles().size()
+            << " articulation(s); skipping expression map import.\n";
+        return;
+    }
+
+    const auto artsDir = project.root().getChildFile ("articulations");
+    if (! artsDir.exists())
+        artsDir.createDirectory();
+
+    std::set<std::string> usedFilenames;
+    int imported = 0;
+
+    for (const auto& slot : parsed.slots)
+    {
+        const std::string slotName = slot.name.toStdString();
+        if (! schemas::matchesArticulationFilters (slotName,
+                                                   batchInst.articulationInclude,
+                                                   batchInst.articulationExclude))
+            continue;
+
+        schemas::Articulation art;
+        art.name   = slotName;
+        art.type   = slot.suggestedType;
+        art.prefix = slot.prefix;
+        art.patch  = project.data().patchYaml;
+
+        if (art.type == schemas::ArticulationType::Legato)
+            art.legato = schemas::LegatoConfig {};
+        else if (art.type == schemas::ArticulationType::Trill)
+        {
+            schemas::LegatoConfig lc;
+            lc.intervals  = { 1, 2 };
+            lc.directions = { schemas::LegatoDirection::Up };
+            art.legato    = lc;
+        }
+
+        if (! batchInst.velocities.empty())
+            art.velocitiesOverride = batchInst.velocities;
+
+        const bool prefixSetsCc1 = measure::prefixSetsController (art.prefix, 1);
+        const bool shortCc1Off   = batchInst.cc1OffForShorts
+                                   && art.type == schemas::ArticulationType::Short;
+        if (prefixSetsCc1 || shortCc1Off)
+            art.cc1Override = std::vector<int> { -1 };
+        else if (! batchInst.cc1.empty())
+            art.cc1Override = batchInst.cc1;
+
+        if (! batchInst.cc11.empty())
+            art.cc11Override = batchInst.cc11;
+
+        schemas::applySamplingProfile (art, batchInst.samplingProfile);
+
+        if (batchInst.stepOverride > 0)
+            art.range.step = batchInst.stepOverride;
+
+        std::string baseKey = measure::sanitiseArticulationKey (art.name);
+        if (baseKey.empty())
+            baseKey = "articulation";
+        std::string fileKey = baseKey;
+        int suffix = 2;
+        while (! usedFilenames.insert (fileKey).second)
+            fileKey = baseKey + "_" + std::to_string (suffix++);
+
+        const auto artFile = artsDir.getChildFile (juce::String (fileKey) + ".yaml");
+        io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+        ++imported;
+    }
+
+    project.refresh();
+    project::ProjectIO::save (project);
+    out << "[run-one] Imported " << imported << " articulation(s) from expression map '"
+        << exprFile.getFileName().toStdString() << "'.\n";
+}
+
+struct SubprocessResult
+{
+    bool        started   { false };
+    bool        timedOut  { false };
+    bool        signaled  { false };
+    int         exitCode  { -1 };
+    int         signalNum { 0 };
+    std::string outputTail;
+};
+
+#if ! JUCE_WINDOWS
+void appendBoundedTail (std::string& tail, const char* data, std::size_t len, std::size_t maxBytes)
+{
+    if (len >= maxBytes)
+    {
+        tail.assign (data + (len - maxBytes), maxBytes);
+        return;
+    }
+    if (tail.size() + len > maxBytes)
+        tail.erase (0, tail.size() + len - maxBytes);
+    tail.append (data, len);
+}
+
+SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd, int timeoutMs)
+{
+    SubprocessResult res;
+    if (cmd.isEmpty())
+        return res;
+
+    // If the executable is a path (contains '/'), verify it exists before forking
+    // so we report a clean start failure instead of exit code 127.
+    const juce::String exe = cmd[0];
+    if (exe.containsChar ('/') && ! juce::File (exe).existsAsFile())
+        return res;
+
+    int pipefd[2] = { -1, -1 };
+    if (::pipe (pipefd) != 0)
+        return res;
+
+    std::vector<std::string> argStorage;
+    argStorage.reserve (static_cast<std::size_t> (cmd.size()));
+    for (const auto& s : cmd)
+        argStorage.push_back (s.toStdString());
+
+    std::vector<char*> argv;
+    argv.reserve (argStorage.size() + 1);
+    for (auto& s : argStorage)
+        argv.push_back (s.data());
+    argv.push_back (nullptr);
+
+    const pid_t pid = ::fork();
+    if (pid < 0)
+    {
+        ::close (pipefd[0]);
+        ::close (pipefd[1]);
+        return res;
+    }
+
+    if (pid == 0)
+    {
+        // Child process: redirect stdout & stderr to the pipe and exec.
+        ::close (pipefd[0]);
+        ::dup2 (pipefd[1], STDOUT_FILENO);
+        ::dup2 (pipefd[1], STDERR_FILENO);
+        ::close (pipefd[1]);
+
+        ::execvp (argv[0], argv.data());
+        ::_exit (127);
+    }
+
+    // Parent process: close write end, drain read end non-blockingly while
+    // monitoring both process exit and the watchdog deadline.
+    ::close (pipefd[1]);
+    res.started = true;
+
+    const int flags = ::fcntl (pipefd[0], F_GETFL, 0);
+    if (flags >= 0)
+        ::fcntl (pipefd[0], F_SETFL, flags | O_NONBLOCK);
+
+    constexpr std::size_t kMaxTailBytes = 8192;
+    char buf[4096];
+
+    auto drainPipe = [&] (bool& pipeEof)
+    {
+        for (;;)
+        {
+            const ssize_t n = ::read (pipefd[0], buf, sizeof (buf));
+            if (n > 0)
+            {
+                appendBoundedTail (res.outputTail, buf, static_cast<std::size_t> (n), kMaxTailBytes);
+            }
+            else if (n == 0)
+            {
+                pipeEof = true;
+                break;
+            }
+            else
+            {
+                if (errno == EINTR)
+                    continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK)
+                    break;
+                pipeEof = true;
+                break;
+            }
+        }
+    };
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds (timeoutMs);
+    int  status      = 0;
+    bool childReaped = false;
+    bool pipeEof     = false;
+
+    while (! childReaped)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now).count();
+
+        if (remainingMs <= 0)
+        {
+            res.timedOut = true;
+            ::kill (pid, SIGKILL);
+            while (::waitpid (pid, &status, 0) < 0 && errno == EINTR) {}
+            childReaped = true;
+            drainPipe (pipeEof);
+            break;
+        }
+
+        if (! pipeEof)
+        {
+            struct pollfd pfd {};
+            pfd.fd     = pipefd[0];
+            pfd.events = POLLIN;
+            const int sliceMs = static_cast<int> (std::min<int64_t> (remainingMs, 50));
+            const int pr = ::poll (&pfd, 1, std::max (1, sliceMs));
+            if (pr > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)))
+                drainPipe (pipeEof);
+        }
+        else
+        {
+            const int sleepMs = static_cast<int> (std::min<int64_t> (remainingMs, 20));
+            juce::Thread::sleep (std::max (1, sleepMs));
+        }
+
+        const pid_t w = ::waitpid (pid, &status, WNOHANG);
+        if (w == pid)
+        {
+            childReaped = true;
+            drainPipe (pipeEof);
+        }
+        else if (w < 0 && errno != EINTR)
+        {
+            break;
+        }
+    }
+
+    ::close (pipefd[0]);
+
+    if (! res.timedOut && childReaped)
+    {
+        if (WIFEXITED (status))
+        {
+            res.exitCode = WEXITSTATUS (status);
+        }
+        else if (WIFSIGNALED (status))
+        {
+            res.signaled  = true;
+            res.signalNum = WTERMSIG (status);
+        }
+    }
+
+    return res;
+}
+#else
+SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd, int timeoutMs)
+{
+    SubprocessResult res;
+    juce::ChildProcess child;
+    if (! child.start (cmd, 0))
+        return res;
+
+    res.started = true;
+    if (! child.waitForProcessToFinish (timeoutMs))
+    {
+        child.kill();
+        res.timedOut = true;
+        return res;
+    }
+
+    res.exitCode = static_cast<int> (child.getExitCode());
+    return res;
+}
+#endif
+
+}  // namespace
+
+CliArgs parseCliArgs (const std::vector<std::string>& args)
+{
+    CliArgs parsed;
+    if (args.empty())
+    {
+        parsed.command = CliCommand::Help;
+        return parsed;
+    }
+
+    const auto& cmd = args[0];
+    if (cmd == "--help" || cmd == "-h" || cmd == "help")
+    {
+        parsed.command = CliCommand::Help;
+        return parsed;
+    }
+
+    if (cmd == "validate")
+    {
+        if (args.size() != 2)
+        {
+            parsed.command      = CliCommand::Error;
+            parsed.errorMessage = "Usage: vstdelayest-cli validate <batch_plan.yaml>";
+            return parsed;
+        }
+        parsed.command  = CliCommand::Validate;
+        parsed.planPath = args[1];
+        return parsed;
+    }
+
+    if (cmd == "run-one")
+    {
+        parsed.command = CliCommand::RunOne;
+        if (args.size() < 2)
+        {
+            parsed.command      = CliCommand::Error;
+            parsed.errorMessage = "Usage: vstdelayest-cli run-one <project-dir> [--plan <batch_plan.yaml> --id <id>] [--dry-run] [--no-probe]";
+            return parsed;
+        }
+        parsed.projectDir = args[1];
+
+        for (std::size_t i = 2; i < args.size(); ++i)
+        {
+            const auto& flag = args[i];
+            if (flag == "--dry-run")
+            {
+                parsed.dryRun = true;
+            }
+            else if (flag == "--no-probe")
+            {
+                parsed.noProbe = true;
+            }
+            else if (flag == "--plan")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--plan requires a file path argument";
+                    return parsed;
+                }
+                parsed.planPath = args[++i];
+            }
+            else if (flag == "--id")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--id requires an instrument id argument";
+                    return parsed;
+                }
+                parsed.instrumentId = args[++i];
+            }
+            else
+            {
+                parsed.command      = CliCommand::Error;
+                parsed.errorMessage = "Unknown run-one option: " + flag;
+                return parsed;
+            }
+        }
+
+        if (parsed.planPath.empty() != parsed.instrumentId.empty())
+        {
+            parsed.command      = CliCommand::Error;
+            parsed.errorMessage = "--plan and --id must be provided together";
+            return parsed;
+        }
+        return parsed;
+    }
+
+    if (cmd == "run-batch")
+    {
+        parsed.command = CliCommand::RunBatch;
+        if (args.size() < 2)
+        {
+            parsed.command      = CliCommand::Error;
+            parsed.errorMessage = "Usage: vstdelayest-cli run-batch <batch_plan.yaml> [options]";
+            return parsed;
+        }
+        parsed.planPath = args[1];
+
+        for (std::size_t i = 2; i < args.size(); ++i)
+        {
+            const auto& flag = args[i];
+            if (flag == "--retry-failed")
+            {
+                parsed.retryFailed = true;
+            }
+            else if (flag == "--dry-run")
+            {
+                parsed.dryRun = true;
+            }
+            else if (flag == "--no-probe")
+            {
+                parsed.noProbe = true;
+            }
+            else if (flag == "--max-priority")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--max-priority requires an integer (1..4)";
+                    return parsed;
+                }
+                int val = 0;
+                if (! parseIntStrict (args[++i], val) || val < 1 || val > 4)
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--max-priority must be an integer in 1..4";
+                    return parsed;
+                }
+                parsed.maxPriority = val;
+            }
+            else if (flag == "--timeout-min")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--timeout-min requires a positive integer";
+                    return parsed;
+                }
+                int val = 0;
+                if (! parseIntStrict (args[++i], val) || val <= 0)
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--timeout-min must be a positive integer";
+                    return parsed;
+                }
+                parsed.timeoutMin = val;
+            }
+            else if (flag == "--timeout-sec")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--timeout-sec requires a positive number";
+                    return parsed;
+                }
+                double val = 0.0;
+                if (! parseDoubleStrict (args[++i], val) || val <= 0.0)
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--timeout-sec must be a positive number";
+                    return parsed;
+                }
+                parsed.timeoutSec = val;
+            }
+            else if (flag == "--only")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--only requires a comma-separated list of ids";
+                    return parsed;
+                }
+                parsed.onlyIds = splitCommaList (args[++i]);
+                if (parsed.onlyIds.empty())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--only list must not be empty";
+                    return parsed;
+                }
+            }
+            else if (flag == "--cli-bin")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--cli-bin requires an executable path";
+                    return parsed;
+                }
+                parsed.cliBin = args[++i];
+            }
+            else
+            {
+                parsed.command      = CliCommand::Error;
+                parsed.errorMessage = "Unknown run-batch option: " + flag;
+                return parsed;
+            }
+        }
+        return parsed;
+    }
+
+    parsed.command      = CliCommand::Error;
+    parsed.errorMessage = "Unknown command: " + cmd;
+    return parsed;
+}
+
+void printUsage (std::ostream& out)
+{
+    out << "vstdelayest-cli — Headless VST Delay Estimator & Crash-Proof Batch Runner\n\n"
+        << "Usage:\n"
+        << "  vstdelayest-cli --help | help\n"
+        << "  vstdelayest-cli validate <batch_plan.yaml>\n"
+        << "  vstdelayest-cli run-one <project-dir> [--plan <batch_plan.yaml> --id <id>] [--dry-run] [--no-probe]\n"
+        << "  vstdelayest-cli run-batch <batch_plan.yaml> [--max-priority N] [--retry-failed]\n"
+        << "                            [--timeout-min M] [--only id1,id2] [--dry-run]\n"
+        << "                            [--no-probe] [--cli-bin <path>]\n";
+}
+
+juce::File resolveProjectDir (const schemas::BatchPlan&       plan,
+                              const schemas::BatchInstrument& inst,
+                              const juce::File&               planFile)
+{
+    const juce::String raw (inst.projectDir);
+    if (juce::File::isAbsolutePath (raw))
+        return juce::File (raw);
+
+    const auto planDir = planFile.getParentDirectory();
+    if (! plan.outputRoot.empty())
+    {
+        const auto root = resolveRelativePath (plan.outputRoot, planDir);
+        return root.getChildFile (raw);
+    }
+    return planDir.getChildFile (raw);
+}
+
+schemas::InstrumentSummary analyzeAndSummarizeRun (
+    project::Project&               project,
+    const juce::File&               runDir,
+    const schemas::BatchInstrument* batchInst,
+    double                          durationSec,
+    const juce::File&               reportHtml,
+    const std::string&              pluginName)
+{
+    schemas::InstrumentSummary summary;
+    summary.status       = schemas::BatchItemStatus::Done;
+    summary.runDir       = runDir.getFullPathName().toStdString();
+    summary.reportHtml   = reportHtml.getFullPathName().toStdString();
+    summary.durationSec  = durationSec;
+    summary.pluginName   = pluginName;
+    summary.completedUtc = nowUtcIso();
+
+    if (batchInst != nullptr)
+    {
+        summary.id         = batchInst->id;
+        summary.library    = batchInst->library;
+        summary.instrument = batchInst->instrument;
+        if (summary.pluginName.empty())
+            summary.pluginName = batchInst->pluginName;
+    }
+    else
+    {
+        summary.id         = project.root().getFileName().toStdString();
+        summary.instrument = project.data().name;
+    }
+
+    const auto manifestFile = runDir.getChildFile ("manifest.yaml");
+    if (! manifestFile.existsAsFile())
+        throw std::runtime_error ("manifest.yaml not found in "
+                                  + runDir.getFullPathName().toStdString());
+
+    const auto manifest = io::YamlIO::load (manifestFile).as<schemas::Manifest>();
+
+    struct ArtEntry
+    {
+        juce::File            file;
+        schemas::Articulation art;
+    };
+
+    std::vector<std::string>                  orderedKeys;
+    std::unordered_map<std::string, ArtEntry> byKey;
+
+    for (const auto& f : project.articulationFiles())
+    {
+        try
+        {
+            auto art = io::YamlIO::load (f).as<schemas::Articulation>();
+            if (art.name.empty())
+                art.name = f.getFileNameWithoutExtension().toStdString();
+            const auto key = measure::sanitiseArticulationKey (art.name);
+            if (byKey.find (key) == byKey.end())
+                orderedKeys.push_back (key);
+            byKey[key] = ArtEntry { f, std::move (art) };
+        }
+        catch (...)
+        {
+            // Skip unreadable articulation YAML
+        }
+    }
+
+    std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> samplesByKey;
+    std::unordered_map<std::string, int>                                       totalCellsByKey;
+    std::unordered_map<std::string, std::vector<double>>                       yinConfByKey;
+
+    for (const auto& cell : manifest.cells)
+    {
+        const auto parsed = measure::parseCellId (cell.cellId);
+        if (! parsed.has_value() || parsed->warmup)
+            continue;
+
+        const auto artIt = byKey.find (parsed->articulationKey);
+        if (artIt == byKey.end())
+            continue;
+
+        ++totalCellsByKey[parsed->articulationKey];
+
+        if (cell.status != schemas::CellStatus::Done)
+            continue;
+
+        const auto featPath = runDir.getChildFile (cell.featuresPath);
+        const auto metrics = analysis::readCellFeatures (featPath);
+        if (! metrics.has_value() || analysis::isSilentCell (*metrics))
+            continue;
+
+        const auto val = analysis::pickPrimaryMetric (artIt->second.art, *metrics);
+        if (! val.has_value())
+            continue;
+
+        analysis::ArticulationSample sample;
+        sample.velocity                  = parsed->velocity;
+        sample.ms                        = *val;
+        sample.midiNote                  = parsed->note;
+        sample.startMidiNote             = parsed->startNote;
+        sample.cc1                       = parsed->cc1;
+        sample.cc11                      = parsed->cc11;
+        sample.postAttackPitchConfidence = metrics->postAttackPitchConfidence;
+        sample.timeToSilenceMs           = metrics->timeToSilenceMs;
+
+        if (metrics->postAttackPitchConfidence.has_value())
+            yinConfByKey[parsed->articulationKey].push_back (*metrics->postAttackPitchConfidence);
+
+        samplesByKey[parsed->articulationKey].push_back (sample);
+    }
+
+    for (const auto& key : orderedKeys)
+    {
+        const auto& entry = byKey.at (key);
+        schemas::ArticulationSummary as;
+        as.name     = entry.art.name;
+        as.type     = entry.art.type;
+        as.detector = effectiveDetectorName (entry.art);
+        as.nTotal   = totalCellsByKey[key];
+        if (entry.art.roundRobin.has_value())
+            as.rrCount = entry.art.roundRobin->count;
+
+        if (const auto confIt = yinConfByKey.find (key);
+            confIt != yinConfByKey.end() && ! confIt->second.empty())
+        {
+            double sum = 0.0;
+            for (const double c : confIt->second)
+                sum += c;
+            as.meanYinConfidence = sum / static_cast<double> (confIt->second.size());
+        }
+
+        const auto it = samplesByKey.find (key);
+        if (it != samplesByKey.end() && ! it->second.empty())
+        {
+            const auto agg = analysis::aggregateArticulationSamples (it->second);
+            const auto rec = analysis::computeRecommendation (agg, {}, entry.art.type);
+
+            as.medianMs                = agg.overallMedianMs;
+            as.recommendedTrackDelayMs = rec.recommendedTrackDelayMs;
+            as.ciLowMs                 = rec.ci95LowMs;
+            as.ciHighMs                = rec.ci95HighMs;
+            as.iqrMs                   = agg.overallIqrMs();
+            as.nValid                  = agg.totalN;
+            as.warnings                = rec.warnings;
+
+            for (const auto& w : agg.axisSpreadWarnings)
+            {
+                if (w.axis == "legato_direction")
+                {
+                    as.upDownSpreadMs = w.spreadMs;
+                    break;
+                }
+            }
+
+            if (as.nValid > 0)
+            {
+                try
+                {
+                    analysis::writeBackRecommendation (entry.file, rec);
+                }
+                catch (...)
+                {
+                    as.warnings.push_back ("Failed to write recommendation back to articulation YAML");
+                }
+            }
+        }
+
+        summary.articulations.push_back (std::move (as));
+    }
+
+    return summary;
+}
+
+int runValidate (const juce::File& planFile, std::ostream& out, std::ostream& err)
+{
+    schemas::BatchPlan plan;
+    try
+    {
+        plan = schemas::loadBatchPlan (planFile);
+    }
+    catch (const std::exception& e)
+    {
+        err << "Validation failed: " << e.what() << "\n";
+        return 1;
+    }
+
+    const auto val = schemas::validateBatchPlan (plan);
+
+    std::map<schemas::BatchItemStatus, int> byStatus;
+    std::map<int, int>                      byPriority;
+    for (const auto& inst : plan.instruments)
+    {
+        ++byStatus[inst.status];
+        ++byPriority[inst.priority];
+    }
+
+    out << "Batch Plan: " << (plan.name.empty() ? planFile.getFileName().toStdString() : plan.name)
+        << " (schema v" << plan.schemaVersion << ", " << plan.instruments.size() << " instrument(s))\n";
+
+    out << "By status:\n";
+    for (const auto st : { schemas::BatchItemStatus::Pending,
+                           schemas::BatchItemStatus::NeedsPrep,
+                           schemas::BatchItemStatus::Running,
+                           schemas::BatchItemStatus::Done,
+                           schemas::BatchItemStatus::Failed,
+                           schemas::BatchItemStatus::Skipped })
+    {
+        if (const auto count = byStatus[st]; count > 0)
+            out << "  " << std::setw (12) << std::left << schemas::toString (st) << count << "\n";
+    }
+
+    out << "By priority:\n";
+    for (const auto& [prio, count] : byPriority)
+        out << "  P" << prio << ": " << count << "\n";
+
+    for (const auto& w : val.warnings)
+        out << "Warning: " << w << "\n";
+
+    if (! val.ok)
+    {
+        for (const auto& e : val.errors)
+            err << "Error: " << e << "\n";
+        return 1;
+    }
+
+    out << "Status: VALID\n";
+    return 0;
+}
+
+int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
+{
+    const auto startClock = std::chrono::steady_clock::now();
+    auto elapsedSec = [&] () -> double
+    {
+        const auto now = std::chrono::steady_clock::now();
+        return std::chrono::duration<double> (now - startClock).count();
+    };
+
+    const juce::File projectDir = resolveRelativePath (args.projectDir,
+                                                       juce::File::getCurrentWorkingDirectory());
+
+    std::optional<schemas::BatchPlan>       plan;
+    const schemas::BatchInstrument*         batchInst = nullptr;
+    juce::File                              planDir   = juce::File::getCurrentWorkingDirectory();
+
+    if (! args.planPath.empty())
+    {
+        const auto planFile = resolveRelativePath (args.planPath,
+                                                   juce::File::getCurrentWorkingDirectory());
+        planDir = planFile.getParentDirectory();
+        try
+        {
+            plan = schemas::loadBatchPlan (planFile);
+        }
+        catch (const std::exception& e)
+        {
+            err << "[run-one] Failed to load batch plan: " << e.what() << "\n";
+            return 1;
+        }
+
+        for (const auto& inst : plan->instruments)
+        {
+            if (inst.id == args.instrumentId)
+            {
+                batchInst = &inst;
+                break;
+            }
+        }
+        if (batchInst == nullptr)
+        {
+            err << "[run-one] Instrument id '" << args.instrumentId << "' not found in plan.\n";
+            return 1;
+        }
+    }
+
+    // Check loader support before doing any heavy work.
+    if (batchInst != nullptr)
+    {
+        switch (batchInst->loader)
+        {
+            case schemas::BatchLoaderType::NeedsManualPrep:
+                out << "[run-one] Skipping '" << batchInst->id
+                    << "': loader is needs_manual_prep (manual patch capture required).\n";
+                return 0;
+            case schemas::BatchLoaderType::VstPreset:
+            {
+                const std::string msg = "Loader 'vstpreset' is not yet implemented (planned for Phase 2).";
+                err << "[run-one] Error (" << batchInst->id << "): " << msg << "\n";
+                writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+                return 2;
+            }
+            case schemas::BatchLoaderType::KontaktNkiDnd:
+            {
+                const std::string msg = "Loader 'kontakt_nki_dnd' is not yet implemented (planned for Phase 3).";
+                err << "[run-one] Error (" << batchInst->id << "): " << msg << "\n";
+                writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+                return 2;
+            }
+            case schemas::BatchLoaderType::SavedPatch:
+                break;
+        }
+    }
+
+    // Dry-run mode: validate setup and exit cleanly without loading any plugin.
+    if (args.dryRun)
+    {
+        out << "[run-one] DRY RUN for "
+            << (batchInst != nullptr ? batchInst->id : projectDir.getFileName().toStdString())
+            << " at " << projectDir.getFullPathName().toStdString() << "\n";
+        if (batchInst != nullptr)
+        {
+            out << "  library:    " << batchInst->library << "\n"
+                << "  instrument: " << batchInst->instrument << "\n"
+                << "  loader:     " << schemas::toString (batchInst->loader) << "\n"
+                << "  profile:    " << schemas::toString (batchInst->samplingProfile) << "\n";
+        }
+        return 0;
+    }
+
+    // Load or initialize project.
+    std::optional<project::Project> proj;
+    try
+    {
+        if (projectDir.getChildFile ("project.yaml").existsAsFile())
+        {
+            proj = project::ProjectIO::load (projectDir);
+        }
+        else if (batchInst != nullptr)
+        {
+            const std::string projName = ! batchInst->instrument.empty()
+                                             ? batchInst->instrument
+                                             : batchInst->id;
+            proj = project::ProjectScaffold::create (projectDir, projName);
+        }
+        else
+        {
+            const std::string msg = "project.yaml not found in "
+                                    + projectDir.getFullPathName().toStdString();
+            err << "[run-one] Error: " << msg << "\n";
+            return 1;
+        }
+    }
+    catch (const std::exception& e)
+    {
+        const std::string msg = std::string ("Failed to load/create project: ") + e.what();
+        err << "[run-one] Error: " << msg << "\n";
+        writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+        return 1;
+    }
+
+    // If batchInst provides pluginPath / patchPath and the project doesn't yet have them, wire them in.
+    if (batchInst != nullptr)
+    {
+        if (! proj->hasPlugin() && ! batchInst->pluginPath.empty())
+        {
+            schemas::Plugin p;
+            p.name = batchInst->pluginName.empty() ? batchInst->id : batchInst->pluginName;
+            p.path = batchInst->pluginPath;
+            io::YamlIO::saveAtomic (proj->root().getChildFile ("plugin.yaml"), YAML::Node (p));
+            proj->data().pluginYaml = "plugin.yaml";
+            project::ProjectIO::save (*proj);
+        }
+        if (! proj->hasPatch() && ! batchInst->patchPath.empty())
+        {
+            const auto patchFile = resolveRelativePath (batchInst->patchPath, planDir);
+            if (patchFile.existsAsFile())
+            {
+                const auto rel = patchFile.getRelativePathFrom (proj->root()).toStdString();
+                proj->data().patchYaml = rel;
+                project::ProjectIO::save (*proj);
+            }
+        }
+    }
+
+    // Import expression map if configured and project has no articulations yet.
+    std::set<int> keyswitchNotes;
+    if (batchInst != nullptr)
+    {
+        try
+        {
+            importExpressionMapIfNeeded (*proj, *batchInst, planDir, keyswitchNotes, out);
+        }
+        catch (const std::exception& e)
+        {
+            const std::string msg = e.what();
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+    }
+
+    if (! proj->hasArticulations())
+    {
+        const std::string msg = "Project has no articulations to measure.";
+        err << "[run-one] Error: " << msg << "\n";
+        writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+        return 1;
+    }
+
+    // Load plugin & patch.
+    hosting::HostedPluginManager manager;
+    out << "[run-one] Loading plugin and patch...\n";
+    const auto restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
+    if (! restore.pluginLoaded || restore.pluginId == 0)
+    {
+        const std::string msg = "Plugin load failed: " + restore.errorMessage.toStdString();
+        err << "[run-one] Error: " << msg << "\n";
+        writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+        return 1;
+    }
+
+    const std::string pluginName = restore.description.name.toStdString();
+    out << "[run-one] Loaded plugin '" << pluginName
+        << "' (patch applied: " << (restore.patchApplied ? "yes" : "no") << ").\n";
+
+    const int sampleRate = static_cast<int> (manager.getCurrentSampleRate());
+    const int blockSize  = manager.getCurrentBlockSize();
+
+    // Load articulations and run probes (Range, RR, Dynamics) when enabled.
+    const bool doRangeProbe    = ! args.noProbe && (batchInst == nullptr || batchInst->probeRange);
+    const bool doRrProbe       = ! args.noProbe && (batchInst == nullptr || batchInst->probeRoundRobins);
+    const bool doDynamicsProbe = ! args.noProbe && (batchInst == nullptr || batchInst->probeDynamics);
+
+    std::vector<schemas::Articulation> articulations;
+    const auto runDir = makeUniqueRunDir (*proj);
+    try
+    {
+        for (const auto& artFile : proj->articulationFiles())
+        {
+            auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
+            if (art.name.empty())
+                art.name = artFile.getFileNameWithoutExtension().toStdString();
+
+            if (batchInst != nullptr
+                && ! schemas::matchesArticulationFilters (art.name,
+                                                          batchInst->articulationInclude,
+                                                          batchInst->articulationExclude))
+            {
+                continue;
+            }
+
+            bool modified = false;
+
+            if (doRangeProbe)
+            {
+                out << "[run-one] Probing range for '" << art.name << "'...\n";
+                measure::RangeProber::Options ropts;
+                ropts.sampleRate    = sampleRate;
+                ropts.blockSize     = std::max (64, blockSize);
+                ropts.excludedNotes = keyswitchNotes;
+                const auto r = measure::RangeProber::probe (manager, restore.pluginId, art, ropts);
+                if (r.found)
+                {
+                    art.range.low  = r.low;
+                    art.range.high = r.high;
+                    art.range.step = r.step;
+                    modified = true;
+                    out << "  range: " << art.range.low << ".." << art.range.high
+                        << " (step " << art.range.step << ")\n";
+                }
+            }
+
+            if (batchInst != nullptr)
+            {
+                if (batchInst->samplingProfile == schemas::SamplingProfile::Survey)
+                    schemas::applySamplingProfile (art, schemas::SamplingProfile::Survey);
+                if (batchInst->stepOverride > 0)
+                    art.range.step = batchInst->stepOverride;
+            }
+
+            if (doRrProbe)
+            {
+                out << "[run-one] Probing round-robins for '" << art.name << "'...\n";
+                try
+                {
+                    check::RoundRobinCheck::Options rrOpts;
+                    rrOpts.sampleRate = sampleRate;
+                    rrOpts.blockSize  = blockSize;
+                    const int probeNote = pickSafeMidNote (art.range.low, art.range.high, keyswitchNotes);
+                    const auto rr = check::RoundRobinCheck::run (
+                        manager, restore.pluginId, art, probeNote, 100, rrOpts);
+
+                    schemas::RoundRobinReport report;
+                    report.count               = rr.variantCount;
+                    report.ordering            = check::RoundRobinCheck::orderingToString (rr.ordering);
+                    report.hitsProbed          = rr.hitsProbed;
+                    report.strikes             = rr.strikes;
+                    report.hitMaxWithoutStrike = rr.hitMaxWithoutStrike;
+                    report.lastProbedAt        = nowUtcIso();
+                    art.roundRobin             = report;
+
+                    if (! art.repetitionsOverride.has_value()
+                        && (batchInst == nullptr
+                            || batchInst->samplingProfile == schemas::SamplingProfile::Full))
+                    {
+                        art.repetitionsOverride = rr.suggestedRepetitions;
+                    }
+                    modified = true;
+                    out << "  RR: " << rr.variantCount << " (" << report.ordering << ")\n";
+                }
+                catch (const std::exception& e)
+                {
+                    out << "  RR probe warning: " << e.what() << "\n";
+                }
+            }
+
+            if (doDynamicsProbe)
+            {
+                const auto& effVels = art.velocitiesOverride.has_value()
+                                          ? *art.velocitiesOverride
+                                          : proj->data().measurementDefaults.velocities;
+                const auto& effCc1  = art.cc1Override.has_value()
+                                          ? *art.cc1Override
+                                          : proj->data().measurementDefaults.cc1Values;
+
+                const bool canProbeVel = effVels.size() > 1;
+                const bool canProbeCc1 = effCc1.size() > 1
+                                         && std::none_of (effCc1.begin(), effCc1.end(),
+                                                          [] (int v) { return v < 0; });
+
+                if (canProbeVel || canProbeCc1)
+                {
+                    out << "[run-one] Probing dynamics sensitivity for '" << art.name << "'...\n";
+                    measure::DynamicsProber::Options dopts;
+                    dopts.sampleRate      = sampleRate;
+                    dopts.blockSize       = std::max (64, blockSize);
+                    dopts.velocities      = effVels;
+                    dopts.cc1Values       = effCc1;
+                    dopts.probeVelocity   = canProbeVel;
+                    dopts.probeCc1        = canProbeCc1;
+                    dopts.excludedNotes   = keyswitchNotes;
+                    if (art.roundRobin.has_value())
+                        dopts.roundRobinCount = art.roundRobin->count;
+
+                    const auto dr = measure::DynamicsProber::probe (manager, restore.pluginId, art, dopts);
+                    if (dr.velocityProbed && ! dr.velocitySensitive && effVels.size() > 1)
+                    {
+                        art.velocitiesOverride = std::vector<int> { effVels[effVels.size() / 2] };
+                        modified = true;
+                        out << "  pruned velocity axis to single value: "
+                            << art.velocitiesOverride->front() << "\n";
+                    }
+                    if (dr.cc1Probed && ! dr.cc1Sensitive && effCc1.size() > 1)
+                    {
+                        art.cc1Override = std::vector<int> { effCc1[effCc1.size() / 2] };
+                        modified = true;
+                        out << "  pruned CC1 axis to single value: "
+                            << art.cc1Override->front() << "\n";
+                    }
+                }
+            }
+
+            if (modified)
+                io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+
+            articulations.push_back (std::move (art));
+        }
+
+        if (articulations.empty())
+        {
+            manager.unloadPlugin (restore.pluginId);
+            const std::string msg = "No articulations matched include/exclude filters.";
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        // Run headless measurement pipeline.
+        measure::Pipeline::Settings settings;
+        settings.outDir              = runDir;
+        settings.articulations       = std::move (articulations);
+        settings.measurementDefaults = proj->data().measurementDefaults;
+        settings.pluginId            = restore.pluginId;
+        settings.sampleRate          = sampleRate;
+        settings.blockSize           = blockSize;
+        settings.pluginName          = pluginName;
+        settings.pluginVersion       = restore.description.version.toStdString();
+        settings.pluginPath          = restore.description.fileOrIdentifier.toStdString();
+
+        measure::Pipeline pipeline (std::move (settings), manager);
+        const int totalCells = static_cast<int> (pipeline.cells().size());
+        int completedCells = 0;
+        pipeline.onCellComplete = [&] (const std::string& cellId, schemas::CellStatus status)
+        {
+            ++completedCells;
+            if (completedCells == 1 || completedCells == totalCells || completedCells % 25 == 0
+                || status == schemas::CellStatus::Failed)
+            {
+                out << "[run-one] Cell " << completedCells << "/" << totalCells
+                    << " (" << cellId << "): " << schemas::toString (status) << "\n";
+            }
+        };
+
+        out << "[run-one] Starting measurement (" << totalCells << " cells) into "
+            << runDir.getFullPathName().toStdString() << "...\n";
+        pipeline.runSynchronously();
+        manager.unloadPlugin (restore.pluginId);
+    }
+    catch (const std::exception& e)
+    {
+        manager.unloadPlugin (restore.pluginId);
+        const std::string msg = std::string ("Measurement failed: ") + e.what();
+        err << "[run-one] Error: " << msg << "\n";
+        writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+        return 1;
+    }
+
+    // Analyze, generate HTML report, and emit summary.yaml + latest_summary.yaml.
+    try
+    {
+        const auto reportFile = runDir.getChildFile ("report.html");
+        const auto htmlRes = analysis::writeHtmlReport (*proj, runDir, reportFile);
+        if (! htmlRes.ok)
+            out << "[run-one] Warning: HTML report generation failed: "
+                << htmlRes.errorMessage.toStdString() << "\n";
+
+        const auto summary = analyzeAndSummarizeRun (
+            *proj, runDir, batchInst, elapsedSec(), reportFile, pluginName);
+
+        schemas::saveInstrumentSummary (runDir.getChildFile ("summary.yaml"), summary);
+        schemas::saveInstrumentSummary (proj->root().getChildFile ("latest_summary.yaml"), summary);
+
+        proj->data().lastRunDir = runDir.getRelativePathFrom (proj->root()).toStdString();
+        if (htmlRes.ok)
+            proj->data().lastReport = reportFile.getRelativePathFrom (proj->root()).toStdString();
+        project::ProjectIO::save (*proj);
+
+        out << "[run-one] Done in " << std::fixed << std::setprecision (1) << summary.durationSec
+            << "s (" << summary.articulations.size() << " articulation(s) summarized).\n";
+        return 0;
+    }
+    catch (const std::exception& e)
+    {
+        const std::string msg = std::string ("Analysis failed: ") + e.what();
+        err << "[run-one] Error: " << msg << "\n";
+        writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+        return 1;
+    }
+}
+
+int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
+{
+    const auto planFile = resolveRelativePath (args.planPath,
+                                               juce::File::getCurrentWorkingDirectory());
+    schemas::BatchPlan plan;
+    try
+    {
+        plan = schemas::loadBatchPlan (planFile);
+    }
+    catch (const std::exception& e)
+    {
+        err << "[run-batch] Failed to load batch plan: " << e.what() << "\n";
+        return 1;
+    }
+
+    const auto val = schemas::validateBatchPlan (plan);
+    if (! val.ok)
+    {
+        for (const auto& e : val.errors)
+            err << "[run-batch] Plan validation error: " << e << "\n";
+        return 1;
+    }
+
+    const std::set<std::string> onlySet (args.onlyIds.begin(), args.onlyIds.end());
+
+    const juce::String cliBin = args.cliBin.empty()
+                                    ? juce::File::getSpecialLocation (juce::File::currentExecutableFile)
+                                          .getFullPathName()
+                                    : juce::String (args.cliBin);
+
+    const double timeoutSec = args.timeoutSec.has_value()
+                                  ? *args.timeoutSec
+                                  : static_cast<double> (args.timeoutMin.value_or (plan.defaultTimeoutMin)) * 60.0;
+    const int timeoutMs = std::max (100, static_cast<int> (std::lround (timeoutSec * 1000.0)));
+
+    int ranDone      = 0;
+    int ranFailed    = 0;
+    int skippedDone  = 0;
+    int skippedOther = 0;
+    int needsPrep    = 0;
+
+    for (auto& inst : plan.instruments)
+    {
+        if (! onlySet.empty() && onlySet.count (inst.id) == 0)
+            continue;
+
+        if (inst.status == schemas::BatchItemStatus::Done)
+        {
+            ++skippedDone;
+            continue;
+        }
+        if (inst.status == schemas::BatchItemStatus::NeedsPrep
+            || inst.loader == schemas::BatchLoaderType::NeedsManualPrep)
+        {
+            ++needsPrep;
+            continue;
+        }
+        if (inst.status == schemas::BatchItemStatus::Skipped)
+        {
+            ++skippedOther;
+            continue;
+        }
+        if (inst.status == schemas::BatchItemStatus::Failed && ! args.retryFailed)
+        {
+            ++skippedOther;
+            continue;
+        }
+        if (inst.priority > args.maxPriority)
+        {
+            ++skippedOther;
+            continue;
+        }
+
+        const auto projDir = resolveProjectDir (plan, inst, planFile);
+        if (args.dryRun)
+        {
+            out << "[run-batch] DRY RUN: would run '" << inst.id << "' (P" << inst.priority
+                << ", loader=" << schemas::toString (inst.loader) << ") -> "
+                << projDir.getFullPathName().toStdString() << "\n";
+            ++ranDone;
+            continue;
+        }
+
+        out << "[run-batch] Starting '" << inst.id << "' (P" << inst.priority << ") -> "
+            << projDir.getFullPathName().toStdString() << "\n";
+
+        inst.status         = schemas::BatchItemStatus::Running;
+        inst.lastError.clear();
+        inst.lastUpdatedUtc = nowUtcIso();
+        schemas::saveBatchPlan (planFile, plan);
+
+        // Remove any stale latest_summary.yaml from an earlier attempt so a
+        // crash or early failure cannot inherit outdated metadata.
+        const auto latestSummary = projDir.getChildFile ("latest_summary.yaml");
+        if (latestSummary.existsAsFile())
+            latestSummary.deleteFile();
+
+        juce::StringArray cmd;
+        cmd.add (cliBin);
+        cmd.add ("run-one");
+        cmd.add (projDir.getFullPathName());
+        cmd.add ("--plan");
+        cmd.add (planFile.getFullPathName());
+        cmd.add ("--id");
+        cmd.add (juce::String (inst.id));
+        if (args.noProbe)
+            cmd.add ("--no-probe");
+
+        const auto itemStart = std::chrono::steady_clock::now();
+        const auto subRes = runSubprocessWithWatchdog (cmd, timeoutMs);
+        const double durSec = std::chrono::duration<double> (
+                                  std::chrono::steady_clock::now() - itemStart).count();
+        inst.lastDurationSec = durSec;
+        inst.lastUpdatedUtc  = nowUtcIso();
+
+        if (! subRes.started)
+        {
+            inst.status    = schemas::BatchItemStatus::Failed;
+            inst.lastError = "Failed to spawn child process: " + cliBin.toStdString();
+            schemas::saveBatchPlan (planFile, plan);
+            err << "[run-batch] Failed to start child for '" << inst.id << "'.\n";
+            ++ranFailed;
+            continue;
+        }
+
+        if (subRes.timedOut)
+        {
+            inst.status = schemas::BatchItemStatus::Failed;
+            if (args.timeoutSec.has_value())
+            {
+                std::ostringstream oss;
+                oss << "Timed out after " << std::fixed << std::setprecision (1)
+                    << *args.timeoutSec << " seconds";
+                inst.lastError = oss.str();
+            }
+            else
+            {
+                const int mins = args.timeoutMin.value_or (plan.defaultTimeoutMin);
+                inst.lastError = "Timed out after " + std::to_string (mins) + " minutes";
+            }
+            schemas::saveBatchPlan (planFile, plan);
+            err << "[run-batch] '" << inst.id << "': " << inst.lastError << "\n";
+            ++ranFailed;
+            continue;
+        }
+
+        if (! subRes.signaled && subRes.exitCode == 0)
+        {
+            inst.status = schemas::BatchItemStatus::Done;
+            inst.lastError.clear();
+
+            if (latestSummary.existsAsFile())
+            {
+                try
+                {
+                    const auto sum = schemas::loadInstrumentSummary (latestSummary);
+                    if (! sum.runDir.empty())
+                        inst.lastRunDir = sum.runDir;
+                }
+                catch (...)
+                {
+                    // Non-fatal: summary metadata is optional
+                }
+            }
+
+            schemas::saveBatchPlan (planFile, plan);
+            out << "[run-batch] Completed '" << inst.id << "' in "
+                << std::fixed << std::setprecision (1) << durSec << "s.\n";
+            ++ranDone;
+        }
+        else
+        {
+            inst.status = schemas::BatchItemStatus::Failed;
+            if (subRes.signaled)
+            {
+#if ! JUCE_WINDOWS
+                const char* sigName = ::strsignal (subRes.signalNum);
+                inst.lastError = "Child process crashed (signal " + std::to_string (subRes.signalNum)
+                                 + (sigName != nullptr ? (std::string (": ") + sigName) : std::string ())
+                                 + ")";
+#else
+                inst.lastError = "Child process crashed (signal " + std::to_string (subRes.signalNum) + ")";
+#endif
+            }
+            else
+            {
+                inst.lastError = "Child process exited with code " + std::to_string (subRes.exitCode);
+            }
+
+            if (latestSummary.existsAsFile())
+            {
+                try
+                {
+                    const auto sum = schemas::loadInstrumentSummary (latestSummary);
+                    if (! sum.error.empty())
+                        inst.lastError = sum.error;
+                }
+                catch (...)
+                {
+                    // Keep exit-code / signal error message
+                }
+            }
+
+            schemas::saveBatchPlan (planFile, plan);
+            err << "[run-batch] Failed '" << inst.id << "': " << inst.lastError << "\n";
+            ++ranFailed;
+        }
+    }
+
+    out << "\nBatch Summary:\n"
+        << "  done (this run): " << ranDone << "\n"
+        << "  failed:          " << ranFailed << "\n"
+        << "  already done:    " << skippedDone << "\n"
+        << "  needs_prep:      " << needsPrep << "\n"
+        << "  skipped:         " << skippedOther << "\n";
+
+    return ranFailed == 0 ? 0 : 1;
+}
+
+int runCli (const std::vector<std::string>& args, std::ostream& out, std::ostream& err)
+{
+    const auto parsed = parseCliArgs (args);
+    switch (parsed.command)
+    {
+        case CliCommand::Help:
+            printUsage (out);
+            return 0;
+
+        case CliCommand::Error:
+            err << "Error: " << parsed.errorMessage << "\n\n";
+            printUsage (err);
+            return 1;
+
+        case CliCommand::Validate:
+            return runValidate (resolveRelativePath (parsed.planPath,
+                                                     juce::File::getCurrentWorkingDirectory()),
+                                out, err);
+
+        case CliCommand::RunOne:
+            return runOne (parsed, out, err);
+
+        case CliCommand::RunBatch:
+            return runBatch (parsed, out, err);
+    }
+    return 1;
+}
+
+}  // namespace vstdelayest::cli

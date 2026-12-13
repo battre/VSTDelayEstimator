@@ -1,0 +1,107 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+#include <iosfwd>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <juce_core/juce_core.h>
+
+#include "../audio_plugin/project/Project.h"
+#include "../audio_plugin/schemas/BatchPlan.h"
+#include "../audio_plugin/schemas/InstrumentSummary.h"
+
+namespace vstdelayest::cli
+{
+
+enum class CliCommand
+{
+    Help,
+    Validate,
+    RunOne,
+    RunBatch,
+    Error
+};
+
+struct CliArgs
+{
+    CliCommand               command      { CliCommand::Help };
+    std::string              errorMessage;
+
+    // validate / run-batch / optional run-one
+    std::string              planPath;
+
+    // run-one
+    std::string              projectDir;
+    std::string              instrumentId;
+    bool                     dryRun       { false };
+    bool                     noProbe      { false };
+
+    // run-batch
+    int                      maxPriority  { 4 };
+    bool                     retryFailed  { false };
+    std::optional<int>       timeoutMin;
+    std::optional<double>    timeoutSec;   ///< optional sub-minute timeout (useful for tests)
+    std::vector<std::string> onlyIds;
+    std::string              cliBin;
+};
+
+/** Parse argv-style tokens (excluding argv[0]). */
+[[nodiscard]] CliArgs parseCliArgs (const std::vector<std::string>& args);
+
+/** Print CLI usage help text. */
+void printUsage (std::ostream& out);
+
+/** Resolve a batch instrument's project directory relative to plan.outputRoot
+ *  (if non-empty) or the plan file's parent directory. */
+[[nodiscard]] juce::File resolveProjectDir (const schemas::BatchPlan&       plan,
+                                            const schemas::BatchInstrument& inst,
+                                            const juce::File&               planFile);
+
+/** Analyze a completed run directory for @a project, write recommendations back
+ *  to articulation YAMLs, and construct an `InstrumentSummary`. */
+[[nodiscard]] schemas::InstrumentSummary analyzeAndSummarizeRun (
+    project::Project&               project,
+    const juce::File&               runDir,
+    const schemas::BatchInstrument* batchInst,
+    double                          durationSec,
+    const juce::File&               reportHtml,
+    const std::string&              pluginName);
+
+/** `vstdelayest-cli validate <batch_plan.yaml>` */
+[[nodiscard]] int runValidate (const juce::File& planFile,
+                               std::ostream&     out,
+                               std::ostream&     err);
+
+/** `vstdelayest-cli run-one <project-dir> [--plan <plan> --id <id>] [--dry-run] [--no-probe]` */
+[[nodiscard]] int runOne (const CliArgs& args,
+                          std::ostream&  out,
+                          std::ostream&  err);
+
+/** `vstdelayest-cli run-batch <batch_plan.yaml> [options]` */
+[[nodiscard]] int runBatch (const CliArgs& args,
+                            std::ostream&  out,
+                            std::ostream&  err);
+
+/** Top-level CLI dispatcher taking args excluding argv[0]. */
+[[nodiscard]] int runCli (const std::vector<std::string>& args,
+                          std::ostream&                   out,
+                          std::ostream&                   err);
+
+}  // namespace vstdelayest::cli

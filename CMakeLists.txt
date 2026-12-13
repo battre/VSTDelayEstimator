@@ -157,6 +157,8 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/schemas/Articulation.cpp
   audio_plugin/schemas/Manifest.cpp
   audio_plugin/schemas/Project.cpp
+  audio_plugin/schemas/BatchPlan.cpp
+  audio_plugin/schemas/InstrumentSummary.cpp
   audio_plugin/io/YamlIO.cpp
   audio_plugin/io/AudioIO.cpp
   audio_plugin/io/ExpressionMapIO.cpp
@@ -282,6 +284,40 @@ target_link_libraries(VSTDelayEstimator
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
+
+# ── CLI library & executable ──────────────────────────────────────────────────
+
+add_library(vstdelayest_cli_lib STATIC
+  cli/CliRunner.cpp
+)
+set_target_properties(vstdelayest_cli_lib PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(vstdelayest_cli_lib PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/cli
+)
+target_compile_options(vstdelayest_cli_lib PRIVATE ${PROJECT_WARNINGS_CXX})
+target_link_libraries(vstdelayest_cli_lib PUBLIC
+  vstdelayest_engine
+)
+
+add_executable(vstdelayest-cli
+  cli/main.cpp
+)
+set_target_properties(vstdelayest-cli PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/cli"
+)
+target_compile_options(vstdelayest-cli PRIVATE ${PROJECT_WARNINGS_CXX})
+target_link_libraries(vstdelayest-cli PRIVATE
+  vstdelayest_cli_lib
+)
+if(APPLE)
+  target_link_libraries(vstdelayest-cli PRIVATE
+    "-framework CoreAudioKit"
+    "-framework AudioUnit"
+    "-framework AudioToolbox"
+    "-framework CoreAudio"
+  )
+endif()
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
 

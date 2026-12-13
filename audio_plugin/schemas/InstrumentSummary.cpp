@@ -1,0 +1,227 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "InstrumentSummary.h"
+
+#include "../io/YamlIO.h"
+
+namespace vstdelayest::schemas
+{
+
+std::string instrumentSummaryToYaml (const InstrumentSummary& summary)
+{
+    YAML::Emitter emitter;
+    emitter << YAML::Node (summary);
+    if (! emitter.good())
+        throw io::YamlIOError ("instrumentSummaryToYaml: emitter failed: " + emitter.GetLastError());
+    return std::string (emitter.c_str(), emitter.size());
+}
+
+InstrumentSummary instrumentSummaryFromYaml (const std::string& yamlText)
+{
+    try
+    {
+        const auto node = YAML::Load (yamlText);
+        if (! node || ! node.IsMap())
+            throw io::YamlIOError ("instrumentSummaryFromYaml: root node must be a YAML map");
+        return node.as<InstrumentSummary>();
+    }
+    catch (const io::YamlIOError&)
+    {
+        throw;
+    }
+    catch (const YAML::Exception& e)
+    {
+        throw io::YamlIOError (std::string ("instrumentSummaryFromYaml: parse error: ") + e.what());
+    }
+}
+
+InstrumentSummary loadInstrumentSummary (const juce::File& file)
+{
+    const auto node = io::YamlIO::load (file);
+    try
+    {
+        if (! node || ! node.IsMap())
+            throw io::YamlIOError ("loadInstrumentSummary: root node must be a YAML map in "
+                                   + file.getFullPathName().toStdString());
+        return node.as<InstrumentSummary>();
+    }
+    catch (const io::YamlIOError&)
+    {
+        throw;
+    }
+    catch (const YAML::Exception& e)
+    {
+        throw io::YamlIOError ("loadInstrumentSummary: decode error in "
+                               + file.getFullPathName().toStdString() + ": " + e.what());
+    }
+}
+
+void saveInstrumentSummary (const juce::File& file, const InstrumentSummary& summary)
+{
+    io::YamlIO::saveAtomic (file, YAML::Node (summary));
+}
+
+}  // namespace vstdelayest::schemas
+
+namespace YAML
+{
+
+using vstdelayest::schemas::ArticulationSummary;
+using vstdelayest::schemas::InstrumentSummary;
+
+Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
+{
+    Node node (NodeType::Map);
+    node["name"]                       = rhs.name;
+    node["type"]                       = std::string (vstdelayest::schemas::toString (rhs.type));
+    if (! rhs.detector.empty())
+        node["detector"]               = rhs.detector;
+    node["median_ms"]                  = rhs.medianMs;
+    node["recommended_track_delay_ms"] = rhs.recommendedTrackDelayMs;
+    node["ci_low_ms"]                  = rhs.ciLowMs;
+    node["ci_high_ms"]                 = rhs.ciHighMs;
+    node["iqr_ms"]                     = rhs.iqrMs;
+    node["n_valid"]                    = rhs.nValid;
+    node["n_total"]                    = rhs.nTotal;
+    if (rhs.upDownSpreadMs.has_value())
+        node["up_down_spread_ms"]      = *rhs.upDownSpreadMs;
+    if (rhs.meanYinConfidence.has_value())
+        node["mean_yin_confidence"]    = *rhs.meanYinConfidence;
+    if (rhs.rrCount > 0)
+        node["rr_count"]               = rhs.rrCount;
+    if (! rhs.warnings.empty())
+    {
+        Node seq (NodeType::Sequence);
+        for (const auto& w : rhs.warnings)
+            seq.push_back (w);
+        node["warnings"] = seq;
+    }
+    return node;
+}
+
+bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary& rhs)
+{
+    if (! node.IsMap())
+        return false;
+
+    rhs = {};
+
+    auto present = [&] (const char* key) -> Node
+    {
+        auto n = node[key];
+        return (n && ! n.IsNull()) ? n : Node (NodeType::Undefined);
+    };
+
+    if (const auto n = present ("name")) rhs.name = n.as<std::string>();
+    if (const auto n = present ("type"))
+    {
+        const auto parsed = vstdelayest::schemas::articulationTypeFromString (n.as<std::string>());
+        if (! parsed.has_value())
+            return false;
+        rhs.type = *parsed;
+    }
+    if (const auto n = present ("detector"))                   rhs.detector                = n.as<std::string>();
+    if (const auto n = present ("median_ms"))                  rhs.medianMs                = n.as<double>();
+    if (const auto n = present ("recommended_track_delay_ms")) rhs.recommendedTrackDelayMs = n.as<int>();
+    if (const auto n = present ("ci_low_ms"))                  rhs.ciLowMs                 = n.as<double>();
+    if (const auto n = present ("ci_high_ms"))                 rhs.ciHighMs                = n.as<double>();
+    if (const auto n = present ("iqr_ms"))                     rhs.iqrMs                   = n.as<double>();
+    if (const auto n = present ("n_valid"))                    rhs.nValid                  = n.as<int>();
+    if (const auto n = present ("n_total"))                    rhs.nTotal                  = n.as<int>();
+    if (const auto n = present ("up_down_spread_ms"))          rhs.upDownSpreadMs          = n.as<double>();
+    if (const auto n = present ("mean_yin_confidence"))        rhs.meanYinConfidence       = n.as<double>();
+    if (const auto n = present ("rr_count"))                   rhs.rrCount                 = n.as<int>();
+
+    if (const auto warns = present ("warnings"))
+    {
+        if (! warns.IsSequence())
+            return false;
+        rhs.warnings.reserve (warns.size());
+        for (const auto& w : warns)
+            rhs.warnings.push_back (w.as<std::string>());
+    }
+
+    return true;
+}
+
+Node convert<InstrumentSummary>::encode (const InstrumentSummary& rhs)
+{
+    Node node (NodeType::Map);
+    node["schema_version"] = rhs.schemaVersion;
+    if (! rhs.id.empty())           node["id"]            = rhs.id;
+    if (! rhs.library.empty())      node["library"]       = rhs.library;
+    if (! rhs.instrument.empty())   node["instrument"]    = rhs.instrument;
+    node["status"]         = std::string (vstdelayest::schemas::toString (rhs.status));
+    if (! rhs.runDir.empty())       node["run_dir"]       = rhs.runDir;
+    if (! rhs.reportHtml.empty())   node["report_html"]   = rhs.reportHtml;
+    node["duration_sec"]   = rhs.durationSec;
+    if (! rhs.pluginName.empty())   node["plugin_name"]   = rhs.pluginName;
+    if (! rhs.completedUtc.empty()) node["completed_utc"] = rhs.completedUtc;
+    if (! rhs.error.empty())        node["error"]         = rhs.error;
+
+    Node arts (NodeType::Sequence);
+    for (const auto& a : rhs.articulations)
+        arts.push_back (a);
+    node["articulations"] = arts;
+
+    return node;
+}
+
+bool convert<InstrumentSummary>::decode (const Node& node, InstrumentSummary& rhs)
+{
+    if (! node.IsMap())
+        return false;
+
+    rhs = {};
+
+    auto present = [&] (const char* key) -> Node
+    {
+        auto n = node[key];
+        return (n && ! n.IsNull()) ? n : Node (NodeType::Undefined);
+    };
+
+    if (const auto n = present ("schema_version")) rhs.schemaVersion = n.as<int>();
+    if (const auto n = present ("id"))             rhs.id            = n.as<std::string>();
+    if (const auto n = present ("library"))        rhs.library       = n.as<std::string>();
+    if (const auto n = present ("instrument"))     rhs.instrument    = n.as<std::string>();
+    if (const auto n = present ("status"))
+    {
+        const auto parsed = vstdelayest::schemas::batchItemStatusFromString (n.as<std::string>());
+        if (! parsed.has_value())
+            return false;
+        rhs.status = *parsed;
+    }
+    if (const auto n = present ("run_dir"))       rhs.runDir       = n.as<std::string>();
+    if (const auto n = present ("report_html"))   rhs.reportHtml   = n.as<std::string>();
+    if (const auto n = present ("duration_sec"))  rhs.durationSec  = n.as<double>();
+    if (const auto n = present ("plugin_name"))   rhs.pluginName   = n.as<std::string>();
+    if (const auto n = present ("completed_utc")) rhs.completedUtc = n.as<std::string>();
+    if (const auto n = present ("error"))         rhs.error        = n.as<std::string>();
+
+    if (const auto arts = present ("articulations"))
+    {
+        if (! arts.IsSequence())
+            return false;
+        rhs.articulations.reserve (arts.size());
+        for (const auto& a : arts)
+            rhs.articulations.push_back (a.as<ArticulationSummary>());
+    }
+
+    return true;
+}
+
+}  // namespace YAML

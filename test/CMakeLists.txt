@@ -34,10 +34,12 @@ add_executable(VSTDelayEstimatorTest
   ui/WelcomeAndSidebarTest.cpp
   audition/AuditionEngineTest.cpp
   audition/PhraseBuilderTest.cpp
+  BatchPlanTest.cpp
 )
 
 target_link_libraries(VSTDelayEstimatorTest PRIVATE
   vstdelayest_ui
+  vstdelayest_cli_lib
   GTest::gtest
 )
 target_compile_options(VSTDelayEstimatorTest PRIVATE ${PROJECT_WARNINGS_CXX})
