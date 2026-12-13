@@ -37,7 +37,6 @@ using P = OnsetDetectorPicker::Param;
 constexpr int kShortPickerRowH   = 26;
 constexpr int kShortPickerGap      = 4;
 constexpr int kShortPickerComboH = 28;
-constexpr int kShortPickerGuideH = 30;
 
 /** Combo IDs are 1-based.  ID 1 is reserved for "Auto" when the picker
  *  was constructed with includeAuto = true; otherwise IDs start from 1

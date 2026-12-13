@@ -35,7 +35,6 @@ using P = LegatoOnsetDetectorPicker::Param;
 constexpr int kLegatoPickerRowH   = 26;
 constexpr int kLegatoPickerGap      = 4;
 constexpr int kLegatoPickerComboH = 28;
-constexpr int kLegatoPickerGuideH = 30;
 constexpr int kLegatoPickerAutoId      = 1;
 
 [[nodiscard]] static int comboIdFor (K k, bool includeAuto)

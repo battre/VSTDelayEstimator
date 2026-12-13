@@ -16,6 +16,8 @@
  */
 #include "RangeNotePicker.h"
 
+#include <juce_audio_basics/juce_audio_basics.h>
+
 #include "MidiEventListEditor.h"
 #include "../../app/MidiLearn.h"
 #include "../../app/Theme.h"
@@ -27,7 +29,6 @@ namespace
 {
 constexpr int kRowHeight = 32;
 constexpr int kColumnGap = 12;
-constexpr int kLabelWidth = 56;
 }
 
 RangeNotePicker::RangeNotePicker()

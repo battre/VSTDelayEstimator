@@ -36,10 +36,10 @@ add_executable(VSTDelayEstimatorTest
 )
 
 target_link_libraries(VSTDelayEstimatorTest PRIVATE
-  vstdelayest::audio_plugin
-  juce::juce_audio_devices
+  vstdelayest_ui
   GTest::gtest
 )
+target_compile_options(VSTDelayEstimatorTest PRIVATE ${PROJECT_WARNINGS_CXX})
 
 # On macOS, AU plugin hosting (enabled in audio_plugin via JUCE_PLUGINHOST_AU=1)
 # pulls in CoreAudioKit / AudioUnit / AudioToolbox / CoreAudio at link time.

@@ -16,6 +16,10 @@
  */
 #include "CellInspectorWindow.h"
 
+#include <juce_dsp/juce_dsp.h>
+#include "../../measure/Features.h"
+#include "../../measure/Strategies.h"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>

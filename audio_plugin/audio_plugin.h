@@ -14,28 +14,9 @@
  *  You should have received a copy of the GNU General Public License
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
-/*******************************************************************************
-
- BEGIN_JUCE_MODULE_DECLARATION
-
-  ID:               audio_plugin
-  vendor:           VSTDelayEstimator
-  version:          0.1.0
-  name:             VST Delay Estimator Engine
-  description:      Plugin hosting, measurement, analysis, and audition engine
-                    for VST Delay Estimator.
-  website:
-  license:          MIT
-
-  dependencies:     juce_audio_processors juce_audio_devices juce_audio_utils juce_audio_formats juce_gui_basics juce_gui_extra juce_data_structures juce_dsp
-
- END_JUCE_MODULE_DECLARATION
-
-*******************************************************************************/
-
 #pragma once
 
-// Standard headers JUCE 8 needs explicitly under -std=c++23 (no GNU extensions).
+// Convenience umbrella header for standard C++23, JUCE, and yaml-cpp types.
 #include <array>
 #include <atomic>
 #include <functional>
@@ -45,9 +26,6 @@
 #include <unordered_map>
 #include <vector>
 
-// JUCE module dependency — must be included explicitly so consumers of this
-// module (e.g. test executables) have all JUCE types available without having
-// to include juce_audio_processors themselves.
 #include <juce_audio_processors/juce_audio_processors.h>
 
 // yaml-cpp — suppress its internal enum-shadow warnings, a known issue in
