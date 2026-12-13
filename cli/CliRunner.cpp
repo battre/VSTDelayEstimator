@@ -1098,6 +1098,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
         if (projectDir.getChildFile ("project.yaml").existsAsFile())
         {
             proj = project::ProjectIO::load (projectDir);
+            proj->refresh();
         }
         else if (batchInst != nullptr)
         {
