@@ -353,11 +353,16 @@
   <p>
     Aggregates per-articulation latency statistics and writes the
     recommended <code>track_delay_ms</code> back into each
-    articulation's YAML.  The table at the bottom of the tab shows
-    one row per articulation (or per articulation × split key); each
-    row has count, median delay, IQR, a distribution-free 95&nbsp;%
-    confidence interval for the median, the recommended track delay,
-    manual-anchor stats, and diagnostic <strong>Notes</strong>.
+    articulation's YAML.  The page is laid out <strong>results-first</strong>:
+    the run-folder bar (with <em>Browse…</em>, <em>Latest</em>, and
+    <em>Reload</em>), <em>Split by</em> toggles, primary action buttons
+    (<em>View cells</em>, <em>Run analysis</em>, <em>Export Report…</em>),
+    status/progress row, and the aggregate <strong>Summary Table</strong>
+    appear immediately at the top with no scrolling required.  Each table
+    row shows one articulation (or articulation × split key) with count,
+    median delay, IQR, a distribution-free 95&nbsp;% confidence interval
+    for the median, the recommended track delay, manual-anchor stats, and
+    diagnostic <strong>Notes</strong>.
   </p>
   <h4>Robust aggregation, confidence intervals &amp; multi-axis spread</h4>
   <ul>
@@ -421,37 +426,50 @@
       judge note-off spacing and overlap.
     </li>
   </ul>
-  <h4>Detector pickers</h4>
+  <h4>Advanced: Onset Detector Tuning (collapsible)</h4>
   <p>
-    Three pickers at the top — Short, Sustain, Legato — show
-    <em>Articulation default</em> by default, which means the table
-    uses each articulation's own saved detector + parameters.  Pick an
-    explicit detector here to override every articulation of that type
-    for this analysis session only.  When an override is active the
-    page surfaces a hint: <em>Detector overrides on this page are not
-    persisted — change Articulations to persist.</em>
+    Below the Summary Table sits a collapsible
+    <strong>Advanced: Onset Detector Tuning</strong> panel (collapsed by
+    default so the results table stays front and centre).  Expanding it
+    reveals only the detector families present in the loaded run
+    (<em>Short</em>, <em>Sustain</em> — also shown for Legato Note-1
+    attacks — and <em>Legato</em>), each defaulting to
+    <em>Articulation default</em> so the table uses each articulation's
+    saved detector and parameters.
+  </p>
+  <p>
+    Choosing an explicit detector or adjusting sliders triggers a
+    debounced in-memory preview in the Summary Table (and any open Cell
+    Viewer) <strong>without</strong> modifying any articulation YAML on
+    disk.  When you are happy with the tuned settings, click
+    <strong>Apply Detector Settings to Articulations</strong> to write
+    both the detector kind and its tuned slider parameters to all matching
+    articulations in the project (preserving <code>patch</code>,
+    <code>round_robin</code>, and delay fields).  Click
+    <strong>Reset Overrides to Articulation Defaults</strong> at any time
+    to snap all pickers back to <em>Articulation default</em>.
   </p>
   <h4>Split toggles</h4>
   <p>
-    <strong>Velocity</strong>, <strong>Pitch</strong>, <strong>Legato
-    direction</strong>, <strong>CC1</strong>, and <strong>CC11</strong>
-    each split the rows by that axis so you can see e.g. how the
-    recommended delay changes across velocities.
+    <strong>Velocity</strong>, <strong>CC1</strong>, <strong>CC11</strong>,
+    <strong>Note</strong>, and <strong>Direction</strong> each split the
+    rows by that axis so you can see e.g. how the recommended delay
+    changes across velocities or pitches.
   </p>
   <h4>Reload vs Run analysis</h4>
   <p>
     <em>Reload</em> re-reads each cell's saved feature YAML and
-    rebuilds the table — cheap, no detectors re-run.  Use this after
-    changing only the split toggles or the page picker's <em>kind</em>.
+    rebuilds the table — cheap, no detectors re-run.
   </p>
   <p>
     <em>Run analysis</em> compares each cell's stored detector-config
-    snapshot against the articulation's current YAML config and, when
-    they differ, re-runs every detector on the cached audio with the
-    current config + persists the freshened map back to the cell's
-    features YAML.  Then it writes the recommendation to the
-    articulation YAML.  Use this after changing detector parameters on
-    the Articulations tab.
+    snapshot against each articulation's saved YAML config and, when they
+    differ, re-runs every detector on the cached audio with the saved
+    config and persists the freshened map back to the cell's features
+    YAML.  Then it writes the recommendations to each articulation YAML
+    without silently overwriting detector configs — detector persistence
+    is always explicit via <strong>Apply Detector Settings to
+    Articulations</strong> (or the Articulations tab).
   </p>
   <p>
     The log under the table reports both numbers when a page-level

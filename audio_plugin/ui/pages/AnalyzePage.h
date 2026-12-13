@@ -48,8 +48,12 @@ namespace vstdelayest::ui::pages
  *  and write recommended track-delay values back into the articulation
  *  YAMLs.
  *
- *  Layout: run-dir picker on top, status line, an aggregate table, the
- *  Run-analysis button, and a log of write-back actions. */
+ *  Results-first layout: run-dir picker, split toggles, primary action
+ *  buttons, status/progress row, and the aggregate Summary Table live at
+ *  the top.  Below the table sits a collapsible "Advanced: Onset Detector
+ *  Tuning" panel (collapsed by default) for temporary in-memory preview
+ *  overrides and explicit write-back to matching articulation YAMLs,
+ *  followed by the log view at the bottom. */
 class AnalyzePage final : public juce::Component,
                             private juce::TableListBoxModel,
                             private juce::Timer
@@ -115,12 +119,36 @@ public:
         rows = std::move (testRows);
         sortRows();
         table.updateContent();
+        refreshTuningVisibility();
+        layoutContent();
     }
     void sortByColumn (int columnId, bool isForwards)
     {
         table.getHeader().setSortColumnId (columnId, isForwards);
         sortOrderChanged (columnId, isForwards);
     }
+
+    [[nodiscard]] bool isTuningExpanded() const noexcept { return tuningExpanded; }
+    void setTuningExpanded (bool expanded);
+
+    /** Persist the active explicit detector overrides (kind + tuned slider
+     *  parameters, preserving unexposed config fields) to all matching
+     *  articulation YAMLs in the project via `ArticulationFormIo::save`.
+     *  Returns the number of articulation files updated. */
+    int applyDetectorSettingsToArticulations();
+
+    /** Reset all three detector pickers back to Articulation default (Auto). */
+    void resetOverridesToDefaults();
+
+    [[nodiscard]] bool isShortPickerVisible()   const noexcept { return onsetPicker.isVisible(); }
+    [[nodiscard]] bool isSustainPickerVisible() const noexcept { return sustainPicker.isVisible(); }
+    [[nodiscard]] bool isLegatoPickerVisible()  const noexcept { return legatoPicker.isVisible(); }
+    [[nodiscard]] widgets::OnsetDetectorPicker&        shortPickerForTesting()   noexcept { return onsetPicker; }
+    [[nodiscard]] widgets::SustainOnsetDetectorPicker& sustainPickerForTesting() noexcept { return sustainPicker; }
+    [[nodiscard]] widgets::LegatoOnsetDetectorPicker&  legatoPickerForTesting()  noexcept { return legatoPicker; }
+    [[nodiscard]] juce::Rectangle<int> getTableBoundsForTesting()        const noexcept { return table.getBounds(); }
+    [[nodiscard]] juce::Rectangle<int> getTuningHeaderBoundsForTesting() const noexcept { return tuningToggleButton.getBounds(); }
+    [[nodiscard]] const juce::Component& getContentHolderForTesting()    const noexcept { return contentHolder; }
 
 private:
     void timerCallback() override;  // polls reload progress + repaints the bar
@@ -140,12 +168,16 @@ private:
     void reload();
     void runAnalysis();
     void exportHtmlReport();
-    /** Persist per-articulation recommendations (and the active detector
-     *  kinds, when explicit) back to each article's YAML.  Called by
+    /** Persist per-articulation recommendations back to each articulation's
+     *  YAML without mutating detector configs (detector persistence is owned
+     *  explicitly by `applyDetectorSettingsToArticulations()`).  Called by
      *  `applyReloadOutput` once the staleness-aware reload triggered by
-     *  `runAnalysis()` has populated `perArticulation`. */
+     *  `runAnalysis()` has populated `perArticulationArticle`. */
     void writeRecommendations();
     void openInspectorForSelectedRow();
+    void refreshTuningVisibility();
+    void schedulePreviewReload();
+    [[nodiscard]] bool hasActiveOverrides() const noexcept;
 
     void refreshState();
     [[nodiscard]] juce::File currentRunDir() const;
@@ -185,12 +217,20 @@ private:
 
     juce::Label      runDirLabel;
     juce::TextEditor runDirEditor;
-    juce::TextButton browseButton  { "Browse" };
+    juce::TextButton browseButton;
+    juce::TextButton latestButton  { "Latest" };
     juce::TextButton reloadButton  { "Reload" };
     juce::TextButton runAnalysisButton { "Run analysis" };
     juce::TextButton exportReportButton;
     juce::TextButton inspectButton { "View cells" };
     juce::Label      statusLabel;
+
+    juce::TextButton tuningToggleButton;
+    juce::TextButton applyDetectorSettingsButton { "Apply Detector Settings to Articulations" };
+    juce::TextButton resetOverridesButton        { "Reset Overrides to Articulation Defaults" };
+    bool             tuningExpanded { false };
+    bool             previewDebouncePending { false };
+    juce::uint32     previewDebounceDeadlineMs { 0 };
 
     /** "A newer measurement exists" banner — visible only when the
      *  project's recorded last_run_dir differs from the current editor
@@ -209,8 +249,8 @@ private:
 
     juce::Label      splitLabel;
     juce::ToggleButton splitByVelocityToggle  { "Velocity" };
-    juce::ToggleButton splitByPitchToggle     { "Pitch" };
-    juce::ToggleButton splitByDirectionToggle { "Legato direction" };
+    juce::ToggleButton splitByPitchToggle     { "Note" };
+    juce::ToggleButton splitByDirectionToggle { "Direction" };
     juce::ToggleButton splitByCc1Toggle       { "CC1" };
     juce::ToggleButton splitByCc11Toggle      { "CC11" };
 

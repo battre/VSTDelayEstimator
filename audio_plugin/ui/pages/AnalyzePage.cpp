@@ -119,8 +119,13 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     contentHolder.addAndMakeVisible (runDirEditor);
     runDirEditor.onTextChange = [this] { refreshState(); };
 
+    browseButton.setButtonText (app::utf8 (u8"Browse…"));
     browseButton.onClick      = [this] { browseRunDir(); };
+    latestButton.setTooltip ("Switch to the project's most recent measurement run.");
+    latestButton.onClick      = [this] { loadLatestRun(); };
     reloadButton.onClick      = [this] { reload(); };
+    runAnalysisButton.setTooltip (
+        "Re-run stale cell caches using each articulation's saved detector config and write recommended delays back to articulation YAMLs.");
     runAnalysisButton.onClick = [this] { runAnalysis(); };
     exportReportButton.setButtonText (app::utf8 (u8"Export Report…"));
     exportReportButton.setTooltip (
@@ -128,6 +133,7 @@ AnalyzePage::AnalyzePage (project::Project&            p,
     exportReportButton.onClick = [this] { exportHtmlReport(); };
     inspectButton.onClick     = [this] { openInspectorForSelectedRow(); };
     contentHolder.addAndMakeVisible (browseButton);
+    contentHolder.addAndMakeVisible (latestButton);
     contentHolder.addAndMakeVisible (reloadButton);
     contentHolder.addAndMakeVisible (runAnalysisButton);
     contentHolder.addAndMakeVisible (exportReportButton);
@@ -160,41 +166,57 @@ AnalyzePage::AnalyzePage (project::Project&            p,
 
     styleField (splitLabel, "Split by");
     contentHolder.addAndMakeVisible (splitLabel);
-    for (auto* t : { &splitByVelocityToggle, &splitByPitchToggle, &splitByDirectionToggle,
-                       &splitByCc1Toggle, &splitByCc11Toggle })
+    splitByPitchToggle.setTooltip ("Split rows by MIDI note.");
+    splitByDirectionToggle.setTooltip ("Split legato rows by direction (ascending / descending).");
+    for (auto* t : { &splitByVelocityToggle, &splitByCc1Toggle, &splitByCc11Toggle,
+                       &splitByPitchToggle, &splitByDirectionToggle })
     {
         t->setColour (juce::ToggleButton::textColourId, theme::textDim());
         t->onClick = [this] { reload(); };
         contentHolder.addAndMakeVisible (*t);
     }
 
-    // Detector pickers: same widget the ArticulationsPage uses, just
-    // configured with an "Articulation default" entry so the run-level
-    // override here can leave per-row defaults alone.
-    //
-    // Picker / slider changes do NOT auto-trigger a reload (per user
-    // request).  They update the status hint instead, and the user
-    // chooses between *Reload* (re-applies page overrides in-memory,
-    // no disk write) and *Run analysis* (uses article configs from
-    // disk to re-run + persist stale cells, then writes
-    // recommendations).
-    styleField (onsetDetectorLabel,  "Short onset");
-    contentHolder.addAndMakeVisible (onsetDetectorLabel);
-    contentHolder.addAndMakeVisible (onsetPicker);
-    onsetPicker.onChanged     = [this] { refreshOverrideStatus(); };
-    onsetPicker.onSizeChanged = [this] { resized(); };
+    // Collapsible "Advanced: Onset Detector Tuning" section (collapsed by
+    // default so the Summary Table sits immediately at the top).
+    tuningToggleButton.onClick = [this] { setTuningExpanded (! tuningExpanded); };
+    contentHolder.addAndMakeVisible (tuningToggleButton);
 
-    styleField (legatoDetectorLabel, "Legato onset");
-    contentHolder.addAndMakeVisible (legatoDetectorLabel);
-    contentHolder.addAndMakeVisible (legatoPicker);
-    legatoPicker.onChanged     = [this] { refreshOverrideStatus(); };
-    legatoPicker.onSizeChanged = [this] { resized(); };
+    // Detector pickers: same widgets the ArticulationsPage uses, configured
+    // with an "Articulation default" entry so overrides stay temporary until
+    // the user explicitly clicks "Apply Detector Settings to Articulations".
+    auto onPickerChanged = [this]
+    {
+        refreshOverrideStatus();
+        schedulePreviewReload();
+    };
+
+    styleField (onsetDetectorLabel,  "Short onset");
+    contentHolder.addChildComponent (onsetDetectorLabel);
+    contentHolder.addChildComponent (onsetPicker);
+    onsetPicker.onChanged     = onPickerChanged;
+    onsetPicker.onSizeChanged = [this] { layoutContent(); };
 
     styleField (sustainDetectorLabel, "Sustain onset");
-    contentHolder.addAndMakeVisible (sustainDetectorLabel);
-    contentHolder.addAndMakeVisible (sustainPicker);
-    sustainPicker.onChanged     = [this] { refreshOverrideStatus(); };
-    sustainPicker.onSizeChanged = [this] { resized(); };
+    contentHolder.addChildComponent (sustainDetectorLabel);
+    contentHolder.addChildComponent (sustainPicker);
+    sustainPicker.onChanged     = onPickerChanged;
+    sustainPicker.onSizeChanged = [this] { layoutContent(); };
+
+    styleField (legatoDetectorLabel, "Legato onset");
+    contentHolder.addChildComponent (legatoDetectorLabel);
+    contentHolder.addChildComponent (legatoPicker);
+    legatoPicker.onChanged     = onPickerChanged;
+    legatoPicker.onSizeChanged = [this] { layoutContent(); };
+
+    applyDetectorSettingsButton.setTooltip (
+        "Save active detector override kind and tuned slider parameters to all matching articulations in this project (preserves patch, round-robin, and delay fields).");
+    applyDetectorSettingsButton.onClick = [this] { applyDetectorSettingsToArticulations(); };
+    contentHolder.addChildComponent (applyDetectorSettingsButton);
+
+    resetOverridesButton.setTooltip (
+        "Reset all detector pickers back to Articulation default (Auto).");
+    resetOverridesButton.onClick = [this] { resetOverridesToDefaults(); };
+    contentHolder.addChildComponent (resetOverridesButton);
 
     auto& header = table.getHeader();
     header.addColumn ("Articulation",     kColName,     180);
@@ -233,6 +255,7 @@ AnalyzePage::AnalyzePage (project::Project&            p,
 
     runDirEditor.setText (currentRunDir().getFullPathName(),
                             juce::dontSendNotification);
+    refreshTuningVisibility();
     refreshState();
     refreshOverrideStatus();
 }
@@ -334,15 +357,17 @@ void AnalyzePage::layoutContent()
     constexpr int kHugePlaceholder = 100'000;  // generous virtual canvas
     auto bounds = juce::Rectangle<int> (0, 0, width, kHugePlaceholder)
                       .reduced (kMargin);
-    const int startY = bounds.getY();
 
+    // 1. Run directory row: Run dir, editor, Browse…, Latest, Reload.
     auto row1 = bounds.removeFromTop (32);
-    runDirLabel  .setBounds (row1.removeFromLeft (60));
-    browseButton .setBounds (row1.removeFromRight (90));
+    runDirLabel .setBounds (row1.removeFromLeft (56));
+    reloadButton.setBounds (row1.removeFromRight (74));
+    row1.removeFromRight (6);
+    latestButton.setBounds (row1.removeFromRight (64));
+    row1.removeFromRight (6);
+    browseButton.setBounds (row1.removeFromRight (82));
     row1.removeFromRight (8);
-    reloadButton .setBounds (row1.removeFromRight (90));
-    row1.removeFromRight (8);
-    runDirEditor .setBounds (row1);
+    runDirEditor.setBounds (row1);
     bounds.removeFromTop (8);
 
     // "Newer run available" banner sits right under the run-dir row so the
@@ -357,61 +382,37 @@ void AnalyzePage::layoutContent()
         bounds.removeFromTop (4);
     }
 
-    // Detector pickers first — each is a combo + descriptive guide +
-    // any per-kind parameter sliders.  Full content width; let
-    // getPreferredHeight() decide how tall each block needs to be.
-    auto layoutPicker = [&] (juce::Label& label, juce::Component& picker, int height)
-    {
-        auto row = bounds.removeFromTop (height);
-        label.setBounds (row.removeFromLeft (90).withTrimmedTop (4));
-        picker.setBounds (row);
-        bounds.removeFromTop (8);
-    };
-    layoutPicker (onsetDetectorLabel,   onsetPicker,   onsetPicker  .getPreferredHeight());
-    layoutPicker (legatoDetectorLabel,  legatoPicker,  legatoPicker .getPreferredHeight());
-    layoutPicker (sustainDetectorLabel, sustainPicker, sustainPicker.getPreferredHeight());
-
-    if (overrideStatusLabel.isVisible())
-    {
-        overrideStatusLabel.setBounds (bounds.removeFromTop (20));
-        bounds.removeFromTop (4);
-    }
-
-    // *Run analysis* and *Export Report…* sit directly under the detector pickers.
-    auto runRow = bounds.removeFromTop (32);
-    runAnalysisButton.setBounds (runRow.removeFromLeft (140));
-    runRow.removeFromLeft (8);
-    exportReportButton.setBounds (runRow.removeFromLeft (140));
-    bounds.removeFromTop (8);
-
-    auto statusRow = bounds.removeFromTop (22);
-    // Progress bar overlays the right end of the status row when a worker
-    // is alive (made visible by spawnReloadJob, hidden by applyReloadOutput).
-    if (progressBar != nullptr)
-        progressBar->setBounds (statusRow.removeFromRight (200));
-    progressLabel.setBounds (statusRow.removeFromRight (200));
-    statusLabel  .setBounds (statusRow);
-    bounds.removeFromTop (8);
-
-    // *View cells* and the *Split by* row hug the top of the table so
-    // they look like its own toolbar — the controls that immediately
-    // shape what's in the rows below.
-    auto viewRow = bounds.removeFromTop (32);
-    inspectButton.setBounds (viewRow.removeFromLeft (110));
-    bounds.removeFromTop (4);
-
+    // 2. Split-by toggles row + primary action buttons row.
     auto rowSplit = bounds.removeFromTop (28);
-    splitLabel             .setBounds (rowSplit.removeFromLeft (70));
-    splitByVelocityToggle  .setBounds (rowSplit.removeFromLeft (100));
-    splitByPitchToggle     .setBounds (rowSplit.removeFromLeft (80));
-    splitByDirectionToggle .setBounds (rowSplit.removeFromLeft (160));
-    splitByCc1Toggle       .setBounds (rowSplit.removeFromLeft (70));
+    splitLabel             .setBounds (rowSplit.removeFromLeft (64));
+    splitByVelocityToggle  .setBounds (rowSplit.removeFromLeft (88));
+    splitByCc1Toggle       .setBounds (rowSplit.removeFromLeft (64));
     splitByCc11Toggle      .setBounds (rowSplit.removeFromLeft (70));
+    splitByPitchToggle     .setBounds (rowSplit.removeFromLeft (72));
+    splitByDirectionToggle .setBounds (rowSplit.removeFromLeft (100));
+    bounds.removeFromTop (6);
+
+    auto actionRow = bounds.removeFromTop (32);
+    inspectButton     .setBounds (actionRow.removeFromLeft (110));
+    actionRow.removeFromLeft (8);
+    runAnalysisButton .setBounds (actionRow.removeFromLeft (140));
+    actionRow.removeFromLeft (8);
+    exportReportButton.setBounds (actionRow.removeFromLeft (140));
     bounds.removeFromTop (8);
 
-    // Table: tall enough to fit every row (no inner scroll) so the
-    // outer viewport handles all scrolling.  Always at least 8 rows
-    // worth so an empty table still feels like a real surface.
+    // 3. Status / progress bar row.
+    auto statusRow = bounds.removeFromTop (22);
+    if (progressBar != nullptr && progressBar->isVisible())
+        progressBar->setBounds (statusRow.removeFromRight (180));
+    if (progressLabel.isVisible())
+        progressLabel.setBounds (statusRow.removeFromRight (180));
+    statusLabel.setBounds (statusRow);
+    bounds.removeFromTop (8);
+
+    // 4. Summary Table — immediately visible at the top!
+    // Tall enough to fit every row (no inner scroll) so the outer viewport
+    // handles all scrolling.  Always at least 8 rows worth so an empty
+    // table still feels like a real surface.
     const int headerH = table.getHeader().getHeight();
     const int rowH    = std::max (16, table.getRowHeight());
     const int desiredRows = std::max (8, getNumRows());
@@ -419,11 +420,48 @@ void AnalyzePage::layoutContent()
     table.setBounds (bounds.removeFromTop (tableHeight));
     bounds.removeFromTop (12);
 
-    // Log block lives at the very bottom of the scrollable canvas.
+    // 5. Collapsible "Advanced: Onset Detector Tuning" section.
+    tuningToggleButton.setBounds (bounds.removeFromTop (28));
+    bounds.removeFromTop (8);
+
+    if (tuningExpanded)
+    {
+        auto tuningArea = bounds.withTrimmedLeft (8);
+        const int tuningStartY = tuningArea.getY();
+
+        auto layoutPicker = [&] (juce::Label& label, juce::Component& picker, int height)
+        {
+            auto row = tuningArea.removeFromTop (height);
+            label.setBounds (row.removeFromLeft (96).withTrimmedTop (4));
+            picker.setBounds (row);
+            tuningArea.removeFromTop (8);
+        };
+        if (onsetPicker.isVisible())
+            layoutPicker (onsetDetectorLabel, onsetPicker, onsetPicker.getPreferredHeight());
+        if (sustainPicker.isVisible())
+            layoutPicker (sustainDetectorLabel, sustainPicker, sustainPicker.getPreferredHeight());
+        if (legatoPicker.isVisible())
+            layoutPicker (legatoDetectorLabel, legatoPicker, legatoPicker.getPreferredHeight());
+
+        if (overrideStatusLabel.isVisible())
+        {
+            overrideStatusLabel.setBounds (tuningArea.removeFromTop (20));
+            tuningArea.removeFromTop (6);
+        }
+
+        auto tuningBtnRow = tuningArea.removeFromTop (30);
+        applyDetectorSettingsButton.setBounds (tuningBtnRow.removeFromLeft (255));
+        tuningBtnRow.removeFromLeft (8);
+        resetOverridesButton.setBounds (tuningBtnRow.removeFromLeft (250));
+        tuningArea.removeFromTop (10);
+
+        bounds.removeFromTop (tuningArea.getY() - tuningStartY);
+    }
+
+    // 6. Log block lives at the very bottom of the scrollable canvas.
     log.setBounds (bounds.removeFromTop (140));
 
     const int usedY = bounds.getY();
-    juce::ignoreUnused (startY);
     contentHolder.setSize (width, usedY + kMargin);
 }
 
@@ -472,25 +510,209 @@ juce::File AnalyzePage::currentRunDir() const
     return project.lastRunDir();
 }
 
+bool AnalyzePage::hasActiveOverrides() const noexcept
+{
+    return currentDetectorKind().has_value()
+           || currentLegatoDetectorKind().has_value()
+           || currentSustainDetectorKind().has_value();
+}
+
+void AnalyzePage::setTuningExpanded (bool expanded)
+{
+    if (tuningExpanded == expanded)
+        return;
+    tuningExpanded = expanded;
+    refreshTuningVisibility();
+    layoutContent();
+}
+
+void AnalyzePage::refreshTuningVisibility()
+{
+    bool hasShort   = rows.empty();
+    bool hasSustain = rows.empty();
+    bool hasLegato  = rows.empty();
+
+    for (const auto& r : rows)
+    {
+        switch (r.type)
+        {
+            case schemas::ArticulationType::Short:
+                hasShort = true;
+                break;
+            case schemas::ArticulationType::Sustain:
+            case schemas::ArticulationType::Trill:
+            case schemas::ArticulationType::FromPrefix:
+                hasSustain = true;
+                break;
+            case schemas::ArticulationType::Legato:
+                // Legato cells have both transition (Legato picker) and Note-1
+                // attack rows (Sustain picker).
+                hasLegato  = true;
+                hasSustain = true;
+                break;
+        }
+    }
+
+    const bool overriding = hasActiveOverrides();
+
+    if (tuningExpanded)
+        tuningToggleButton.setButtonText (app::utf8 (u8"▼ Advanced: Onset Detector Tuning"));
+    else if (overriding)
+        tuningToggleButton.setButtonText (
+            app::utf8 (u8"▶ Advanced: Onset Detector Tuning (overrides active)"));
+    else
+        tuningToggleButton.setButtonText (app::utf8 (u8"▶ Advanced: Onset Detector Tuning"));
+
+    onsetDetectorLabel  .setVisible (tuningExpanded && hasShort);
+    onsetPicker         .setVisible (tuningExpanded && hasShort);
+    sustainDetectorLabel.setVisible (tuningExpanded && hasSustain);
+    sustainPicker       .setVisible (tuningExpanded && hasSustain);
+    legatoDetectorLabel .setVisible (tuningExpanded && hasLegato);
+    legatoPicker        .setVisible (tuningExpanded && hasLegato);
+
+    overrideStatusLabel        .setVisible (tuningExpanded && overriding);
+    applyDetectorSettingsButton.setVisible (tuningExpanded);
+    resetOverridesButton       .setVisible (tuningExpanded);
+    applyDetectorSettingsButton.setEnabled (overriding);
+    resetOverridesButton       .setEnabled (overriding);
+}
+
+void AnalyzePage::schedulePreviewReload()
+{
+    const auto runDir = currentRunDir();
+    if (rows.empty() || ! runDir.getChildFile ("manifest.yaml").existsAsFile())
+        return;
+    previewDebouncePending    = true;
+    previewDebounceDeadlineMs = juce::Time::getMillisecondCounter() + 250;
+    if (! isTimerRunning())
+        startTimerHz (15);
+}
+
+void AnalyzePage::resetOverridesToDefaults()
+{
+    onsetPicker  .setKind (std::nullopt);
+    sustainPicker.setKind (std::nullopt);
+    legatoPicker .setKind (std::nullopt);
+    refreshOverrideStatus();
+    schedulePreviewReload();
+}
+
+int AnalyzePage::applyDetectorSettingsToArticulations()
+{
+    const auto shortKind   = currentDetectorKind();
+    const auto sustainKind = currentSustainDetectorKind();
+    const auto legatoKind  = currentLegatoDetectorKind();
+
+    if (! shortKind.has_value() && ! sustainKind.has_value() && ! legatoKind.has_value())
+    {
+        statusLabel.setText ("No explicit detector overrides active to apply.",
+                             juce::dontSendNotification);
+        return 0;
+    }
+
+    const auto shortSchema   = onsetPicker  .toSchema();
+    const auto sustainSchema = sustainPicker.toSchema();
+    const auto legatoSchema  = legatoPicker .toSchema();
+
+    int updated = 0;
+    int errors  = 0;
+
+    for (const auto& file : project.articulationFiles())
+    {
+        try
+        {
+            auto art = ArticulationFormIo::load (file);
+            juce::StringArray appliedKinds;
+
+            if (shortKind.has_value() && art.type == schemas::ArticulationType::Short)
+            {
+                // Preserve any unexposed config fields already on disk.
+                auto merged = art.shortOnset.value_or (schemas::ShortOnsetConfig{});
+                merged.kind                    = shortSchema.kind;
+                merged.absoluteDbfs            = shortSchema.absoluteDbfs;
+                merged.peakRelativeDbBelowPeak = shortSchema.peakRelativeDbBelowPeak;
+                merged.rmsWindowMs             = shortSchema.rmsWindowMs;
+                merged.rmsDtPeakFraction       = shortSchema.rmsDtPeakFraction;
+                merged.rmsPeakFloorDb          = shortSchema.rmsPeakFloorDb;
+                merged.spectralFluxRiseFactor  = shortSchema.spectralFluxRiseFactor;
+                merged.hfcRiseFactor           = shortSchema.hfcRiseFactor;
+                merged.highPassCutoffHz        = shortSchema.highPassCutoffHz;
+                art.shortOnset = merged;
+                appliedKinds.add ("short_onset=" + juce::String (merged.kind));
+            }
+
+            if (sustainKind.has_value()
+                && (art.type == schemas::ArticulationType::Sustain
+                    || art.type == schemas::ArticulationType::Trill
+                    || art.type == schemas::ArticulationType::FromPrefix
+                    || art.type == schemas::ArticulationType::Legato))
+            {
+                auto merged = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
+                merged.kind                  = sustainSchema.kind;
+                merged.sustainPercent        = sustainSchema.sustainPercent;
+                merged.rmsDtPeakFraction     = sustainSchema.rmsDtPeakFraction;
+                merged.rmsPeakFloorDb        = sustainSchema.rmsPeakFloorDb;
+                merged.arrivalCentsTolerance = sustainSchema.arrivalCentsTolerance;
+                merged.arrivalSustainMs      = sustainSchema.arrivalSustainMs;
+                merged.fluxDtPeakFraction    = sustainSchema.fluxDtPeakFraction;
+                art.sustainOnset = merged;
+                appliedKinds.add ("sustain_onset=" + juce::String (merged.kind));
+            }
+
+            if (legatoKind.has_value() && art.type == schemas::ArticulationType::Legato)
+            {
+                auto merged = art.legatoOnset.value_or (schemas::LegatoOnsetConfig{});
+                merged.kind                    = legatoSchema.kind;
+                merged.arrivalCentsTolerance   = legatoSchema.arrivalCentsTolerance;
+                merged.departureCentsTolerance = legatoSchema.departureCentsTolerance;
+                merged.arrivalSustainMs        = legatoSchema.arrivalSustainMs;
+                merged.slopeDtPeakFraction     = legatoSchema.slopeDtPeakFraction;
+                merged.fluxDtPeakFraction      = legatoSchema.fluxDtPeakFraction;
+                merged.balanceThreshold        = legatoSchema.balanceThreshold;
+                art.legatoOnset = merged;
+                appliedKinds.add ("legato_onset=" + juce::String (merged.kind));
+            }
+
+            if (appliedKinds.isEmpty())
+                continue;
+
+            ArticulationFormIo::save (file, art);
+            ++updated;
+            log.appendLine (juce::String (art.name) + ": saved detector settings ("
+                            + appliedKinds.joinIntoString (", ") + ") to YAML");
+        }
+        catch (const std::exception& e)
+        {
+            log.appendLine (file.getFileName() + app::utf8 (u8": failed to save detector settings — ")
+                            + e.what());
+            ++errors;
+        }
+    }
+
+    statusLabel.setText (
+        juce::String ("Applied detector settings to ") + juce::String (updated)
+            + (updated == 1 ? " articulation" : " articulations")
+            + (errors > 0 ? juce::String (", ") + juce::String (errors) + " errors"
+                          : juce::String (".")),
+        juce::dontSendNotification);
+
+    if (updated > 0 && onProjectMutated)
+        onProjectMutated();
+
+    return updated;
+}
+
 void AnalyzePage::refreshOverrideStatus()
 {
-    // The picker exposes a kind only when the user selected an explicit
-    // entry — *Articulation default* leaves it empty.  Whenever any of
-    // the three pickers is explicit, page-level params override the
-    // article's saved config for that detector kind.  Surface a hint so
-    // the user knows those overrides don't get written back when they
-    // hit *Run analysis*.
-    const bool overriding = currentDetectorKind().has_value()
-                              || currentLegatoDetectorKind().has_value()
-                              || currentSustainDetectorKind().has_value();
+    const bool overriding = hasActiveOverrides();
     if (overriding)
         overrideStatusLabel.setText (app::utf8 (
-            u8"Detector overrides on this page are not persisted — change Articulations to persist."),
+            u8"Preview overrides active (not saved) — click Apply Detector Settings to Articulations to save, or Reset to clear."),
             juce::dontSendNotification);
     else
         overrideStatusLabel.setText ({}, juce::dontSendNotification);
-    overrideStatusLabel.setVisible (overriding);
-    resized();
+    refreshTuningVisibility();
+    layoutContent();
 }
 
 void AnalyzePage::refreshState()
@@ -514,6 +736,7 @@ void AnalyzePage::refreshState()
     const auto latest = project.lastRunDir();
     const bool latestValid = latest.isDirectory()
                                 && latest.getChildFile ("manifest.yaml").existsAsFile();
+    latestButton.setEnabled (latestValid);
     const bool diverged = latestValid
                               && latest.getFullPathName()
                                      != juce::File (runDirEditor.getText().trim()).getFullPathName();
@@ -1494,6 +1717,7 @@ void AnalyzePage::stopReloadJob()
 void AnalyzePage::clearAudioCache()
 {
     ++reloadGeneration;
+    previewDebouncePending = false;
     stopTimer();
     stopReloadJob();
     if (progressBar != nullptr)
@@ -1553,7 +1777,9 @@ void AnalyzePage::spawnReloadJob (ReloadSnapshot snap, int generation)
     progressLabel.setVisible (true);
     progressLabel.setText (app::utf8 (u8"Reloading…"), juce::dontSendNotification);
     statusLabel.setText ("", juce::dontSendNotification);
-    startTimerHz (15);
+    layoutContent();
+    if (! isTimerRunning())
+        startTimerHz (15);
 
     juce::Component::SafePointer<AnalyzePage> safePage (this);
     reloadJob = std::make_unique<ReloadJob> (
@@ -1575,13 +1801,15 @@ void AnalyzePage::applyReloadOutput (ReloadOutput out, int generation)
     if (generation != reloadGeneration)
         return;
 
-    stopTimer();
+    if (! previewDebouncePending)
+        stopTimer();
     if (progressBar != nullptr) progressBar->setVisible (false);
     progressLabel.setVisible (false);
 
     if (! out.ok)
     {
         statusLabel.setText (out.errorMessage, juce::dontSendNotification);
+        layoutContent();
         return;
     }
 
@@ -1591,8 +1819,9 @@ void AnalyzePage::applyReloadOutput (ReloadOutput out, int generation)
     sortRows();
     table.updateContent();
     table.repaint();
-    // Row count drives table height inside the scrollable canvas; re-run
-    // the content layout so contentHolder grows/shrinks to fit.
+    // Row count drives table height and detector-family visibility inside
+    // the scrollable canvas; refresh both before re-flowing contentHolder.
+    refreshTuningVisibility();
     layoutContent();
 
     // Chain the recommendation write-back when this reload was triggered
@@ -1659,7 +1888,20 @@ void AnalyzePage::pollReloadProgress()
 
 void AnalyzePage::timerCallback()
 {
-    pollReloadProgress();
+    const bool jobRunning = reloadJob != nullptr && reloadJob->isThreadRunning();
+    if (jobRunning)
+        pollReloadProgress();
+
+    if (previewDebouncePending
+        && static_cast<juce::int32> (juce::Time::getMillisecondCounter() - previewDebounceDeadlineMs) >= 0)
+    {
+        previewDebouncePending = false;
+        reload();
+        return;
+    }
+
+    if (! jobRunning && ! previewDebouncePending)
+        stopTimer();
 }
 
 void AnalyzePage::openInspectorForSelectedRow()
@@ -1830,6 +2072,7 @@ void AnalyzePage::runAnalysis()
     //      applyReloadOutput), write the per-articulation
     //      recommendation back to the article YAMLs (the original
     //      `runAnalysis` body, factored into `writeRecommendations`).
+    previewDebouncePending = false;
     runAnalysisPending = true;
     statusLabel.setText (app::utf8 (
         u8"Running analysis — re-running detectors on cells with stale parameters…"),
@@ -1873,19 +2116,6 @@ void AnalyzePage::writeRecommendations()
 {
     if (perArticulation.empty())
         return;
-
-    // When the user picked an explicit detector in the combo, persist
-    // that choice back to each articulation so the next session opens
-    // with the same view default.  An "Auto" pick leaves the YAML alone.
-    std::string explicitShortDetector;
-    if (auto k = currentDetectorKind(); k.has_value())
-        explicitShortDetector = measure::toString (*k);
-    std::string explicitLegatoDetector;
-    if (auto k = currentLegatoDetectorKind(); k.has_value())
-        explicitLegatoDetector = measure::toString (*k);
-    std::string explicitSustainDetector;
-    if (auto k = currentSustainDetectorKind(); k.has_value())
-        explicitSustainDetector = measure::toString (*k);
 
     int written = 0;
     int errors  = 0;
@@ -1947,36 +2177,6 @@ void AnalyzePage::writeRecommendations()
                                     + app::utf8 (u8" — current Analyze-page overrides: recommended_track_delay_ms = ")
                                     + juce::String (ar.rec.recommendedTrackDelayMs)
                                     + " (preview only, not persisted)");
-            }
-            if (! explicitShortDetector.empty())
-            {
-                io::YamlIO::mutate (arArt.file, [&] (YAML::Node& n)
-                {
-                    YAML::Node so = n["short_onset"] ? n["short_onset"]
-                                                         : YAML::Node (YAML::NodeType::Map);
-                    so["kind"]      = explicitShortDetector;
-                    n["short_onset"] = so;
-                });
-            }
-            if (! explicitLegatoDetector.empty())
-            {
-                io::YamlIO::mutate (arArt.file, [&] (YAML::Node& n)
-                {
-                    YAML::Node lo = n["legato_onset"] ? n["legato_onset"]
-                                                         : YAML::Node (YAML::NodeType::Map);
-                    lo["kind"]        = explicitLegatoDetector;
-                    n["legato_onset"] = lo;
-                });
-            }
-            if (! explicitSustainDetector.empty())
-            {
-                io::YamlIO::mutate (arArt.file, [&] (YAML::Node& n)
-                {
-                    YAML::Node so = n["sustain_onset"] ? n["sustain_onset"]
-                                                          : YAML::Node (YAML::NodeType::Map);
-                    so["kind"]         = explicitSustainDetector;
-                    n["sustain_onset"] = so;
-                });
             }
             ++written;
         }
