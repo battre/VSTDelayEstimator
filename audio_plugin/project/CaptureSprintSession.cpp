@@ -1,0 +1,609 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include "CaptureSprintSession.h"
+
+#include <algorithm>
+#include <cctype>
+#include <set>
+
+#include "../io/YamlIO.h"
+#include "../schemas/Plugin.h"
+#include "PatchIO.h"
+#include "ProjectIO.h"
+#include "ProjectScaffold.h"
+
+namespace vstdelayest::project
+{
+
+namespace
+{
+
+constexpr std::size_t kNoPlanIdx = static_cast<std::size_t> (-1);
+
+juce::File resolveRelativePath (const std::string& rawPath, const juce::File& baseDir)
+{
+    if (rawPath.empty())
+        return {};
+    const juce::String p (rawPath);
+    if (juce::File::isAbsolutePath (p))
+        return juce::File (p);
+    if (baseDir.getFullPathName().isNotEmpty())
+        return baseDir.getChildFile (p);
+    return juce::File::getCurrentWorkingDirectory().getChildFile (p);
+}
+
+std::string sanitiseIdSlug (const std::string& raw)
+{
+    std::string out;
+    out.reserve (raw.size());
+    bool lastWasSep = false;
+    for (const char ch : raw)
+    {
+        const unsigned char uch = static_cast<unsigned char> (ch);
+        if (std::isalnum (uch) != 0)
+        {
+            out.push_back (static_cast<char> (std::tolower (uch)));
+            lastWasSep = false;
+        }
+        else if (! out.empty() && ! lastWasSep)
+        {
+            out.push_back ('_');
+            lastWasSep = true;
+        }
+    }
+    while (! out.empty() && out.back() == '_')
+        out.pop_back();
+    return out;
+}
+
+std::string escapeForDoubleQuotes (const std::string& raw)
+{
+    std::string out;
+    out.reserve (raw.size());
+    for (const char ch : raw)
+    {
+        if (ch == '\\' || ch == '"' || ch == '$' || ch == '`')
+            out.push_back ('\\');
+        out.push_back (ch);
+    }
+    return out;
+}
+
+schemas::Plugin makePluginSchema (const juce::PluginDescription& desc,
+                                  int                            sampleRate,
+                                  int                            blockSize)
+{
+    schemas::Plugin p;
+    p.name = desc.name.toStdString();
+    p.path = desc.fileOrIdentifier.toStdString();
+    p.host = schemas::HostSettings { sampleRate, blockSize };
+    if (auto xml = desc.createXml())
+        p.descriptionXml = xml->toString().toStdString();
+    return p;
+}
+
+}  // namespace
+
+// ── Static helpers ───────────────────────────────────────────────────────────
+
+bool CaptureSprintSession::needsPrep (const schemas::BatchInstrument& inst) noexcept
+{
+    if (inst.status == schemas::BatchItemStatus::Skipped)
+        return false;
+    return inst.status == schemas::BatchItemStatus::NeedsPrep
+        || inst.loader == schemas::BatchLoaderType::NeedsManualPrep;
+}
+
+std::string CaptureSprintSession::sanitiseStem (const std::string& raw,
+                                                const std::string& fallback)
+{
+    auto safe = juce::File::createLegalFileName (
+        juce::String (raw).replaceCharacter (' ', '-')).trim().toLowerCase();
+    while (safe.startsWithChar ('.'))
+        safe = safe.substring (1);
+    while (safe.endsWithChar ('.'))
+        safe = safe.dropLastCharacters (1);
+    if (safe.isEmpty())
+        return fallback;
+    return safe.toStdString();
+}
+
+std::vector<juce::File> CaptureSprintSession::findExpressionMapFiles (const juce::File& exprMapFolder)
+{
+    std::vector<juce::File> found;
+    if (! exprMapFolder.isDirectory())
+        return found;
+
+    for (const auto& entry : juce::RangedDirectoryIterator (exprMapFolder,
+                                                            /*isRecursive=*/false,
+                                                            "*",
+                                                            juce::File::findFiles))
+    {
+        const auto f   = entry.getFile();
+        const auto ext = f.getFileExtension().toLowerCase();
+        if (ext == ".expressionmap" || ext == ".plist")
+            found.push_back (f);
+    }
+
+    std::sort (found.begin(), found.end(),
+               [] (const juce::File& a, const juce::File& b)
+               {
+                   const auto an = a.getFileName().toLowerCase();
+                   const auto bn = b.getFileName().toLowerCase();
+                   if (an != bn)
+                       return an < bn;
+                   return a.getFullPathName() < b.getFullPathName();
+               });
+
+    return found;
+}
+
+// ── Plan lifecycle ───────────────────────────────────────────────────────────
+
+bool CaptureSprintSession::loadPlan (const juce::File& batchPlanFile, std::string& outError)
+{
+    outError.clear();
+    try
+    {
+        auto loadedPlan = schemas::loadBatchPlan (batchPlanFile);
+        plan            = std::move (loadedPlan);
+        planFile        = batchPlanFile;
+        loaded          = true;
+        rebuildVisibleIndices (kNoPlanIdx, false);
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        outError = e.what();
+        return false;
+    }
+}
+
+bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&  exprMapFolder,
+                                                           const juce::File&  outputRoot,
+                                                           const std::string& libraryName,
+                                                           const juce::File&  planOutputFile,
+                                                           std::string&       outError)
+{
+    outError.clear();
+
+    if (! exprMapFolder.isDirectory())
+    {
+        outError = "Expression maps folder does not exist: "
+                   + exprMapFolder.getFullPathName().toStdString();
+        return false;
+    }
+    if (outputRoot.getFullPathName().isEmpty())
+    {
+        outError = "Output root folder must not be empty.";
+        return false;
+    }
+    if (planOutputFile.getFullPathName().isEmpty())
+    {
+        outError = "Plan output file path must not be empty.";
+        return false;
+    }
+
+    const auto mapFiles = findExpressionMapFiles (exprMapFolder);
+    if (mapFiles.empty())
+    {
+        outError = "No .expressionmap or .plist files found in "
+                   + exprMapFolder.getFullPathName().toStdString();
+        return false;
+    }
+
+    if (! outputRoot.exists())
+    {
+        if (const auto res = outputRoot.createDirectory(); ! res.wasOk())
+        {
+            outError = "Could not create output root folder: " + res.getErrorMessage().toStdString();
+            return false;
+        }
+    }
+
+    const std::string effectiveLibrary = libraryName.empty()
+                                             ? exprMapFolder.getFileName().toStdString()
+                                             : libraryName;
+    const std::string libSlug = sanitiseIdSlug (effectiveLibrary);
+
+    schemas::BatchPlan newPlan;
+    newPlan.schemaVersion = 1;
+    newPlan.name          = effectiveLibrary + " Capture Sprint";
+    newPlan.outputRoot    = outputRoot.getFullPathName().toStdString();
+
+    std::set<std::string> usedIds;
+    std::set<std::string> usedDirs;
+
+    for (const auto& mapFile : mapFiles)
+    {
+        const std::string instName = mapFile.getFileNameWithoutExtension().toStdString();
+        std::string instSlug = sanitiseIdSlug (instName);
+        if (instSlug.empty())
+            instSlug = "instrument";
+
+        std::string baseId = libSlug.empty() ? instSlug : (libSlug + "_" + instSlug);
+        std::string uniqueId = baseId;
+        int suffix = 2;
+        while (! usedIds.insert (uniqueId).second)
+            uniqueId = baseId + "_" + std::to_string (suffix++);
+
+        std::string baseDir = sanitiseStem (instName, "instrument");
+        std::string uniqueDir = baseDir;
+        int dirSuffix = 2;
+        while (! usedDirs.insert (uniqueDir).second)
+            uniqueDir = baseDir + "_" + std::to_string (dirSuffix++);
+
+        schemas::BatchInstrument inst;
+        inst.id                = uniqueId;
+        inst.library           = effectiveLibrary;
+        inst.instrument        = instName;
+        inst.projectDir        = uniqueDir;
+        inst.status            = schemas::BatchItemStatus::NeedsPrep;
+        inst.loader            = schemas::BatchLoaderType::NeedsManualPrep;
+        inst.expressionMapPath = mapFile.getFullPathName().toStdString();
+
+        newPlan.instruments.push_back (std::move (inst));
+    }
+
+    try
+    {
+        schemas::saveBatchPlan (planOutputFile, newPlan);
+    }
+    catch (const std::exception& e)
+    {
+        outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+        return false;
+    }
+
+    plan     = std::move (newPlan);
+    planFile = planOutputFile;
+    loaded   = true;
+    rebuildVisibleIndices (kNoPlanIdx, false);
+    return true;
+}
+
+// ── Filtering & navigation ───────────────────────────────────────────────────
+
+void CaptureSprintSession::setShowAll (bool showAllInstruments)
+{
+    if (showAll == showAllInstruments)
+        return;
+
+    std::size_t currentPlanIdx = kNoPlanIdx;
+    if (currentVisibleIdx >= 0 && static_cast<std::size_t> (currentVisibleIdx) < visible.size())
+        currentPlanIdx = visible[static_cast<std::size_t> (currentVisibleIdx)];
+
+    showAll = showAllInstruments;
+    rebuildVisibleIndices (currentPlanIdx, false);
+}
+
+bool CaptureSprintSession::selectIndex (int visibleIdx)
+{
+    if (visibleIdx < 0 || static_cast<std::size_t> (visibleIdx) >= visible.size())
+        return false;
+    currentVisibleIdx = visibleIdx;
+    return true;
+}
+
+bool CaptureSprintSession::previous()
+{
+    if (currentVisibleIdx <= 0)
+        return false;
+    --currentVisibleIdx;
+    return true;
+}
+
+bool CaptureSprintSession::skipCurrent()
+{
+    if (currentVisibleIdx < 0
+        || static_cast<std::size_t> (currentVisibleIdx + 1) >= visible.size())
+    {
+        return false;
+    }
+    ++currentVisibleIdx;
+    return true;
+}
+
+bool CaptureSprintSession::markSkipped (std::string& outError)
+{
+    outError.clear();
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+
+    const std::size_t planIdx = visible[static_cast<std::size_t> (currentVisibleIdx)];
+    const auto previousInst   = *inst;
+    inst->status              = schemas::BatchItemStatus::Skipped;
+    inst->lastUpdatedUtc      = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+    try
+    {
+        schemas::saveBatchPlan (planFile, plan);
+    }
+    catch (const std::exception& e)
+    {
+        *inst = previousInst;
+        outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+        return false;
+    }
+
+    rebuildVisibleIndices (planIdx, /*preferNextAfterPlanIdx=*/true);
+    return true;
+}
+
+void CaptureSprintSession::setCurrentSetupNotes (const std::string& notes)
+{
+    if (auto* inst = currentInstrument())
+        inst->setupNotes = notes;
+}
+
+// ── Capture ──────────────────────────────────────────────────────────────────
+
+bool CaptureSprintSession::captureCurrent (const juce::PluginDescription& pluginDesc,
+                                           const juce::MemoryBlock&       state,
+                                           int                            sampleRate,
+                                           int                            blockSize,
+                                           std::string&                   outError)
+{
+    outError.clear();
+
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+    if (state.getSize() == 0)
+    {
+        outError = "Plugin returned an empty state blob.";
+        return false;
+    }
+    if (planFile.getFullPathName().isEmpty())
+    {
+        outError = "No batch_plan.yaml path is associated with this session.";
+        return false;
+    }
+
+    const std::size_t capturedPlanIdx = visible[static_cast<std::size_t> (currentVisibleIdx)];
+    const auto        previousInst    = *inst;
+    const juce::File  projectDir      = resolveInstrumentProjectDir (*inst);
+    if (projectDir.getFullPathName().isEmpty())
+    {
+        outError = "Could not resolve project_dir for instrument '" + inst->id + "'.";
+        return false;
+    }
+
+    try
+    {
+        // 1. Load or scaffold <project_dir>
+        Project proj = projectDir.getChildFile ("project.yaml").existsAsFile()
+                           ? ProjectIO::load (projectDir)
+                           : ProjectScaffold::create (
+                                 projectDir,
+                                 inst->instrument.empty() ? inst->id : inst->instrument);
+
+        // 2. Write <project_dir>/plugin.yaml
+        const auto pluginSchema = makePluginSchema (pluginDesc, sampleRate, blockSize);
+        io::YamlIO::saveAtomic (projectDir.getChildFile ("plugin.yaml"),
+                                YAML::convert<schemas::Plugin>::encode (pluginSchema));
+
+        // 3. Write <project_dir>/patches/<sanitized_name>.yaml + state sidecar
+        const std::string stem = sanitiseStem (
+            inst->instrument.empty() ? inst->id : inst->instrument, "patch");
+        const auto patchYamlPath = projectDir.getChildFile ("patches")
+                                             .getChildFile (juce::String (stem) + ".yaml");
+        const auto stateBinPath  = projectDir.getChildFile ("patches/state")
+                                             .getChildFile (juce::String (stem) + ".bin");
+
+        PatchIO::writePatch (patchYamlPath, stateBinPath, pluginDesc, state, stem);
+
+        // 4. Update project.yaml
+        const std::string relPatchPath = patchYamlPath.getRelativePathFrom (projectDir)
+                                                      .replaceCharacter ('\\', '/')
+                                                      .toStdString();
+        proj.data().pluginYaml = "plugin.yaml";
+        proj.data().patchYaml  = relPatchPath;
+        if (proj.data().notes.empty() && ! inst->setupNotes.empty())
+            proj.data().notes = inst->setupNotes;
+        ProjectIO::save (proj);
+
+        // 5. Update BatchInstrument and atomically save batch_plan.yaml
+        inst->loader         = schemas::BatchLoaderType::SavedPatch;
+        inst->patchPath      = relPatchPath;
+        inst->status         = schemas::BatchItemStatus::Pending;
+        inst->pluginName     = pluginDesc.name.toStdString();
+        inst->pluginFormat   = pluginDesc.pluginFormatName.toStdString();
+        inst->pluginPath     = pluginDesc.fileOrIdentifier.toStdString();
+        inst->lastError.clear();
+        inst->lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+        schemas::saveBatchPlan (planFile, plan);
+    }
+    catch (const std::exception& e)
+    {
+        *inst = previousInst;
+        outError = e.what();
+        return false;
+    }
+
+    // 6. Advance automatically to the next uncaptured item
+    rebuildVisibleIndices (capturedPlanIdx, /*preferNextAfterPlanIdx=*/true);
+    return true;
+}
+
+// ── Queries ──────────────────────────────────────────────────────────────────
+
+const schemas::BatchInstrument* CaptureSprintSession::currentInstrument() const noexcept
+{
+    if (currentVisibleIdx < 0 || static_cast<std::size_t> (currentVisibleIdx) >= visible.size())
+        return nullptr;
+    const std::size_t idx = visible[static_cast<std::size_t> (currentVisibleIdx)];
+    if (idx >= plan.instruments.size())
+        return nullptr;
+    return &plan.instruments[idx];
+}
+
+schemas::BatchInstrument* CaptureSprintSession::currentInstrument() noexcept
+{
+    if (currentVisibleIdx < 0 || static_cast<std::size_t> (currentVisibleIdx) >= visible.size())
+        return nullptr;
+    const std::size_t idx = visible[static_cast<std::size_t> (currentVisibleIdx)];
+    if (idx >= plan.instruments.size())
+        return nullptr;
+    return &plan.instruments[idx];
+}
+
+int CaptureSprintSession::capturedCount() const noexcept
+{
+    int count = 0;
+    for (const auto& inst : plan.instruments)
+    {
+        if (inst.loader == schemas::BatchLoaderType::SavedPatch
+            && (inst.status == schemas::BatchItemStatus::Pending
+                || inst.status == schemas::BatchItemStatus::Done))
+        {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int CaptureSprintSession::needsPrepCount() const noexcept
+{
+    int count = 0;
+    for (const auto& inst : plan.instruments)
+    {
+        if (needsPrep (inst))
+            ++count;
+    }
+    return count;
+}
+
+juce::File CaptureSprintSession::resolveInstrumentProjectDir (const schemas::BatchInstrument& inst) const
+{
+    if (inst.projectDir.empty())
+        return {};
+    const juce::String raw (inst.projectDir);
+    if (juce::File::isAbsolutePath (raw))
+        return juce::File (raw);
+
+    const auto planDir = planFile.getParentDirectory();
+    if (! plan.outputRoot.empty())
+    {
+        const auto root = resolveRelativePath (plan.outputRoot, planDir);
+        return root.getChildFile (raw);
+    }
+    return planDir.getChildFile (raw);
+}
+
+std::vector<juce::File> CaptureSprintSession::readyProjectDirs() const
+{
+    std::vector<juce::File> dirs;
+    if (! loaded)
+        return dirs;
+
+    for (const auto& inst : plan.instruments)
+    {
+        if (inst.loader == schemas::BatchLoaderType::SavedPatch
+            && (inst.status == schemas::BatchItemStatus::Pending
+                || inst.status == schemas::BatchItemStatus::Done))
+        {
+            const auto dir = resolveInstrumentProjectDir (inst);
+            if (dir.getChildFile ("project.yaml").existsAsFile())
+                dirs.push_back (dir);
+        }
+    }
+    return dirs;
+}
+
+std::string CaptureSprintSession::cliCommand() const
+{
+    if (planFile.getFullPathName().isEmpty())
+        return "./vstdelayest-cli run-batch \"<batch_plan.yaml>\"";
+    return "./vstdelayest-cli run-batch \""
+           + escapeForDoubleQuotes (planFile.getFullPathName().toStdString()) + "\"";
+}
+
+// ── Private helpers ──────────────────────────────────────────────────────────
+
+void CaptureSprintSession::rebuildVisibleIndices (std::size_t preferredPlanIdx,
+                                                  bool        preferNextAfterPlanIdx)
+{
+    visible.clear();
+    for (std::size_t i = 0; i < plan.instruments.size(); ++i)
+    {
+        if (showAll || needsPrep (plan.instruments[i]))
+            visible.push_back (i);
+    }
+
+    if (visible.empty())
+    {
+        currentVisibleIdx = -1;
+        return;
+    }
+
+    if (preferNextAfterPlanIdx && preferredPlanIdx != kNoPlanIdx)
+    {
+        // Prefer the next item needing prep after preferredPlanIdx (wrapping around).
+        for (std::size_t vi = 0; vi < visible.size(); ++vi)
+        {
+            if (visible[vi] > preferredPlanIdx && needsPrep (plan.instruments[visible[vi]]))
+            {
+                currentVisibleIdx = static_cast<int> (vi);
+                return;
+            }
+        }
+        for (std::size_t vi = 0; vi < visible.size(); ++vi)
+        {
+            if (needsPrep (plan.instruments[visible[vi]]))
+            {
+                currentVisibleIdx = static_cast<int> (vi);
+                return;
+            }
+        }
+        // If no items need prep anymore (e.g. showAll == true), advance to next item.
+        for (std::size_t vi = 0; vi < visible.size(); ++vi)
+        {
+            if (visible[vi] > preferredPlanIdx)
+            {
+                currentVisibleIdx = static_cast<int> (vi);
+                return;
+            }
+        }
+        currentVisibleIdx = static_cast<int> (visible.size()) - 1;
+        return;
+    }
+
+    if (preferredPlanIdx != kNoPlanIdx)
+    {
+        for (std::size_t vi = 0; vi < visible.size(); ++vi)
+        {
+            if (visible[vi] == preferredPlanIdx)
+            {
+                currentVisibleIdx = static_cast<int> (vi);
+                return;
+            }
+        }
+    }
+
+    currentVisibleIdx = 0;
+}
+
+}  // namespace vstdelayest::project

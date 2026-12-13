@@ -1,0 +1,635 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#include <gtest/gtest.h>
+
+#include <string>
+#include <vector>
+
+#include <juce_core/juce_core.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <audio_plugin/hosting/HostedPluginManager.h>
+#include <audio_plugin/io/YamlIO.h>
+#include <audio_plugin/project/CaptureSprintSession.h>
+#include <audio_plugin/project/PatchIO.h>
+#include <audio_plugin/project/ProjectIO.h>
+#include <audio_plugin/schemas/BatchPlan.h>
+#include <audio_plugin/schemas/Patch.h>
+#include <audio_plugin/schemas/Plugin.h>
+#include <audio_plugin/ui/widgets/CaptureSprintDialog.h>
+
+namespace
+{
+
+class ScopedTempDir
+{
+public:
+    ScopedTempDir()
+    {
+        dir = juce::File::createTempFile ("vstdelayest_capture_sprint").getNonexistentSibling();
+        dir.createDirectory();
+    }
+    ~ScopedTempDir() { dir.deleteRecursively(); }
+
+    [[nodiscard]] juce::File root() const { return dir; }
+    [[nodiscard]] juce::File child (const juce::String& name) const
+    {
+        return dir.getChildFile (name);
+    }
+
+private:
+    juce::File dir;
+};
+
+juce::PluginDescription makeSyntheticPluginDesc()
+{
+    juce::PluginDescription desc;
+    desc.name             = "Albion Colossus";
+    desc.descriptiveName  = "Albion Colossus";
+    desc.pluginFormatName = "VST3";
+    desc.category         = "Instrument";
+    desc.manufacturerName = "Spitfire Audio";
+    desc.version          = "1.2.0";
+    desc.fileOrIdentifier = "/Library/Audio/Plug-Ins/VST3/Albion Colossus.vst3";
+    desc.uniqueId         = 0x41434f4c;
+    desc.isInstrument     = true;
+    desc.numInputChannels  = 0;
+    desc.numOutputChannels = 2;
+    return desc;
+}
+
+vstdelayest::schemas::BatchPlan makeMixedPlan (const juce::File& outputRoot)
+{
+    using namespace vstdelayest::schemas;
+    BatchPlan plan;
+    plan.schemaVersion = 1;
+    plan.name          = "Test Sprint Plan";
+    plan.outputRoot    = outputRoot.getFullPathName().toStdString();
+
+    {
+        BatchInstrument inst;
+        inst.id                = "colossus_violins";
+        inst.library           = "Albion Colossus";
+        inst.instrument        = "Strings Violins";
+        inst.projectDir        = "strings_violins";
+        inst.status            = BatchItemStatus::NeedsPrep;
+        inst.loader            = BatchLoaderType::NeedsManualPrep;
+        inst.expressionMapPath = "/tmp/Strings_Violins.expressionmap";
+        inst.setupNotes        = "Disable reverb, Close mic";
+        inst.lastError         = "stale error";
+        plan.instruments.push_back (std::move (inst));
+    }
+    {
+        BatchInstrument inst;
+        inst.id                = "colossus_already_done";
+        inst.library           = "Albion Colossus";
+        inst.instrument        = "Already Done Brass";
+        inst.projectDir        = "already_done_brass";
+        inst.status            = BatchItemStatus::Done;
+        inst.loader            = BatchLoaderType::SavedPatch;
+        inst.patchPath         = "patches/brass.yaml";
+        plan.instruments.push_back (std::move (inst));
+    }
+    {
+        BatchInstrument inst;
+        inst.id                = "colossus_cellos";
+        inst.library           = "Albion Colossus";
+        inst.instrument        = "Strings Cellos";
+        inst.projectDir        = "strings_cellos";
+        inst.status            = BatchItemStatus::NeedsPrep;
+        inst.loader            = BatchLoaderType::NeedsManualPrep;
+        inst.expressionMapPath = "/tmp/Strings_Cellos.expressionmap";
+        inst.setupNotes        = "Close + Tree 50/50";
+        plan.instruments.push_back (std::move (inst));
+    }
+    {
+        BatchInstrument inst;
+        inst.id                = "colossus_basses";
+        inst.library           = "Albion Colossus";
+        inst.instrument        = "Strings Basses";
+        inst.projectDir        = "strings_basses";
+        inst.status            = BatchItemStatus::Pending;
+        inst.loader            = BatchLoaderType::NeedsManualPrep;  // still needs prep by loader
+        plan.instruments.push_back (std::move (inst));
+    }
+    return plan;
+}
+
+void expectVisibleChildrenWithinBoundsAndNonOverlapping (juce::Component& comp,
+                                                         int expectedW,
+                                                         int expectedH)
+{
+    std::vector<juce::Component*> visible;
+    for (int i = 0; i < comp.getNumChildComponents(); ++i)
+    {
+        auto* c = comp.getChildComponent (i);
+        if (! c->isVisible())
+            continue;
+        EXPECT_GT (c->getWidth(),  0) << "Child index " << i << " width <= 0";
+        EXPECT_GT (c->getHeight(), 0) << "Child index " << i << " height <= 0";
+        EXPECT_GE (c->getX(),      0) << "Child index " << i << " x < 0";
+        EXPECT_GE (c->getY(),      0) << "Child index " << i << " y < 0";
+        EXPECT_LE (c->getRight(),  expectedW) << "Child index " << i << " exceeds width";
+        EXPECT_LE (c->getBottom(), expectedH) << "Child index " << i << " exceeds height";
+        visible.push_back (c);
+    }
+
+    for (std::size_t i = 0; i < visible.size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < visible.size(); ++j)
+        {
+            EXPECT_FALSE (visible[i]->getBounds().intersects (visible[j]->getBounds()))
+                << "Overlap between child " << i << " ("
+                << visible[i]->getBounds().toString().toStdString() << ") and child " << j
+                << " (" << visible[j]->getBounds().toString().toStdString() << ")";
+        }
+    }
+}
+
+}  // namespace
+
+// ── CaptureSprintSession tests ───────────────────────────────────────────────
+
+TEST (CaptureSprintSession, LoadsPlanAndFiltersNeedsPrepVsShowAll)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (outRoot));
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+    EXPECT_TRUE (session.isLoaded());
+    EXPECT_EQ (session.totalCount(), 4);
+    EXPECT_EQ (session.needsPrepCount(), 3);
+    EXPECT_EQ (session.capturedCount(), 1);
+
+    // Default showAll == false: only the 3 items needing prep are visible.
+    EXPECT_FALSE (session.getShowAll());
+    ASSERT_EQ (session.visibleIndices().size(), 3u);
+    EXPECT_EQ (session.currentVisibleIndex(), 0);
+    ASSERT_NE (session.currentInstrument(), nullptr);
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_violins");
+
+    // Toggle showAll == true: all 4 items are visible and current selection stays on violins.
+    session.setShowAll (true);
+    EXPECT_TRUE (session.getShowAll());
+    ASSERT_EQ (session.visibleIndices().size(), 4u);
+    ASSERT_NE (session.currentInstrument(), nullptr);
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_violins");
+
+    // Select the Done item, then turn showAll back off: falls back to first needs_prep item.
+    ASSERT_TRUE (session.selectIndex (1));
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_already_done");
+
+    session.setShowAll (false);
+    ASSERT_EQ (session.visibleIndices().size(), 3u);
+    ASSERT_NE (session.currentInstrument(), nullptr);
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_violins");
+}
+
+TEST (CaptureSprintSession, CaptureCurrentWritesProjectPatchUpdatesPlanAndAdvances)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (outRoot));
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+
+    // Edit setup notes before capture.
+    session.setCurrentSetupNotes ("Disable reverb, Close mic, Tightness 100%");
+
+    const auto desc = makeSyntheticPluginDesc();
+    const std::string payload = "SYNTHETIC_VST3_STATE_BLOB_0123456789";
+    juce::MemoryBlock state (payload.data(), payload.size());
+
+    ASSERT_TRUE (session.captureCurrent (desc, state, 48000, 128, err)) << err;
+
+    // 1. Verify <project_dir> files were scaffolded and written cleanly.
+    const auto projDir      = outRoot.getChildFile ("strings_violins");
+    const auto projYaml     = projDir.getChildFile ("project.yaml");
+    const auto pluginYaml   = projDir.getChildFile ("plugin.yaml");
+    const auto patchYaml    = projDir.getChildFile ("patches/strings-violins.yaml");
+    const auto stateBinFile = projDir.getChildFile ("patches/state/strings-violins.bin");
+
+    EXPECT_TRUE (projYaml.existsAsFile());
+    EXPECT_TRUE (pluginYaml.existsAsFile());
+    EXPECT_TRUE (patchYaml.existsAsFile());
+    EXPECT_TRUE (stateBinFile.existsAsFile());
+
+    // Load project back via ProjectIO and verify pointers.
+    const auto loadedProj = project::ProjectIO::load (projDir);
+    EXPECT_EQ (loadedProj.data().pluginYaml, "plugin.yaml");
+    EXPECT_EQ (loadedProj.data().patchYaml,  "patches/strings-violins.yaml");
+    EXPECT_EQ (loadedProj.data().notes,      "Disable reverb, Close mic, Tightness 100%");
+
+    // Load plugin.yaml back and verify description + host settings.
+    const auto loadedPlugin = io::YamlIO::load (pluginYaml).as<schemas::Plugin>();
+    EXPECT_EQ (loadedPlugin.name, "Albion Colossus");
+    EXPECT_EQ (loadedPlugin.path, "/Library/Audio/Plug-Ins/VST3/Albion Colossus.vst3");
+    EXPECT_EQ (loadedPlugin.host.sampleRate, 48000);
+    EXPECT_EQ (loadedPlugin.host.blockSize,  128);
+    EXPECT_FALSE (loadedPlugin.descriptionXml.empty());
+
+    // Load patch.yaml + binary sidecar back and verify state bytes round-trip.
+    const auto loadedPatch = io::YamlIO::load (patchYaml).as<schemas::Patch>();
+    const auto loadedBlob  = project::PatchIO::loadStateBlob (patchYaml, loadedPatch);
+    EXPECT_EQ (loadedBlob.getSize(), state.getSize());
+    EXPECT_EQ (std::memcmp (loadedBlob.getData(), state.getData(), state.getSize()), 0);
+
+    // 2. Verify batch_plan.yaml was atomically updated on disk.
+    const auto reloadedPlan = schemas::loadBatchPlan (planFile);
+    ASSERT_EQ (reloadedPlan.instruments.size(), 4u);
+    const auto& updatedInst = reloadedPlan.instruments[0];
+    EXPECT_EQ (updatedInst.loader,       schemas::BatchLoaderType::SavedPatch);
+    EXPECT_EQ (updatedInst.status,       schemas::BatchItemStatus::Pending);
+    EXPECT_EQ (updatedInst.patchPath,    "patches/strings-violins.yaml");
+    EXPECT_EQ (updatedInst.pluginName,   "Albion Colossus");
+    EXPECT_EQ (updatedInst.pluginFormat, "VST3");
+    EXPECT_EQ (updatedInst.pluginPath,   "/Library/Audio/Plug-Ins/VST3/Albion Colossus.vst3");
+    EXPECT_TRUE (updatedInst.lastError.empty());
+    EXPECT_EQ (updatedInst.setupNotes,   "Disable reverb, Close mic, Tightness 100%");
+
+    // 3. Cursor automatically advanced to the next uncaptured item (cellos).
+    EXPECT_EQ (session.needsPrepCount(), 2);
+    EXPECT_EQ (session.capturedCount(),  2);
+    ASSERT_EQ (session.visibleIndices().size(), 2u);
+    ASSERT_NE (session.currentInstrument(), nullptr);
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_cellos");
+
+    // 4. Ready project dirs includes the newly captured project, and CLI command references plan.
+    const auto ready = session.readyProjectDirs();
+    ASSERT_EQ (ready.size(), 1u);
+    EXPECT_EQ (ready[0], projDir);
+    EXPECT_NE (session.cliCommand().find (planFile.getFullPathName().toStdString()),
+               std::string::npos);
+}
+
+TEST (CaptureSprintSession, NavigationSkipMarkSkippedPreviousAndSelectIndex)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (outRoot));
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+
+    // Initial: visible = [violins, cellos, basses]
+    EXPECT_FALSE (session.previous());
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_violins");
+
+    // skipCurrent() advances without changing status (violins remains NeedsPrep)
+    EXPECT_TRUE (session.skipCurrent());
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_cellos");
+    EXPECT_EQ (session.getPlan().instruments[0].status, schemas::BatchItemStatus::NeedsPrep);
+
+    // previous() goes back to violins
+    EXPECT_TRUE (session.previous());
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_violins");
+
+    // selectIndex() jumps directly to basses (visible index 2)
+    EXPECT_TRUE (session.selectIndex (2));
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_basses");
+    EXPECT_FALSE (session.skipCurrent());   // already at last item
+    EXPECT_FALSE (session.selectIndex (99));
+    EXPECT_FALSE (session.selectIndex (-1));
+
+    // markSkipped() on cellos (visible index 1) persists Skipped to disk and advances to basses
+    ASSERT_TRUE (session.selectIndex (1));
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_cellos");
+    ASSERT_TRUE (session.markSkipped (err)) << err;
+
+    const auto reloaded = schemas::loadBatchPlan (planFile);
+    EXPECT_EQ (reloaded.instruments[2].status, schemas::BatchItemStatus::Skipped);
+    // basses still has loader == NeedsManualPrep, so cursor advances to basses
+    ASSERT_NE (session.currentInstrument(), nullptr);
+    EXPECT_EQ (session.currentInstrument()->id, "colossus_basses");
+}
+
+TEST (CaptureSprintSession, CreatesSprintPlanFromExpressionMapsFolder)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir    = tmp.child ("maps");
+    const auto outputRoot = tmp.child ("sprint_out");
+    const auto planFile   = outputRoot.getChildFile ("batch_plan.yaml");
+    mapsDir.createDirectory();
+
+    // Create synthetic .expressionmap, .plist, and an unrelated .txt file (out of alphabetical order)
+    mapsDir.getChildFile ("Zebra_Horns.plist").replaceWithText ("<plist/>");
+    mapsDir.getChildFile ("Alpha Violins.expressionmap").replaceWithText ("<InstrumentMap/>");
+    mapsDir.getChildFile ("Middle Cellos.EXPRESSIONMAP").replaceWithText ("<InstrumentMap/>");
+    mapsDir.getChildFile ("README.txt").replaceWithText ("ignore me");
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (
+        mapsDir, outputRoot, "SINE Berlin", planFile, err)) << err;
+
+    EXPECT_TRUE (planFile.existsAsFile());
+    EXPECT_EQ (session.totalCount(), 3);
+    EXPECT_EQ (session.needsPrepCount(), 3);
+    EXPECT_EQ (session.capturedCount(), 0);
+
+    // Reload from disk and verify alphabetical ordering & fields
+    const auto reloaded = schemas::loadBatchPlan (planFile);
+    ASSERT_EQ (reloaded.instruments.size(), 3u);
+
+    EXPECT_EQ (reloaded.instruments[0].instrument, "Alpha Violins");
+    EXPECT_EQ (reloaded.instruments[1].instrument, "Middle Cellos");
+    EXPECT_EQ (reloaded.instruments[2].instrument, "Zebra_Horns");
+
+    for (const auto& inst : reloaded.instruments)
+    {
+        EXPECT_EQ (inst.library, "SINE Berlin");
+        EXPECT_EQ (inst.status,  schemas::BatchItemStatus::NeedsPrep);
+        EXPECT_EQ (inst.loader,  schemas::BatchLoaderType::NeedsManualPrep);
+        EXPECT_FALSE (inst.id.empty());
+        EXPECT_FALSE (inst.projectDir.empty());
+        EXPECT_FALSE (inst.expressionMapPath.empty());
+    }
+}
+
+// ── CaptureSprintDialog UI layout & interaction tests ────────────────────────
+
+TEST (CaptureSprintDialog, LayoutHasPositiveNonOverlappingBounds)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager manager;
+    ui::widgets::CaptureSprintDialog dialog (manager);
+
+    for (const auto [w, h] : std::vector<std::pair<int, int>> { { 860, 620 }, { 900, 640 }, { 1100, 740 } })
+    {
+        dialog.setBounds (0, 0, w, h);
+        dialog.resized();
+        expectVisibleChildrenWithinBoundsAndNonOverlapping (dialog, w, h);
+    }
+}
+
+TEST (CaptureSprintDialog, KeyboardShortcutCapturesWithInjectedStateProvider)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (outRoot));
+
+    hosting::HostedPluginManager manager;
+    ui::widgets::CaptureSprintDialog dialog (manager);
+    dialog.setBounds (0, 0, 860, 620);
+    dialog.resized();
+
+    ASSERT_TRUE (dialog.loadPlanFile (planFile));
+    EXPECT_EQ (dialog.getSession().needsPrepCount(), 3);
+
+    const std::string payload = "DIALOG_SHORTCUT_STATE_BYTES";
+    dialog.setTestStateProvider (
+        makeSyntheticPluginDesc(),
+        [payload]
+        {
+            return juce::MemoryBlock (payload.data(), payload.size());
+        });
+
+    // Trigger Cmd+S / Ctrl+S
+    const bool handled = dialog.keyPressed (
+        juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 0));
+    EXPECT_TRUE (handled);
+
+    EXPECT_EQ (dialog.getSession().needsPrepCount(), 2);
+    EXPECT_EQ (dialog.getSession().capturedCount(),  2);
+    ASSERT_NE (dialog.getSession().currentInstrument(), nullptr);
+    EXPECT_EQ (dialog.getSession().currentInstrument()->id, "colossus_cellos");
+    EXPECT_TRUE (outRoot.getChildFile ("strings_violins/project.yaml").existsAsFile());
+}
+
+TEST (CaptureSprintSession, ResolvesRelativeAndAbsoluteProjectDirsConsistently)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto planDir  = tmp.child ("plans");
+    planDir.createDirectory();
+    const auto planFile = planDir.getChildFile ("batch_plan.yaml");
+    const auto absProj  = tmp.child ("abs_project");
+
+    schemas::BatchPlan plan;
+    plan.schemaVersion = 1;
+    plan.name          = "Relative Paths Plan";
+    plan.outputRoot    = "../out_projects";
+
+    {
+        schemas::BatchInstrument inst;
+        inst.id         = "rel_inst";
+        inst.projectDir = "violins";
+        inst.status     = schemas::BatchItemStatus::NeedsPrep;
+        inst.loader     = schemas::BatchLoaderType::NeedsManualPrep;
+        plan.instruments.push_back (inst);
+    }
+    {
+        schemas::BatchInstrument inst;
+        inst.id         = "abs_inst";
+        inst.projectDir = absProj.getFullPathName().toStdString();
+        inst.status     = schemas::BatchItemStatus::NeedsPrep;
+        inst.loader     = schemas::BatchLoaderType::NeedsManualPrep;
+        plan.instruments.push_back (inst);
+    }
+    schemas::saveBatchPlan (planFile, plan);
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+
+    EXPECT_EQ (session.resolveInstrumentProjectDir (session.getPlan().instruments[0]),
+               tmp.child ("out_projects/violins"));
+    EXPECT_EQ (session.resolveInstrumentProjectDir (session.getPlan().instruments[1]),
+               absProj);
+
+    // Also verify empty output_root resolves relative to planFile's directory.
+    plan.outputRoot.clear();
+    schemas::saveBatchPlan (planFile, plan);
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+    EXPECT_EQ (session.resolveInstrumentProjectDir (session.getPlan().instruments[0]),
+               planDir.getChildFile ("violins"));
+}
+
+TEST (CaptureSprintSession, DeduplicatesIdsAndProjectDirsFromExpressionMapsFolder)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir    = tmp.child ("dup_maps");
+    const auto outputRoot = tmp.child ("dup_out");
+    const auto planFile   = outputRoot.getChildFile ("batch_plan.yaml");
+    mapsDir.createDirectory();
+
+    // Colliding stems across .expressionmap / .plist and punctuation variants
+    mapsDir.getChildFile ("Violins.expressionmap").replaceWithText ("<InstrumentMap/>");
+    mapsDir.getChildFile ("Violins.plist").replaceWithText ("<plist/>");
+    mapsDir.getChildFile ("Violins!.expressionmap").replaceWithText ("<InstrumentMap/>");
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (
+        mapsDir, outputRoot, "Colossus", planFile, err)) << err;
+
+    const auto val = schemas::validateBatchPlan (session.getPlan());
+    EXPECT_TRUE (val.ok);
+    ASSERT_EQ (session.getPlan().instruments.size(), 3u);
+
+    std::set<std::string> ids;
+    std::set<std::string> dirs;
+    for (const auto& inst : session.getPlan().instruments)
+    {
+        EXPECT_TRUE (ids.insert (inst.id).second) << "Duplicate id: " << inst.id;
+        EXPECT_TRUE (dirs.insert (inst.projectDir).second) << "Duplicate projectDir: " << inst.projectDir;
+    }
+}
+
+TEST (CaptureSprintSession, CliCommandEscapesShellMetacharactersInPath)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto trickyDir = tmp.child ("My $100 \"Orchestra\" `Sprint`");
+    trickyDir.createDirectory();
+    const auto planFile = trickyDir.getChildFile ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (tmp.child ("projects")));
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+
+    const auto cmd = session.cliCommand();
+    EXPECT_NE (cmd.find ("\\$100"), std::string::npos) << cmd;
+    EXPECT_NE (cmd.find ("\\\"Orchestra\\\""), std::string::npos) << cmd;
+    EXPECT_NE (cmd.find ("\\`Sprint\\`"), std::string::npos) << cmd;
+}
+
+TEST (CaptureSprintSession, ShowAllAndCapturingLastNeedsPrepKeepsCursorValid)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (outRoot));
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+
+    const auto desc = makeSyntheticPluginDesc();
+    const std::string payload = "STATE_BYTES";
+    juce::MemoryBlock state (payload.data(), payload.size());
+
+    // Capture all 3 NeedsPrep items with showAll == false
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_NE (session.currentInstrument(), nullptr);
+        ASSERT_TRUE (session.captureCurrent (desc, state, 48000, 128, err)) << err;
+    }
+
+    EXPECT_EQ (session.needsPrepCount(), 0);
+    EXPECT_TRUE (session.visibleIndices().empty());
+    EXPECT_EQ (session.currentVisibleIndex(), -1);
+    EXPECT_EQ (session.currentInstrument(), nullptr);
+
+    // Toggle showAll == true: all 4 items appear and cursor snaps to 0
+    session.setShowAll (true);
+    ASSERT_EQ (session.visibleIndices().size(), 4u);
+    EXPECT_EQ (session.currentVisibleIndex(), 0);
+    ASSERT_NE (session.currentInstrument(), nullptr);
+
+    // Re-capturing while showAll == true advances cleanly without going out of bounds
+    ASSERT_TRUE (session.selectIndex (3));
+    ASSERT_TRUE (session.captureCurrent (desc, state, 48000, 128, err)) << err;
+    EXPECT_GE (session.currentVisibleIndex(), 0);
+    EXPECT_LT (session.currentVisibleIndex(), 4);
+    ASSERT_NE (session.currentInstrument(), nullptr);
+
+    // Toggle showAll back to false when 0 items need prep -> empty, cursor == -1
+    session.setShowAll (false);
+    EXPECT_TRUE (session.visibleIndices().empty());
+    EXPECT_EQ (session.currentVisibleIndex(), -1);
+    EXPECT_EQ (session.currentInstrument(), nullptr);
+}
+
+TEST (CaptureSprintDialog, ShortcutWorksWhenSetupNotesEditorIsOriginatingComponent)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (outRoot));
+
+    hosting::HostedPluginManager manager;
+    ui::widgets::CaptureSprintDialog dialog (manager);
+    dialog.setBounds (0, 0, 900, 640);
+    dialog.resized();
+
+    ASSERT_TRUE (dialog.loadPlanFile (planFile));
+
+    const std::string payload = "NOTES_FOCUSED_SHORTCUT_STATE";
+    dialog.setTestStateProvider (
+        makeSyntheticPluginDesc(),
+        [payload]
+        {
+            return juce::MemoryBlock (payload.data(), payload.size());
+        });
+
+    // Locate the child TextEditor (setupNotesEditor) and verify Cmd+S / Ctrl+S
+    // dispatched through it does not get swallowed as text input.
+    juce::TextEditor* notesEditor = nullptr;
+    for (int i = 0; i < dialog.getNumChildComponents(); ++i)
+    {
+        if (auto* te = dynamic_cast<juce::TextEditor*> (dialog.getChildComponent (i)))
+        {
+            notesEditor = te;
+            break;
+        }
+    }
+    ASSERT_NE (notesEditor, nullptr);
+    const auto textBefore = notesEditor->getText();
+
+    // Simulate ComponentPeer::handleKeyPress dispatch when setupNotesEditor has focus:
+    // JUCE runs attached KeyListeners BEFORE TextEditor::keyPressed, so CaptureSprintDialog's
+    // KeyListener intercepts Cmd+S / Ctrl+S before TextEditor can swallow it as text input.
+    const juce::KeyPress cmdS ('s', juce::ModifierKeys::commandModifier, 's');
+    EXPECT_TRUE (dialog.keyPressed (cmdS, notesEditor));
+
+    EXPECT_EQ (dialog.getSession().needsPrepCount(), 2);
+    EXPECT_EQ (dialog.getSession().capturedCount(),  2);
+    EXPECT_TRUE (outRoot.getChildFile ("strings_violins/project.yaml").existsAsFile());
+    // Captured setup notes were not corrupted by an 's' keystroke
+    const auto reloaded = schemas::loadBatchPlan (planFile);
+    EXPECT_EQ (reloaded.instruments[0].setupNotes, textBefore.toStdString());
+}

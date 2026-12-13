@@ -17,6 +17,7 @@
 #include "WelcomePage.h"
 
 #include "../widgets/BatchQueueDialog.h"
+#include "../widgets/CaptureSprintDialog.h"
 #include "../../app/Theme.h"
 
 namespace vstdelayest::ui::pages
@@ -536,10 +537,20 @@ WelcomePage::WelcomePage (app::Recents& r, hosting::HostedPluginManager* m)
             safeThis->launchBatchDialog();
     };
     batchButton.setEnabled (manager != nullptr);
+    captureSprintButton.setTooltip (
+        "Rapidly capture patch states for SINE Player, Albion Colossus, Opus, "
+        "or custom Kontakt patches in a single plugin window");
+    captureSprintButton.onClick = [safeThis]
+    {
+        if (safeThis != nullptr)
+            safeThis->launchCaptureSprintDialog();
+    };
+    captureSprintButton.setEnabled (manager != nullptr);
     addAndMakeVisible (newButton);
     addAndMakeVisible (openButton);
     addAndMakeVisible (duplicateButton);
     addAndMakeVisible (batchButton);
+    addAndMakeVisible (captureSprintButton);
 
     recentsHeader.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     recentsHeader.setColour (juce::Label::textColourId, theme::textDim());
@@ -582,14 +593,15 @@ void WelcomePage::resized()
     // Centred button row.
     auto buttonBand = bounds.removeFromTop (kButtonH);
     const int availW = juce::jmax (320, buttonBand.getWidth() - listPad * 2);
-    const int btnW   = juce::jmin (kButtonW, (availW - kButtonGap * 3) / 4);
-    const int totalW = btnW * 4 + kButtonGap * 3;
+    const int btnW   = juce::jmin (kButtonW, (availW - kButtonGap * 4) / 5);
+    const int totalW = btnW * 5 + kButtonGap * 4;
     const int leftX  = buttonBand.getX() + (buttonBand.getWidth() - totalW) / 2;
     const int rowY   = buttonBand.getY();
-    newButton      .setBounds (leftX,                        rowY, btnW, kButtonH);
-    openButton     .setBounds (leftX + (btnW + kButtonGap),     rowY, btnW, kButtonH);
-    duplicateButton.setBounds (leftX + (btnW + kButtonGap) * 2, rowY, btnW, kButtonH);
-    batchButton    .setBounds (leftX + (btnW + kButtonGap) * 3, rowY, btnW, kButtonH);
+    newButton          .setBounds (leftX,                        rowY, btnW, kButtonH);
+    openButton         .setBounds (leftX + (btnW + kButtonGap),     rowY, btnW, kButtonH);
+    duplicateButton    .setBounds (leftX + (btnW + kButtonGap) * 2, rowY, btnW, kButtonH);
+    batchButton        .setBounds (leftX + (btnW + kButtonGap) * 3, rowY, btnW, kButtonH);
+    captureSprintButton.setBounds (leftX + (btnW + kButtonGap) * 4, rowY, btnW, kButtonH);
 
     bounds.removeFromTop (32);
     bounds.reduce (listPad, 0);
@@ -750,15 +762,43 @@ void WelcomePage::launchDuplicateFlow (const juce::File& initialSource)
     opts.launchAsync();
 }
 
-void WelcomePage::launchBatchDialog()
+void WelcomePage::launchBatchDialog (const std::vector<juce::File>& initialQueue)
 {
     if (manager == nullptr)
         return;
 
-    auto* content = new widgets::BatchQueueDialog (*manager, recents.entries());
+    auto* content = new widgets::BatchQueueDialog (*manager, recents.entries(), initialQueue);
 
     juce::DialogWindow::LaunchOptions opts;
     opts.dialogTitle                  = "Batch Measure & Analyze";
+    opts.content.setOwned (content);
+    opts.componentToCentreAround       = this;
+    opts.escapeKeyTriggersCloseButton = false;
+    opts.useNativeTitleBar             = true;
+    opts.resizable                     = true;
+    opts.dialogBackgroundColour        = theme::bg();
+    opts.launchAsync();
+}
+
+void WelcomePage::launchCaptureSprintDialog()
+{
+    if (manager == nullptr)
+        return;
+
+    juce::Component::SafePointer<WelcomePage> safeThis (this);
+    auto* content = new widgets::CaptureSprintDialog (
+        *manager,
+        [safeThis] (const std::vector<juce::File>& readyDirs)
+        {
+            juce::MessageManager::callAsync ([safeThis, readyDirs]
+            {
+                if (safeThis != nullptr)
+                    safeThis->launchBatchDialog (readyDirs);
+            });
+        });
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle                  = "Capture Sprint";
     opts.content.setOwned (content);
     opts.componentToCentreAround       = this;
     opts.escapeKeyTriggersCloseButton = false;

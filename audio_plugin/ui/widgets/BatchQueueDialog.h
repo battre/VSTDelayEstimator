@@ -40,7 +40,8 @@ class BatchQueueDialog final : public juce::Component,
 {
 public:
     BatchQueueDialog (hosting::HostedPluginManager&  manager,
-                      const std::vector<juce::File>& recentProjects);
+                      const std::vector<juce::File>& recentProjects,
+                      const std::vector<juce::File>& initialQueue = {});
     ~BatchQueueDialog() override;
 
     void paint   (juce::Graphics& g) override;

@@ -37,7 +37,8 @@ constexpr int kColStatus  = 4;
 }
 
 BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
-                                    const std::vector<juce::File>& recentProjects)
+                                    const std::vector<juce::File>& recentProjects,
+                                    const std::vector<juce::File>& initialQueue)
     : recents (recentProjects), runner (m)
 {
     introLabel.setColour (juce::Label::textColourId, theme::textDim());
@@ -177,6 +178,9 @@ BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
         safeSelf->statusLabel.setText (msg, juce::dontSendNotification);
         safeSelf->refreshControls();
     };
+
+    for (const auto& dir : initialQueue)
+        addProjectDir (dir);
 
     refreshControls();
     setSize (720, 560);

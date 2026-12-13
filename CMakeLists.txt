@@ -168,6 +168,7 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/project/ProjectDuplicator.cpp
   audio_plugin/project/PluginLoader.cpp
   audio_plugin/project/PatchIO.cpp
+  audio_plugin/project/CaptureSprintSession.cpp
   audio_plugin/app/Recents.cpp
   audio_plugin/app/MidiLearn.cpp
   audio_plugin/app/Workflow.cpp
@@ -229,6 +230,7 @@ target_link_libraries(vstdelayest_engine PUBLIC
 add_library(vstdelayest_ui STATIC
   audio_plugin/ui/shell/SidebarComponent.cpp
   audio_plugin/ui/widgets/BatchQueueDialog.cpp
+  audio_plugin/ui/widgets/CaptureSprintDialog.cpp
   audio_plugin/ui/widgets/PluginBrowser.cpp
   audio_plugin/ui/widgets/PluginEditorWindow.cpp
   audio_plugin/ui/widgets/RangeNotePicker.cpp

@@ -158,7 +158,8 @@ private:
     void launchNewProjectChooser();
     void launchOpenProjectChooser();
     void launchDuplicateFlow (const juce::File& initialSource = {});
-    void launchBatchDialog();
+    void launchBatchDialog (const std::vector<juce::File>& initialQueue = {});
+    void launchCaptureSprintDialog();
     void queueRemoveRecent (const juce::File& dir);
     void handleAsyncUpdate() override;
 
@@ -169,8 +170,9 @@ private:
 
     juce::TextButton                    newButton       { app::utf8 (u8"New Project…")             };
     juce::TextButton                    openButton      { app::utf8 (u8"Open Project…")            };
-    juce::TextButton                    duplicateButton { app::utf8 (u8"Duplicate Project…")       };
-    juce::TextButton                    batchButton     { app::utf8 (u8"Batch Measure & Analyze…") };
+    juce::TextButton                    duplicateButton     { app::utf8 (u8"Duplicate Project…")       };
+    juce::TextButton                    batchButton         { app::utf8 (u8"Batch Measure & Analyze…") };
+    juce::TextButton                    captureSprintButton { app::utf8 (u8"Capture Sprint…")          };
     juce::Label                         titleLabel { "title", "VST Delay Estimator" };
     juce::Label                         subtitle   { "subtitle", "Measure, recommend, audition." };
     juce::Label                         recentsHeader { "recentsHeader", "Recent projects" };
