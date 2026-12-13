@@ -1091,10 +1091,13 @@ void CaptureSprintDialog::browseLoadPlan()
     const auto startDir = session.isLoaded()
                               ? session.getPlanFile().getParentDirectory()
                               : juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    // Use "*" instead of "*.yaml;*.yml": on macOS, NSOpenPanel's UTType
+    // filtering greys out .yaml files when an installed editor registers a
+    // non-dynamic UTI for .yaml.  loadPlanFile() validates the chosen file.
     fileChooser = std::make_unique<juce::FileChooser> (
         app::utf8 (u8"Choose a batch_plan.yaml file…"),
         startDir,
-        "*.yaml;*.yml");
+        "*");
 
     juce::Component::SafePointer<CaptureSprintDialog> safeSelf (this);
     fileChooser->launchAsync (
