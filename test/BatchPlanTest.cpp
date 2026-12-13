@@ -630,6 +630,20 @@ TEST (CliRunner, RunBatchSignalCrashVerbosePipeDryRunAndResumeRunning)
     EXPECT_EQ (afterRun.instruments[2].status, BatchItemStatus::Done);
 
     EXPECT_EQ (afterRun.instruments[3].status, BatchItemStatus::Pending);
+
+    // 3. --only was_running --force re-runs the Done item (dry-run confirms it is NOT skipped).
+    const auto parsedForce = parseCliArgs ({ "run-batch", "p.yaml", "--only", "was_running", "--force" });
+    EXPECT_EQ (parsedForce.command, CliCommand::RunBatch);
+    EXPECT_TRUE (parsedForce.force);
+
+    std::ostringstream forceOut, forceErr;
+    EXPECT_EQ (runCli ({ "run-batch", planFile.getFullPathName().toStdString(),
+                         "--only", "was_running",
+                         "--force",
+                         "--dry-run",
+                         "--cli-bin", mockBin.getFullPathName().toStdString() },
+                       forceOut, forceErr), 0);
+    EXPECT_NE (forceOut.str().find ("DRY RUN: would run 'was_running'"), std::string::npos);
 }
 #endif
 

@@ -629,7 +629,12 @@ bool CaptureSprintSession::setCurrentCc1OffForShorts (bool enabled, std::string&
 
     const auto previousInst = *inst;
     inst->cc1OffForShorts   = enabled;
-    inst->lastUpdatedUtc    = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+    if (inst->status == schemas::BatchItemStatus::Done)
+    {
+        inst->status = schemas::BatchItemStatus::Pending;
+        inst->lastError.clear();
+    }
+    inst->lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
 
     if (loaded && planFile.getFullPathName().isNotEmpty())
     {
@@ -644,6 +649,39 @@ bool CaptureSprintSession::setCurrentCc1OffForShorts (bool enabled, std::string&
             return false;
         }
     }
+
+    // Propagate CC1-on-Shorts change to existing Short articulation YAMLs on disk
+    // (unless the articulation prefix itself sends CC1).
+    const auto projDir = resolveInstrumentProjectDir (*inst);
+    if (projDir.getChildFile ("project.yaml").existsAsFile())
+    {
+        try
+        {
+            const auto proj = ProjectIO::load (projDir);
+            for (const auto& artFile : proj.articulationFiles())
+            {
+                auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
+                if (art.type != schemas::ArticulationType::Short)
+                    continue;
+                if (measure::prefixSetsController (art.prefix, 1))
+                    continue;
+
+                if (enabled)
+                    art.cc1Override = std::vector<int> { -1 };
+                else if (! inst->cc1.empty())
+                    art.cc1Override = inst->cc1;
+                else
+                    art.cc1Override.reset();
+
+                io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+            }
+        }
+        catch (...)
+        {
+            // Non-fatal: batch_plan.yaml is already saved.
+        }
+    }
+
     return true;
 }
 
@@ -667,7 +705,50 @@ bool CaptureSprintSession::setCurrentArticulationFilters (std::vector<std::strin
     const auto previousInst   = *inst;
     inst->articulationInclude = std::move (cleanInc);
     inst->articulationExclude = std::move (cleanExc);
-    inst->lastUpdatedUtc      = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+    if (inst->status == schemas::BatchItemStatus::Done)
+    {
+        inst->status = schemas::BatchItemStatus::Pending;
+        inst->lastError.clear();
+    }
+    inst->lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+    if (loaded && planFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveBatchPlan (planFile, plan);
+        }
+        catch (const std::exception& e)
+        {
+            *inst    = previousInst;
+            outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CaptureSprintSession::resetCurrentToPending (std::string& outError)
+{
+    outError.clear();
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+    if (inst->loader == schemas::BatchLoaderType::NeedsManualPrep)
+    {
+        outError = "Capture a patch first before queuing this instrument.";
+        return false;
+    }
+    if (inst->status == schemas::BatchItemStatus::Pending)
+        return true;
+
+    const auto previousInst = *inst;
+    inst->status            = schemas::BatchItemStatus::Pending;
+    inst->lastError.clear();
+    inst->lastUpdatedUtc    = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
 
     if (loaded && planFile.getFullPathName().isNotEmpty())
     {

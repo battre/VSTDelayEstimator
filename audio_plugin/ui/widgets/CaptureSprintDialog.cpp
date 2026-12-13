@@ -697,6 +697,15 @@ CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
     };
     addAndMakeVisible (markSkippedButton);
 
+    resetPendingButton.setTooltip (
+        "Reset a Done, Failed, or Skipped instrument back to Pending so it will be re-measured");
+    resetPendingButton.onClick = [safeSelf]
+    {
+        if (safeSelf != nullptr)
+            safeSelf->handleResetPendingClicked();
+    };
+    addAndMakeVisible (resetPendingButton);
+
 #if JUCE_MAC
     captureNextButton.setButtonText (app::utf8 (u8"Capture & Next (⌘S)"));
 #else
@@ -875,13 +884,15 @@ void CaptureSprintDialog::resized()
 
     auto actionRow = right.removeFromBottom (36);
     const int captureW = juce::jmin (196, actionRow.getWidth() / 3 + 24);
-    captureNextButton.setBounds (actionRow.removeFromRight (captureW));
+    captureNextButton .setBounds (actionRow.removeFromRight (captureW));
     actionRow.removeFromRight (8);
-    previousButton   .setBounds (actionRow.removeFromLeft (82));
+    previousButton    .setBounds (actionRow.removeFromLeft (74));
     actionRow.removeFromLeft (6);
-    skipButton       .setBounds (actionRow.removeFromLeft (64));
+    skipButton        .setBounds (actionRow.removeFromLeft (56));
     actionRow.removeFromLeft (6);
-    markSkippedButton.setBounds (actionRow.removeFromLeft (104));
+    markSkippedButton .setBounds (actionRow.removeFromLeft (98));
+    actionRow.removeFromLeft (6);
+    resetPendingButton.setBounds (actionRow.removeFromLeft (82));
     right.removeFromBottom (10);
 
     setupNotesHeaderLabel.setBounds (right.removeFromTop (20));
@@ -1201,18 +1212,26 @@ void CaptureSprintDialog::handleSamplingProfileChanged()
 
 void CaptureSprintDialog::handleCc1OffForShortsToggled()
 {
+    const auto* before = session.currentInstrument();
+    const bool wasDone = (before != nullptr && before->status == schemas::BatchItemStatus::Done);
     std::string err;
     if (! session.setCurrentCc1OffForShorts (cc1OffShortsToggle.getToggleState(), err))
     {
         setFeedback ("Failed to update CC1 Shorts setting: " + juce::String (err), /*isError=*/true);
         syncUIFromSession();
+        return;
     }
+    if (wasDone)
+        setFeedback (app::utf8 (u8"Updated CC1 on Shorts — reset status to Pending for re-measurement."));
+    syncUIFromSession();
 }
 
 void CaptureSprintDialog::commitArticulationFilters()
 {
-    if (session.currentInstrument() == nullptr)
+    const auto* before = session.currentInstrument();
+    if (before == nullptr)
         return;
+    const bool wasDone = (before->status == schemas::BatchItemStatus::Done);
 
     std::string err;
     if (! session.setCurrentArticulationFilters (
@@ -1222,7 +1241,30 @@ void CaptureSprintDialog::commitArticulationFilters()
     {
         setFeedback ("Failed to update articulation filters: " + juce::String (err), /*isError=*/true);
         syncUIFromSession();
+        return;
     }
+
+    const auto* after = session.currentInstrument();
+    if (wasDone && after != nullptr && after->status == schemas::BatchItemStatus::Pending)
+    {
+        setFeedback (app::utf8 (u8"Updated articulation filters — reset status to Pending for re-measurement."));
+        syncUIFromSession();
+    }
+}
+
+void CaptureSprintDialog::handleResetPendingClicked()
+{
+    commitArticulationFilters();
+    const auto* inst = session.currentInstrument();
+    const juce::String name = inst != nullptr ? juce::String (inst->instrument) : juce::String();
+    std::string err;
+    if (! session.resetCurrentToPending (err))
+    {
+        setFeedback ("Could not re-queue: " + juce::String (err), /*isError=*/true);
+        return;
+    }
+    setFeedback ("Reset '" + name + "' to Pending in batch_plan.yaml.");
+    syncUIFromSession();
 }
 
 void CaptureSprintDialog::handlePreviousClicked()
@@ -1465,6 +1507,12 @@ void CaptureSprintDialog::syncUIFromSession()
     skipButton       .setEnabled (curVisIdx >= 0
                                   && static_cast<std::size_t> (curVisIdx + 1) < vis.size());
     markSkippedButton.setEnabled (inst != nullptr);
+    const bool canRequeue = inst != nullptr
+                            && inst->loader != schemas::BatchLoaderType::NeedsManualPrep
+                            && (inst->status == schemas::BatchItemStatus::Done
+                                || inst->status == schemas::BatchItemStatus::Failed
+                                || inst->status == schemas::BatchItemStatus::Skipped);
+    resetPendingButton.setEnabled (canRequeue);
     captureNextButton.setEnabled (inst != nullptr && hasPlugin);
 
     copyCliButton      .setEnabled (hasPlan);

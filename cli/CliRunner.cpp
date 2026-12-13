@@ -620,6 +620,10 @@ CliArgs parseCliArgs (const std::vector<std::string>& args)
             {
                 parsed.retryFailed = true;
             }
+            else if (flag == "--force")
+            {
+                parsed.force = true;
+            }
             else if (flag == "--dry-run")
             {
                 parsed.dryRun = true;
@@ -761,7 +765,7 @@ void printUsage (std::ostream& out)
         << "  vstdelayest-cli --help | help\n"
         << "  vstdelayest-cli validate <batch_plan.yaml>\n"
         << "  vstdelayest-cli run-one <project-dir> [--plan <batch_plan.yaml> --id <id>] [--dry-run] [--no-probe]\n"
-        << "  vstdelayest-cli run-batch <batch_plan.yaml> [--max-priority N] [--retry-failed]\n"
+        << "  vstdelayest-cli run-batch <batch_plan.yaml> [--max-priority N] [--retry-failed] [--force]\n"
         << "                            [--timeout-min M] [--only id1,id2] [--dry-run]\n"
         << "                            [--no-probe] [--cli-bin <path>]\n"
         << "  vstdelayest-cli report <batch_plan.yaml> [--out <master_report.html>]\n";
@@ -1688,7 +1692,7 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
         if (! onlySet.empty() && onlySet.count (inst.id) == 0)
             continue;
 
-        if (inst.status == schemas::BatchItemStatus::Done)
+        if (inst.status == schemas::BatchItemStatus::Done && ! args.force)
         {
             ++skippedDone;
             continue;
@@ -1704,7 +1708,7 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
             ++skippedOther;
             continue;
         }
-        if (inst.status == schemas::BatchItemStatus::Failed && ! args.retryFailed)
+        if (inst.status == schemas::BatchItemStatus::Failed && ! args.retryFailed && ! args.force)
         {
             ++skippedOther;
             continue;

@@ -57,6 +57,7 @@ struct CliArgs
     // run-batch
     int                      maxPriority  { 4 };
     bool                     retryFailed  { false };
+    bool                     force        { false };
     std::optional<int>       timeoutMin;
     std::optional<double>    timeoutSec;   ///< optional sub-minute timeout (useful for tests)
     std::vector<std::string> onlyIds;

@@ -94,6 +94,7 @@ private:
     void handlePreviousClicked();
     void handleSkipClicked();
     void handleMarkSkippedClicked();
+    void handleResetPendingClicked();
     void handleCaptureAndNext();
     void handleCopyCliCommand();
     void handleRunReadyInBatchQueue();
@@ -159,7 +160,8 @@ private:
 
     juce::TextButton                        previousButton    { "Previous" };
     juce::TextButton                        skipButton        { "Skip" };
-    juce::TextButton                        markSkippedButton { "Mark Skipped" };
+    juce::TextButton                        markSkippedButton  { "Mark Skipped" };
+    juce::TextButton                        resetPendingButton { "Re-queue" };
     juce::TextButton                        captureNextButton;
 
     juce::Label                             feedbackLabel;

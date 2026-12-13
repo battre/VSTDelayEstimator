@@ -109,10 +109,15 @@ public:
     bool setCurrentCc1OffForShorts (bool enabled, std::string& outError);
 
     /** Update the current instrument's articulation include/exclude filters
-     *  and persist atomically to `batch_plan.yaml` when loaded. */
+     *  and persist atomically to `batch_plan.yaml` when loaded (resets `Done` -> `Pending`). */
     bool setCurrentArticulationFilters (std::vector<std::string> include,
                                         std::vector<std::string> exclude,
                                         std::string&             outError);
+
+    /** Force-reset the current instrument (when `Done`, `Failed`, or `Skipped` and
+     *  not `NeedsManualPrep`) back to `Pending` in `batch_plan.yaml` so it will
+     *  be re-measured on the next batch run. */
+    bool resetCurrentToPending (std::string& outError);
 
     // ── Capture ──────────────────────────────────────────────────────────────
 

@@ -1001,3 +1001,60 @@ TEST (CaptureSprintSession, UpgradingDoneInstrumentFromSurveyToFullResetsStatusA
     ASSERT_TRUE (legAfter.legato.has_value());
     EXPECT_EQ (legAfter.legato->intervals, schemas::LegatoConfig {}.intervals);
 }
+
+TEST (CaptureSprintSession, Cc1ShortsFiltersAndResetToPendingResetDoneStatus)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+
+    schemas::BatchPlan plan;
+    plan.schemaVersion = 1;
+    plan.name          = "Reset Test";
+    plan.outputRoot    = outRoot.getFullPathName().toStdString();
+    {
+        schemas::BatchInstrument inst;
+        inst.id             = "inst_1";
+        inst.instrument     = "Violins 1";
+        inst.projectDir     = "violins_1";
+        inst.loader         = schemas::BatchLoaderType::SavedPatch;
+        inst.patchPath      = "patches/violins_1.yaml";
+        inst.status         = schemas::BatchItemStatus::Done;
+        inst.cc1OffForShorts = true;
+        plan.instruments.push_back (inst);
+    }
+    schemas::saveBatchPlan (planFile, plan);
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+    session.setShowAll (true);
+
+    // 1. Toggling Disable CC1 on Shorts resets Done -> Pending in batch_plan.yaml.
+    ASSERT_TRUE (session.setCurrentCc1OffForShorts (false, err)) << err;
+    EXPECT_EQ (schemas::loadBatchPlan (planFile).instruments[0].status, schemas::BatchItemStatus::Pending);
+
+    // Re-mark Done and verify changing articulation filters resets Done -> Pending.
+    {
+        auto p = schemas::loadBatchPlan (planFile);
+        p.instruments[0].status = schemas::BatchItemStatus::Done;
+        schemas::saveBatchPlan (planFile, p);
+    }
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+    session.setShowAll (true);
+    ASSERT_TRUE (session.setCurrentArticulationFilters ({ "legato" }, {}, err)) << err;
+    EXPECT_EQ (schemas::loadBatchPlan (planFile).instruments[0].status, schemas::BatchItemStatus::Pending);
+
+    // Re-mark Done and verify explicit resetCurrentToPending resets Done -> Pending.
+    {
+        auto p = schemas::loadBatchPlan (planFile);
+        p.instruments[0].status = schemas::BatchItemStatus::Done;
+        schemas::saveBatchPlan (planFile, p);
+    }
+    ASSERT_TRUE (session.loadPlan (planFile, err)) << err;
+    session.setShowAll (true);
+    ASSERT_TRUE (session.resetCurrentToPending (err)) << err;
+    EXPECT_EQ (schemas::loadBatchPlan (planFile).instruments[0].status, schemas::BatchItemStatus::Pending);
+}
