@@ -633,3 +633,56 @@ TEST (CaptureSprintDialog, ShortcutWorksWhenSetupNotesEditorIsOriginatingCompone
     const auto reloaded = schemas::loadBatchPlan (planFile);
     EXPECT_EQ (reloaded.instruments[0].setupNotes, textBefore.toStdString());
 }
+
+TEST (CaptureSprintSession, CaptureCurrentImportsExpressionMapArticulations)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir = tmp.child ("maps");
+    mapsDir.createDirectory();
+    const auto plistFile = mapsDir.getChildFile ("Violins.plist");
+    plistFile.replaceWithText (R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Name</key><string>Violins</string>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>Name</key><string>Spiccato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>24</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>Name</key><string>Legato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>26</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>)xml");
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (mapsDir, outRoot, "Test Strings", planFile, err)) << err;
+
+    const std::string payload = "FAKE_STATE_BYTES";
+    juce::MemoryBlock state (payload.data(), payload.size());
+    ASSERT_TRUE (session.captureCurrent (makeSyntheticPluginDesc(), state, 48000, 512, err)) << err;
+
+    const auto projDir = outRoot.getChildFile ("violins");
+    const auto proj = project::ProjectIO::load (projDir);
+    EXPECT_TRUE (proj.hasArticulations());
+    EXPECT_EQ (proj.articulationFiles().size(), 2u);
+}

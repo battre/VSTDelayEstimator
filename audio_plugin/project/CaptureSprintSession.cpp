@@ -20,7 +20,11 @@
 #include <cctype>
 #include <set>
 
+#include "../io/ExpressionMapIO.h"
 #include "../io/YamlIO.h"
+#include "../measure/Cell.h"
+#include "../measure/MidiBuilders.h"
+#include "../schemas/Articulation.h"
 #include "../schemas/Plugin.h"
 #include "PatchIO.h"
 #include "ProjectIO.h"
@@ -423,6 +427,84 @@ bool CaptureSprintSession::captureCurrent (const juce::PluginDescription& plugin
         if (proj.data().notes.empty() && ! inst->setupNotes.empty())
             proj.data().notes = inst->setupNotes;
         ProjectIO::save (proj);
+
+        // 4b. Import expression map articulations into <project_dir>/articulations/*.yaml
+        //     so both GUI "Run Ready in Batch Queue…" and opening the project directly work
+        //     immediately without a separate import step.
+        if (! inst->expressionMapPath.empty() && ! proj.hasArticulations())
+        {
+            const auto exprFile = resolveRelativePath (inst->expressionMapPath,
+                                                       planFile.getParentDirectory());
+            if (exprFile.existsAsFile())
+            {
+                const auto parsed = io::ExpressionMapIO::load (exprFile);
+                if (parsed.ok())
+                {
+                    const auto artsDir = proj.root().getChildFile ("articulations");
+                    if (! artsDir.exists())
+                        artsDir.createDirectory();
+
+                    std::set<std::string> usedFilenames;
+                    for (const auto& slot : parsed.slots)
+                    {
+                        const std::string slotName = slot.name.toStdString();
+                        if (! schemas::matchesArticulationFilters (slotName,
+                                                                   inst->articulationInclude,
+                                                                   inst->articulationExclude))
+                            continue;
+
+                        schemas::Articulation art;
+                        art.name   = slotName;
+                        art.type   = slot.suggestedType;
+                        art.prefix = slot.prefix;
+                        art.patch  = proj.data().patchYaml;
+
+                        if (art.type == schemas::ArticulationType::Legato)
+                            art.legato = schemas::LegatoConfig {};
+                        else if (art.type == schemas::ArticulationType::Trill)
+                        {
+                            schemas::LegatoConfig lc;
+                            lc.intervals  = { 1, 2 };
+                            lc.directions = { schemas::LegatoDirection::Up };
+                            art.legato    = lc;
+                        }
+
+                        if (! inst->velocities.empty())
+                            art.velocitiesOverride = inst->velocities;
+
+                        const bool prefixSetsCc1 = measure::prefixSetsController (art.prefix, 1);
+                        const bool shortCc1Off   = inst->cc1OffForShorts
+                                                   && art.type == schemas::ArticulationType::Short;
+                        if (prefixSetsCc1 || shortCc1Off)
+                            art.cc1Override = std::vector<int> { -1 };
+                        else if (! inst->cc1.empty())
+                            art.cc1Override = inst->cc1;
+
+                        if (! inst->cc11.empty())
+                            art.cc11Override = inst->cc11;
+
+                        schemas::applySamplingProfile (art, inst->samplingProfile);
+
+                        if (inst->stepOverride > 0)
+                            art.range.step = inst->stepOverride;
+
+                        std::string baseKey = measure::sanitiseArticulationKey (art.name);
+                        if (baseKey.empty())
+                            baseKey = "articulation";
+                        std::string fileKey = baseKey;
+                        int suffix = 2;
+                        while (! usedFilenames.insert (fileKey).second)
+                            fileKey = baseKey + "_" + std::to_string (suffix++);
+
+                        const auto artFile = artsDir.getChildFile (juce::String (fileKey) + ".yaml");
+                        io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+                    }
+
+                    proj.refresh();
+                    ProjectIO::save (proj);
+                }
+            }
+        }
 
         // 5. Update BatchInstrument and atomically save batch_plan.yaml
         inst->loader         = schemas::BatchLoaderType::SavedPatch;
