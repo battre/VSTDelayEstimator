@@ -29,6 +29,7 @@
 #include "../hosting/HostedPluginManager.h"
 #include "../project/Project.h"
 #include "../ui/shell/SidebarComponent.h"
+#include "../ui/widgets/PluginEditorWindow.h"
 
 namespace vstdelayest::app
 {
@@ -56,10 +57,17 @@ public:
 
     /** Try to open the project at @a dir.  On success: pulls it through
      *  ProjectIO, refreshes (re-scans articulations / plans on disk), adds
-     *  it to recents, swaps the UI to the workflow view at the Configure
-     *  step.  Returns true on success.  On failure: shows an alert and
-     *  returns false. */
+     *  it to recents, and swaps the UI to the workflow view at the first
+     *  incomplete required step (`initialStepForProject`).  Returns true on
+     *  success.  On failure: shows an alert and returns false. */
     bool openProject (const juce::File& dir);
+
+    /** First incomplete required step for @a proj:
+     *  - Configure if plugin or patch is missing,
+     *  - Articulations if no articulations are defined yet,
+     *  - Measure if no measurement run exists yet,
+     *  - Analyze otherwise. */
+    [[nodiscard]] static Step initialStepForProject (const project::Project& proj);
 
     /** Scaffold + open in one step.  Wraps ProjectScaffold::create + openProject.
      *  Returns true on success. */
@@ -91,6 +99,23 @@ public:
     [[nodiscard]] Step                           getCurrentStep() const noexcept { return currentStep; }
     [[nodiscard]] bool                           hasProject()    const noexcept { return project.has_value(); }
 
+    // ── Plugin editor window ─────────────────────────────────────────────────
+
+    /** Open the floating editor window for the currently loaded plugin, or
+     *  raise and focus the existing window if it is already open.  No-op if
+     *  no plugin is loaded. */
+    void openPluginEditor();
+
+    /** Close and destroy the floating plugin editor window (if open).  Must
+     *  be called before unloading the hosted AudioPluginInstance. */
+    void closePluginEditor();
+
+    /** Toggle the floating plugin editor window open/closed. */
+    void togglePluginEditor();
+
+    /** True when the floating plugin editor window is currently open. */
+    [[nodiscard]] bool isPluginEditorOpen() const noexcept;
+
     // ── Navigation ───────────────────────────────────────────────────────────
 
     /** Switch to @a step.  No-op if no project is open. */
@@ -103,8 +128,12 @@ public:
     void paint   (juce::Graphics& g) override;
 
 private:
+    void confirmLeaveCurrentPage (std::function<void()> onProceed);
     void handleCloneForNextPatchClicked();
+    void handleSwitchProjectClicked (const juce::File& dir);
+    void handleCloseProjectClicked();
     void showCloneForNextPatchDialog();
+    void refreshSidebar();
     void rebuildPagesForOpenProject();
     void clearPages();
     void showPage (juce::Component* page);
@@ -116,8 +145,9 @@ private:
     std::optional<project::Project> project;
     Step                            currentStep { Step::Configure };
 
-    std::unique_ptr<juce::Component>      welcomePage;
-    std::array<std::unique_ptr<juce::Component>, 7> stepPages;
+    std::unique_ptr<ui::widgets::PluginEditorWindow> pluginEditorWindow;
+    std::unique_ptr<juce::Component>                 welcomePage;
+    std::array<std::unique_ptr<juce::Component>, 7>  stepPages;
 
     ui::shell::SidebarComponent     sidebar;
     juce::Component*                visiblePage { nullptr };

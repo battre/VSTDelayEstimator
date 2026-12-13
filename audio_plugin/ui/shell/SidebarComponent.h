@@ -48,6 +48,13 @@ public:
         const char* badgeText      { "" }; ///< "Optional" for optional steps, "" for required.
     };
 
+    struct PluginStatus
+    {
+        bool         pluginLoaded { false };
+        juce::String pluginName;
+        bool         patchSaved   { false };
+    };
+
     SidebarComponent();
 
     /** Visual hierarchy metadata for @a step (numbering + optional badge). */
@@ -56,14 +63,41 @@ public:
     /** Drive the highlight + per-row icons.  @a project may be nullptr when
      *  no project is open; in that case all rows render as inactive. */
     void setProject (const project::Project* project);
+    void setPluginStatus (const PluginStatus& status);
     void setActiveStep (app::Step step);
+
+    /** Formatted status subtitle displayed under the project name in the
+     *  header (e.g. "Kontakt 7 · patch saved" or "No plugin loaded"). */
+    [[nodiscard]] juce::String pluginStatusText() const;
+
+    /** True when the footer "Plugin Editor" button is currently enabled. */
+    [[nodiscard]] bool isPluginEditorButtonEnabled() const noexcept;
+
+    /** Bounds of a workflow step row (useful for layout tests). */
+    [[nodiscard]] juce::Rectangle<int> stepRowBounds (app::Step step) const noexcept;
 
     /** Invoked on the message thread when the user clicks a row. */
     std::function<void (app::Step)> onStepClicked;
 
+    /** Invoked on the message thread when the user clicks "Plugin Editor"
+     *  in the sidebar footer. */
+    std::function<void()> onOpenPluginEditorClicked;
+
     /** Invoked on the message thread when the user clicks "Clone for Next Patch…"
      *  in the sidebar footer. */
     std::function<void()> onCloneForNextPatchClicked;
+
+    /** Invoked on the message thread when the user picks a recent project
+     *  from the "Switch / Projects…" popup menu. */
+    std::function<void (juce::File)> onSwitchProjectClicked;
+
+    /** Invoked on the message thread when the user picks "Welcome / All Projects…"
+     *  from the "Switch / Projects…" popup menu. */
+    std::function<void()> onCloseProjectClicked;
+
+    /** Returns recent project directories (most recent first) for populating
+     *  the "Switch / Projects…" popup menu. */
+    std::function<std::vector<juce::File>()> getRecentProjects;
 
     void paint (juce::Graphics& g) override;
     void resized() override;
@@ -80,11 +114,16 @@ private:
     };
 
     void rebuildRows();
+    void paintHeader (juce::Graphics& g);
     void paintRow (juce::Graphics& g, const Row& row);
+    void showProjectSwitcherMenu();
 
     const project::Project* projectPtr { nullptr };
+    PluginStatus            pluginStatus;
     app::Step               activeStep { app::Step::Configure };
     std::vector<Row>        rows;
+    juce::TextButton        switchProjectButton;
+    juce::TextButton        pluginEditorButton;
     juce::TextButton        cloneForNextPatchButton;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SidebarComponent)

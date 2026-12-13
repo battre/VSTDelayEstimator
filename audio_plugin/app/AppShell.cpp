@@ -314,7 +314,11 @@ AppShell::AppShell (hosting::HostedPluginManager& m,
 {
     addChildComponent (sidebar);
     sidebar.onStepClicked              = [this] (Step s) { navigateTo (s); };
+    sidebar.onOpenPluginEditorClicked  = [this] { openPluginEditor(); };
     sidebar.onCloneForNextPatchClicked = [this] { handleCloneForNextPatchClicked(); };
+    sidebar.onSwitchProjectClicked     = [this] (juce::File dir) { handleSwitchProjectClicked (dir); };
+    sidebar.onCloseProjectClicked      = [this] { handleCloseProjectClicked(); };
+    sidebar.getRecentProjects          = [this] { return recents.entries(); };
 
     auto welcome = std::make_unique<ui::pages::WelcomePage> (recents, &manager);
     welcome->onNewProjectChosen  = [this] (juce::File f) { createProject (f); };
@@ -346,7 +350,75 @@ AppShell::AppShell (hosting::HostedPluginManager& m,
     visiblePage = welcomePage.get();
 }
 
-AppShell::~AppShell() = default;
+AppShell::~AppShell()
+{
+    closePluginEditor();
+    clearPages();
+}
+
+Step AppShell::initialStepForProject (const project::Project& proj)
+{
+    if (! isStepComplete (proj, Step::Configure))
+        return Step::Configure;
+    if (! isStepComplete (proj, Step::Articulations))
+        return Step::Articulations;
+    if (! isStepComplete (proj, Step::Measure))
+        return Step::Measure;
+    return Step::Analyze;
+}
+
+void AppShell::openPluginEditor()
+{
+    const auto ids = manager.getPluginIds();
+    if (ids.empty())
+        return;
+
+    const auto pluginId = ids.front();
+    const auto* data     = manager.getPluginData (pluginId);
+    auto*       instance = manager.getPluginInstance (pluginId);
+    if (data == nullptr || data->hasCrashed || instance == nullptr)
+        return;
+
+    // Raise and focus the existing editor window instead of opening a duplicate.
+    if (pluginEditorWindow != nullptr && pluginEditorWindow->isVisible())
+    {
+        pluginEditorWindow->toFront (true);
+        return;
+    }
+
+    // Destroy any hidden/pending-close editor window before creating a new
+    // AudioProcessorEditor (VST3/AU plugins disallow two simultaneous editors).
+    closePluginEditor();
+
+    auto window = std::make_unique<ui::widgets::PluginEditorWindow> (
+        data->description.name, *instance);
+    auto* rawWindow = window.get();
+    juce::Component::SafePointer<AppShell> safeShell (this);
+    window->onCloseRequested = [safeShell, rawWindow]
+    {
+        if (safeShell != nullptr && safeShell->pluginEditorWindow.get() == rawWindow)
+            safeShell->closePluginEditor();
+    };
+    pluginEditorWindow = std::move (window);
+}
+
+void AppShell::closePluginEditor()
+{
+    pluginEditorWindow.reset();
+}
+
+void AppShell::togglePluginEditor()
+{
+    if (isPluginEditorOpen())
+        closePluginEditor();
+    else
+        openPluginEditor();
+}
+
+bool AppShell::isPluginEditorOpen() const noexcept
+{
+    return pluginEditorWindow != nullptr && pluginEditorWindow->isVisible();
+}
 
 bool AppShell::openProject (const juce::File& dir)
 {
@@ -369,9 +441,9 @@ bool AppShell::openProject (const juce::File& dir)
         return false;
     }
 
-    // Tear down existing pages (including any open PluginEditorWindow
-    // referencing the previously-loaded AudioPluginInstance) before
-    // replacing `project` or unloading/restoring plugins.
+    // Close any open PluginEditorWindow and tear down existing pages before
+    // replacing `project` or unloading/restoring plugins (zero UAF).
+    closePluginEditor();
     clearPages();
     project = std::move (*loaded);
     recents.add (dir);
@@ -396,8 +468,8 @@ bool AppShell::openProject (const juce::File& dir)
     }
 
     rebuildPagesForOpenProject();
-    sidebar.setProject (&*project);
-    currentStep = Step::Configure;
+    currentStep = initialStepForProject (*project);
+    refreshSidebar();
     sidebar.setActiveStep (currentStep);
     sidebar.setVisible (true);
 
@@ -491,8 +563,8 @@ bool AppShell::cloneProjectForNextPatch (const juce::File&   destination,
     recents.add (destination);
 
     rebuildPagesForOpenProject();
-    sidebar.setProject (&*project);
     currentStep = Step::Configure;
+    refreshSidebar();
     sidebar.setActiveStep (currentStep);
     sidebar.setVisible (true);
 
@@ -504,27 +576,56 @@ bool AppShell::cloneProjectForNextPatch (const juce::File&   destination,
     return true;
 }
 
-void AppShell::handleCloneForNextPatchClicked()
+void AppShell::confirmLeaveCurrentPage (std::function<void()> onProceed)
 {
-    if (! project.has_value())
-        return;
-
-    // Guard against unsaved edits on the current page before cloning so the
-    // user doesn't clone stale articulation YAMLs or lose in-progress edits.
     auto* currentPage = stepPages[stepIndex (currentStep)].get();
     if (auto* art = dynamic_cast<ui::pages::ArticulationsPage*> (currentPage);
         art != nullptr && art->isDirty())
     {
         juce::Component::SafePointer<AppShell> safeShell (this);
-        art->requestLeave ([safeShell] (bool proceed)
+        art->requestLeave ([safeShell, cb = std::move (onProceed)] (bool proceed)
         {
-            if (safeShell != nullptr && proceed)
-                safeShell->showCloneForNextPatchDialog();
+            if (safeShell != nullptr && proceed && cb)
+                cb();
         });
         return;
     }
 
-    showCloneForNextPatchDialog();
+    if (onProceed)
+        onProceed();
+}
+
+void AppShell::handleCloneForNextPatchClicked()
+{
+    if (! project.has_value())
+        return;
+
+    juce::Component::SafePointer<AppShell> safeShell (this);
+    confirmLeaveCurrentPage ([safeShell]
+    {
+        if (safeShell != nullptr)
+            safeShell->showCloneForNextPatchDialog();
+    });
+}
+
+void AppShell::handleSwitchProjectClicked (const juce::File& dir)
+{
+    juce::Component::SafePointer<AppShell> safeShell (this);
+    confirmLeaveCurrentPage ([safeShell, dir]
+    {
+        if (safeShell != nullptr)
+            safeShell->openProject (dir);
+    });
+}
+
+void AppShell::handleCloseProjectClicked()
+{
+    juce::Component::SafePointer<AppShell> safeShell (this);
+    confirmLeaveCurrentPage ([safeShell]
+    {
+        if (safeShell != nullptr)
+            safeShell->closeProject();
+    });
 }
 
 void AppShell::showCloneForNextPatchDialog()
@@ -557,7 +658,9 @@ void AppShell::showCloneForNextPatchDialog()
 
 void AppShell::closeProject()
 {
+    closePluginEditor();
     sidebar.setProject (nullptr);
+    sidebar.setPluginStatus ({});
     sidebar.setVisible (false);
     clearPages();
     project.reset();
@@ -630,17 +733,38 @@ void AppShell::setStepPage (Step s, std::unique_ptr<juce::Component> page)
     resized();
 }
 
+void AppShell::refreshSidebar()
+{
+    if (! project.has_value())
+    {
+        sidebar.setProject (nullptr);
+        sidebar.setPluginStatus ({});
+        return;
+    }
+
+    sidebar.setProject (&*project);
+
+    ui::shell::SidebarComponent::PluginStatus status;
+    if (const auto ids = manager.getPluginIds(); ! ids.empty())
+    {
+        if (const auto* data = manager.getPluginData (ids.front());
+            data != nullptr && ! data->hasCrashed)
+        {
+            status.pluginLoaded = true;
+            status.pluginName   = data->description.name;
+        }
+    }
+    status.patchSaved = project->hasPatch();
+    sidebar.setPluginStatus (status);
+}
+
 void AppShell::rebuildPagesForOpenProject()
 {
     clearPages();
     if (! project.has_value())
         return;
 
-    auto refreshSidebar = [this]
-    {
-        if (project.has_value())
-            sidebar.setProject (&*project);
-    };
+    auto refreshSidebarCb = [this] { refreshSidebar(); };
 
     for (const auto step : kAllSteps)
     {
@@ -651,28 +775,31 @@ void AppShell::rebuildPagesForOpenProject()
             case Step::Configure:
             {
                 auto configure = std::make_unique<ui::pages::ConfigurePage> (manager, *project);
-                configure->onProjectMutated = refreshSidebar;
+                configure->onProjectMutated      = refreshSidebarCb;
+                configure->onOpenEditorRequested = [this] { openPluginEditor(); };
+                configure->onBeforePluginUnload  = [this] { closePluginEditor(); };
+                configure->onPluginChanged       = refreshSidebarCb;
                 page = std::move (configure);
                 break;
             }
             case Step::Articulations:
             {
                 auto art = std::make_unique<ui::pages::ArticulationsPage> (*project, &manager);
-                art->onProjectMutated = refreshSidebar;
+                art->onProjectMutated = refreshSidebarCb;
                 page = std::move (art);
                 break;
             }
             case Step::Checks:
             {
                 auto checks = std::make_unique<ui::pages::ChecksPage> (manager, *project);
-                checks->onProjectMutated = refreshSidebar;
+                checks->onProjectMutated = refreshSidebarCb;
                 page = std::move (checks);
                 break;
             }
             case Step::Measure:
             {
                 auto measure = std::make_unique<ui::pages::MeasurePage> (manager, *project);
-                measure->onProjectMutated = refreshSidebar;
+                measure->onProjectMutated = refreshSidebarCb;
                 measure->onViewResults = [this]
                 {
                     if (auto* analyze = dynamic_cast<ui::pages::AnalyzePage*> (
@@ -689,7 +816,7 @@ void AppShell::rebuildPagesForOpenProject()
             {
                 auto analyze = std::make_unique<ui::pages::AnalyzePage> (
                     *project, &manager.getPreviewPlayer());
-                analyze->onProjectMutated = refreshSidebar;
+                analyze->onProjectMutated = refreshSidebarCb;
                 page = std::move (analyze);
                 break;
             }
@@ -699,7 +826,7 @@ void AppShell::rebuildPagesForOpenProject()
                 {
                     auto audition = std::make_unique<ui::pages::AuditionPage> (
                         *auditionEngine, *project);
-                    audition->onProjectMutated = refreshSidebar;
+                    audition->onProjectMutated = refreshSidebarCb;
                     page = std::move (audition);
                 }
                 break;

@@ -166,14 +166,16 @@ ConfigurePage::ConfigurePage (hosting::HostedPluginManager& m,
 
 ConfigurePage::~ConfigurePage()
 {
-    editorWindow.reset();
     if (loadedPluginId != 0)
+    {
+        if (onBeforePluginUnload)
+            onBeforePluginUnload();
         manager.unloadPlugin (loadedPluginId);
+    }
 }
 
 void ConfigurePage::detachPlugin()
 {
-    editorWindow.reset();
     loadedPluginId = 0;
     currentDesc.reset();
 }
@@ -281,25 +283,16 @@ void ConfigurePage::handlePluginChosen (juce::PluginDescription desc)
     savePatchButton .setEnabled (true);
     unloadButton    .setEnabled (true);
     updateStatus();
+    if (onPluginChanged)
+        onPluginChanged();
 }
 
 void ConfigurePage::openEditor()
 {
     if (loadedPluginId == 0 || ! currentDesc.has_value())
         return;
-    auto* instance = manager.getPluginInstance (loadedPluginId);
-    if (instance == nullptr)
-        return;
-
-    editorWindow.reset();
-    editorWindow = std::make_unique<widgets::PluginEditorWindow> (
-        currentDesc->name, *instance);
-    juce::Component::SafePointer<ConfigurePage> safeSelf (this);
-    editorWindow->onCloseRequested = [safeSelf]
-    {
-        if (safeSelf != nullptr)
-            safeSelf->editorWindow.reset();
-    };
+    if (onOpenEditorRequested)
+        onOpenEditorRequested();
 }
 
 void ConfigurePage::saveCurrentPatch()
@@ -384,7 +377,8 @@ void ConfigurePage::saveCurrentPatch()
 
 void ConfigurePage::unloadCurrentPlugin()
 {
-    editorWindow.reset();
+    if (onBeforePluginUnload)
+        onBeforePluginUnload();
     if (loadedPluginId != 0)
     {
         manager.unloadPlugin (loadedPluginId);
@@ -395,6 +389,8 @@ void ConfigurePage::unloadCurrentPlugin()
     savePatchButton .setEnabled (false);
     unloadButton    .setEnabled (false);
     updateStatus();
+    if (onPluginChanged)
+        onPluginChanged();
 }
 
 void ConfigurePage::updateStatus()

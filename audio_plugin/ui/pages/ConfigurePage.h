@@ -27,7 +27,6 @@
 #include "../../hosting/HostedPluginManager.h"
 #include "../../project/Project.h"
 #include "../widgets/PluginBrowser.h"
-#include "../widgets/PluginEditorWindow.h"
 
 namespace vstdelayest::ui::pages
 {
@@ -55,10 +54,23 @@ public:
      *  sidebar's status icons and persist the project. */
     std::function<void()> onProjectMutated;
 
+    /** Fired when the user clicks *Open Plugin Editor*.  AppShell owns the
+     *  single PluginEditorWindow so it stays accessible across all tabs. */
+    std::function<void()> onOpenEditorRequested;
+
+    /** Fired immediately BEFORE unloading the currently loaded plugin from
+     *  HostedPluginManager so AppShell can close any open PluginEditorWindow
+     *  before the AudioPluginInstance is destroyed. */
+    std::function<void()> onBeforePluginUnload;
+
+    /** Fired after a plugin is loaded or unloaded so AppShell can refresh
+     *  the sidebar's plugin badge and Plugin Editor button enabled state. */
+    std::function<void()> onPluginChanged;
+
     /** Release ownership of the currently loaded plugin without unloading it
-     *  from `HostedPluginManager`.  Closes any open plugin editor window and
-     *  clears `loadedPluginId` so `~ConfigurePage()` leaves the live instance
-     *  running across a project switch (e.g. "Clone for Next Patch…"). */
+     *  from `HostedPluginManager`.  Clears `loadedPluginId` so
+     *  `~ConfigurePage()` leaves the live instance running across a project
+     *  switch (e.g. "Clone for Next Patch…"). */
     void detachPlugin();
 
     void paint   (juce::Graphics& g) override;
@@ -105,7 +117,6 @@ private:
 
     std::optional<juce::PluginDescription>        currentDesc;
     std::uint32_t                                 loadedPluginId { 0 };
-    std::unique_ptr<widgets::PluginEditorWindow>  editorWindow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ConfigurePage)
 };

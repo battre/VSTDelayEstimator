@@ -29,6 +29,7 @@
 #include <audio_plugin/io/YamlIO.h>
 #include <audio_plugin/project/Project.h>
 #include <audio_plugin/project/ProjectIO.h>
+#include <audio_plugin/project/ProjectScaffold.h>
 #include <audio_plugin/schemas/Articulation.h>
 
 namespace
@@ -267,4 +268,123 @@ TEST (AppShell, CloneProjectForNextPatchFailsGracefully)
     EXPECT_FALSE (shell.cloneProjectForNextPatch (dirA.getChildFile ("nested"), "nested"));
     ASSERT_TRUE  (shell.hasProject());
     EXPECT_EQ    (shell.getProject()->data().name, "projA");
+}
+
+TEST (AppShell, InitialStepForProjectCoversAllFourStages)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto dir = tmp.root().getChildFile ("staged");
+    auto proj = project::ProjectScaffold::create (dir, "Staged");
+
+    // Stage 1: empty project -> Configure.
+    EXPECT_EQ (app::AppShell::initialStepForProject (proj), app::Step::Configure);
+
+    // Plugin file alone (without saved patch) still lands on Configure.
+    const auto pluginYaml = dir.getChildFile ("plugin.yaml");
+    pluginYaml.replaceWithText ("name: FakePlugin\npath: /nonexistent/fake.vst3\n");
+    proj.data().pluginYaml = "plugin.yaml";
+    EXPECT_EQ (app::AppShell::initialStepForProject (proj), app::Step::Configure);
+
+    // Stage 2: plugin + patch present -> Articulations.
+    const auto patchYaml = dir.getChildFile ("patches/fake.yaml");
+    patchYaml.getParentDirectory().createDirectory();
+    patchYaml.replaceWithText ("name: fake\n");
+    proj.data().patchYaml = "patches/fake.yaml";
+    EXPECT_EQ (app::AppShell::initialStepForProject (proj), app::Step::Articulations);
+
+    // Stage 3: + articulations -> Measure.
+    schemas::Articulation art;
+    art.name = "Staccato";
+    art.type = schemas::ArticulationType::Short;
+    io::YamlIO::saveAtomic (dir.getChildFile ("articulations/staccato.yaml"),
+                            YAML::convert<schemas::Articulation>::encode (art));
+    proj.refresh();
+    EXPECT_EQ (app::AppShell::initialStepForProject (proj), app::Step::Measure);
+
+    // Stage 4: + measurement run -> Analyze.
+    const auto runDir = dir.getChildFile ("runs/2026-01-01");
+    runDir.createDirectory();
+    runDir.getChildFile ("manifest.yaml").replaceWithText ("cells: []\n");
+    proj.data().lastRunDir = "runs/2026-01-01";
+    EXPECT_EQ (app::AppShell::initialStepForProject (proj), app::Step::Analyze);
+}
+
+TEST (AppShell, OpenProjectSmartLandsOnFirstIncompleteRequiredStep)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    app::AppShell shell (mgr);
+
+    const auto dir = tmp.root().getChildFile ("smartland");
+    auto proj = project::ProjectScaffold::create (dir, "SmartLand");
+
+    // Populate plugin + patch + articulation (no run yet).
+    dir.getChildFile ("plugin.yaml").replaceWithText ("name: FakePlugin\npath: /nonexistent/fake.vst3\n");
+    dir.getChildFile ("patches").createDirectory();
+    dir.getChildFile ("patches/fake.yaml").replaceWithText ("name: fake\n");
+    proj.data().pluginYaml = "plugin.yaml";
+    proj.data().patchYaml  = "patches/fake.yaml";
+
+    schemas::Articulation art;
+    art.name = "Sustain";
+    art.type = schemas::ArticulationType::Sustain;
+    io::YamlIO::saveAtomic (dir.getChildFile ("articulations/sustain.yaml"),
+                            YAML::convert<schemas::Articulation>::encode (art));
+    proj.refresh();
+    project::ProjectIO::save (proj);
+
+    ASSERT_TRUE (shell.openProject (dir));
+    EXPECT_EQ   (shell.getCurrentStep(), app::Step::Measure);
+
+    // Add a completed run and reopen -> lands on Analyze.
+    const auto runDir = dir.getChildFile ("runs/2026-01-02");
+    runDir.createDirectory();
+    runDir.getChildFile ("manifest.yaml").replaceWithText ("cells: []\n");
+    proj.data().lastRunDir = "runs/2026-01-02";
+    project::ProjectIO::save (proj);
+
+    ASSERT_TRUE (shell.openProject (dir));
+    EXPECT_EQ   (shell.getCurrentStep(), app::Step::Analyze);
+}
+
+TEST (AppShell, SwitchProjectCloseProjectAndEditorNoOpsAreSafe)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    app::AppShell shell (mgr);
+
+    // Editor controls are safe no-ops when no plugin is loaded.
+    EXPECT_FALSE (shell.isPluginEditorOpen());
+    shell.openPluginEditor();
+    EXPECT_FALSE (shell.isPluginEditorOpen());
+    shell.togglePluginEditor();
+    EXPECT_FALSE (shell.isPluginEditorOpen());
+    shell.closePluginEditor();
+    EXPECT_FALSE (shell.isPluginEditorOpen());
+
+    const auto dirA = tmp.root().getChildFile ("projectA");
+    const auto dirB = tmp.root().getChildFile ("projectB");
+    ASSERT_TRUE (shell.createProject (dirA, "Project A"));
+    ASSERT_TRUE (shell.hasProject());
+    EXPECT_EQ   (shell.getProject()->data().name, "Project A");
+
+    ASSERT_TRUE (shell.createProject (dirB, "Project B"));
+    ASSERT_TRUE (shell.hasProject());
+    EXPECT_EQ   (shell.getProject()->data().name, "Project B");
+
+    // Direct switch B -> A -> B -> close to WelcomePage.
+    ASSERT_TRUE (shell.openProject (dirA));
+    EXPECT_EQ   (shell.getProject()->data().name, "Project A");
+
+    ASSERT_TRUE (shell.openProject (dirB));
+    EXPECT_EQ   (shell.getProject()->data().name, "Project B");
+
+    shell.closeProject();
+    EXPECT_FALSE (shell.hasProject());
+    EXPECT_EQ    (shell.getProject(), nullptr);
+    EXPECT_FALSE (shell.isPluginEditorOpen());
 }

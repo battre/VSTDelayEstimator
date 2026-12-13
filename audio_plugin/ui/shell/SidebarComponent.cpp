@@ -16,6 +16,8 @@
  */
 #include "SidebarComponent.h"
 
+#include <map>
+
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
 
@@ -24,17 +26,28 @@ namespace vstdelayest::ui::shell
 
 namespace
 {
-constexpr int kRowHeight     = 48;
-constexpr int kRowPaddingX   = 14;
-constexpr int kIconSize      = 20;
-constexpr int kOptionalIcon  = 16;
-constexpr int kIconGap       = 10;
-constexpr int kBadgeWidth    = 54;
-constexpr int kBadgeHeight   = 18;
-constexpr int kBadgeGap      = 6;
-constexpr int kHeaderH       = 56;
-constexpr int kFooterH       = 64;
-constexpr int kFooterBtnH    = 34;
+constexpr int kRowHeight         = 48;
+constexpr int kMinRowHeight      = 24;
+constexpr int kRowPaddingX       = 14;
+constexpr int kIconSize          = 20;
+constexpr int kOptionalIcon      = 16;
+constexpr int kIconGap           = 10;
+constexpr int kBadgeWidth        = 54;
+constexpr int kBadgeHeight       = 18;
+constexpr int kBadgeGap          = 6;
+constexpr int kNoProjectHeaderH  = 56;
+constexpr int kProjectHeaderH    = 88;
+constexpr int kHeaderTopPad      = 10;
+constexpr int kProjectNameH      = 20;
+constexpr int kStatusBadgeH      = 16;
+constexpr int kSwitchBtnGap      = 6;
+constexpr int kSwitchBtnH        = 26;
+constexpr int kFooterH           = 86;
+constexpr int kFooterPadY        = 10;
+constexpr int kFooterBtnH        = 30;
+constexpr int kFooterBtnGap      = 6;
+constexpr int kMaxMenuRecents    = 8;
+constexpr int kWelcomeMenuItemId = 1000;
 }
 
 SidebarComponent::StepDisplayInfo SidebarComponent::stepDisplayInfo (app::Step step) noexcept
@@ -53,24 +66,59 @@ SidebarComponent::StepDisplayInfo SidebarComponent::stepDisplayInfo (app::Step s
 
 SidebarComponent::SidebarComponent()
 {
+    juce::Component::SafePointer<SidebarComponent> safeSelf (this);
+
+    switchProjectButton.setButtonText (app::utf8 (u8"Switch / Projects…"));
+    switchProjectButton.setTooltip (
+        "Switch to a recent project or return to the Welcome screen.");
+    switchProjectButton.onClick = [safeSelf]
+    {
+        if (safeSelf != nullptr)
+            safeSelf->showProjectSwitcherMenu();
+    };
+    addChildComponent (switchProjectButton);
+
+    pluginEditorButton.setButtonText ("Plugin Editor");
+    pluginEditorButton.setTooltip (
+        "Open or focus the hosted plugin's editor window.");
+    pluginEditorButton.setEnabled (false);
+    pluginEditorButton.onClick = [safeSelf]
+    {
+        if (safeSelf != nullptr && safeSelf->onOpenPluginEditorClicked)
+            safeSelf->onOpenPluginEditorClicked();
+    };
+    addChildComponent (pluginEditorButton);
+
     cloneForNextPatchButton.setButtonText (app::utf8 (u8"Clone for Next Patch…"));
     cloneForNextPatchButton.setTooltip (
         "Clone this project's plugin, defaults, and articulations for a new patch "
         "while keeping the plugin loaded.");
-    juce::Component::SafePointer<SidebarComponent> safeSelf (this);
     cloneForNextPatchButton.onClick = [safeSelf]
     {
         if (safeSelf != nullptr && safeSelf->onCloneForNextPatchClicked)
             safeSelf->onCloneForNextPatchClicked();
     };
     addChildComponent (cloneForNextPatchButton);
+
     rebuildRows();
 }
 
 void SidebarComponent::setProject (const project::Project* p)
 {
     projectPtr = p;
-    cloneForNextPatchButton.setVisible (projectPtr != nullptr);
+    const bool hasProj = projectPtr != nullptr;
+    switchProjectButton.setVisible (hasProj);
+    pluginEditorButton.setVisible (hasProj);
+    pluginEditorButton.setEnabled (hasProj && pluginStatus.pluginLoaded);
+    cloneForNextPatchButton.setVisible (hasProj);
+    resized();
+    repaint();
+}
+
+void SidebarComponent::setPluginStatus (const PluginStatus& status)
+{
+    pluginStatus = status;
+    pluginEditorButton.setEnabled (projectPtr != nullptr && pluginStatus.pluginLoaded);
     repaint();
 }
 
@@ -80,23 +128,67 @@ void SidebarComponent::setActiveStep (app::Step s)
     repaint();
 }
 
+juce::String SidebarComponent::pluginStatusText() const
+{
+    if (! pluginStatus.pluginLoaded)
+        return "No plugin loaded";
+
+    const auto name = pluginStatus.pluginName.isNotEmpty() ? pluginStatus.pluginName
+                                                           : juce::String ("Plugin");
+    return name + (pluginStatus.patchSaved ? app::utf8 (u8" · patch saved")
+                                           : app::utf8 (u8" · unsaved"));
+}
+
+bool SidebarComponent::isPluginEditorButtonEnabled() const noexcept
+{
+    return pluginEditorButton.isEnabled();
+}
+
+juce::Rectangle<int> SidebarComponent::stepRowBounds (app::Step step) const noexcept
+{
+    for (const auto& row : rows)
+        if (row.step == step)
+            return row.bounds;
+    return {};
+}
+
 void SidebarComponent::resized()
 {
+    const int contentW = juce::jmax (0, getWidth() - 1);  // leave 1px right-edge separator clear
+
+    if (projectPtr != nullptr)
+    {
+        const int btnY = kHeaderTopPad + kProjectNameH + kStatusBadgeH + kSwitchBtnGap;
+        const int btnW = juce::jmax (0, contentW - kRowPaddingX * 2);
+        switchProjectButton.setBounds (kRowPaddingX, btnY, btnW, kSwitchBtnH);
+
+        auto footer = juce::Rectangle<int> (0, getHeight() - kFooterH, contentW, kFooterH)
+                          .reduced (kRowPaddingX, kFooterPadY);
+        pluginEditorButton.setBounds (footer.removeFromTop (kFooterBtnH));
+        footer.removeFromTop (kFooterBtnGap);
+        cloneForNextPatchButton.setBounds (footer.removeFromTop (kFooterBtnH));
+    }
+
     rebuildRows();
-    auto footer = getLocalBounds().removeFromBottom (kFooterH);
-    footer.removeFromRight (1);  // leave 1px right-edge separator clear
-    const int padY = (kFooterH - kFooterBtnH) / 2;
-    cloneForNextPatchButton.setBounds (footer.reduced (kRowPaddingX, padY));
 }
 
 void SidebarComponent::rebuildRows()
 {
     rows.clear();
-    int y = kHeaderH;
+    const int headerH = projectPtr != nullptr ? kProjectHeaderH : kNoProjectHeaderH;
+    const int footerH = projectPtr != nullptr ? kFooterH : 0;
+    const int contentW = juce::jmax (0, getWidth() - 1);
+    const int available = juce::jmax (0, getHeight() - headerH - footerH);
+    const int numSteps  = static_cast<int> (app::kAllSteps.size());
+    const int rowH      = (available > 0 && numSteps > 0)
+                              ? juce::jmin (kRowHeight, juce::jmax (kMinRowHeight, available / numSteps))
+                              : kRowHeight;
+
+    int y = headerH;
     for (const auto step : app::kAllSteps)
     {
-        rows.push_back ({ step, juce::Rectangle<int> (0, y, getWidth(), kRowHeight) });
-        y += kRowHeight;
+        rows.push_back ({ step, juce::Rectangle<int> (0, y, contentW, rowH) });
+        y += rowH;
     }
 }
 
@@ -104,11 +196,7 @@ void SidebarComponent::paint (juce::Graphics& g)
 {
     g.fillAll (theme::surface());
 
-    g.setColour (theme::text());
-    g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    g.drawText ("Workflow",
-                getLocalBounds().withHeight (kHeaderH).reduced (kRowPaddingX, 0),
-                juce::Justification::centredLeft);
+    paintHeader (g);
 
     for (const auto& row : rows)
         paintRow (g, row);
@@ -116,12 +204,55 @@ void SidebarComponent::paint (juce::Graphics& g)
     if (projectPtr != nullptr && getHeight() > kFooterH)
     {
         g.setColour (theme::border());
-        g.fillRect (kRowPaddingX, getHeight() - kFooterH, getWidth() - kRowPaddingX * 2 - 1, 1);
+        g.fillRect (kRowPaddingX, getHeight() - kFooterH,
+                    juce::jmax (0, getWidth() - kRowPaddingX * 2 - 1), 1);
     }
 
     // Right-edge separator between sidebar and pages.
     g.setColour (theme::border());
     g.fillRect (getWidth() - 1, 0, 1, getHeight());
+}
+
+void SidebarComponent::paintHeader (juce::Graphics& g)
+{
+    const int contentW = juce::jmax (0, getWidth() - 1);
+    if (projectPtr == nullptr)
+    {
+        g.setColour (theme::text());
+        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        g.drawText ("Workflow",
+                    juce::Rectangle<int> (0, 0, contentW, kNoProjectHeaderH)
+                        .reduced (kRowPaddingX, 0),
+                    juce::Justification::centredLeft,
+                    true);
+        return;
+    }
+
+    const int textW = juce::jmax (0, contentW - kRowPaddingX * 2);
+    const auto displayName = projectPtr->name().isNotEmpty()
+                                 ? projectPtr->name()
+                                 : projectPtr->root().getFileName();
+
+    g.setColour (theme::text());
+    g.setFont (juce::FontOptions (14.5f, juce::Font::bold));
+    g.drawText (displayName,
+                juce::Rectangle<int> (kRowPaddingX, kHeaderTopPad, textW, kProjectNameH),
+                juce::Justification::centredLeft,
+                /*useEllipsesIfTooBig*/ true);
+
+    g.setColour (pluginStatus.pluginLoaded ? theme::textDim().brighter (0.15f)
+                                           : theme::textDim());
+    g.setFont (juce::FontOptions (11.5f));
+    g.drawText (pluginStatusText(),
+                juce::Rectangle<int> (kRowPaddingX,
+                                      kHeaderTopPad + kProjectNameH,
+                                      textW,
+                                      kStatusBadgeH),
+                juce::Justification::centredLeft,
+                /*useEllipsesIfTooBig*/ true);
+
+    g.setColour (theme::border());
+    g.fillRect (kRowPaddingX, kProjectHeaderH - 1, textW, 1);
 }
 
 void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
@@ -130,6 +261,7 @@ void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
     const bool isComplete = projectPtr != nullptr
                               && app::isStepComplete (*projectPtr, row.step);
     const auto info       = stepDisplayInfo (row.step);
+    const int  rowH       = row.bounds.getHeight();
 
     if (isActive)
         g.setColour (theme::surfaceHi());
@@ -140,7 +272,7 @@ void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
     // Status glyph column (aligned vertically across all rows).
     const auto iconBounds = juce::Rectangle<float> (
         static_cast<float> (kRowPaddingX),
-        static_cast<float> (row.bounds.getY() + (kRowHeight - kIconSize) / 2),
+        static_cast<float> (row.bounds.getY() + (rowH - kIconSize) / 2),
         static_cast<float> (kIconSize),
         static_cast<float> (kIconSize));
 
@@ -201,7 +333,7 @@ void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
     {
         const auto badgeBounds = juce::Rectangle<int> (
             row.bounds.getRight() - kRowPaddingX - kBadgeWidth,
-            row.bounds.getY() + (kRowHeight - kBadgeHeight) / 2,
+            row.bounds.getY() + (rowH - kBadgeHeight) / 2,
             kBadgeWidth,
             kBadgeHeight);
         const auto badgeFloat = badgeBounds.toFloat();
@@ -239,6 +371,74 @@ void SidebarComponent::paintRow (juce::Graphics& g, const Row& row)
                       juce::Justification::centredLeft,
                       1,
                       0.8f);
+}
+
+void SidebarComponent::showProjectSwitcherMenu()
+{
+    juce::PopupMenu menu;
+    std::vector<juce::File> recentsToShow;
+
+    if (getRecentProjects)
+    {
+        const auto currentPath = projectPtr != nullptr
+                                     ? projectPtr->root().getFullPathName()
+                                     : juce::String();
+        for (const auto& entry : getRecentProjects())
+        {
+            if (static_cast<int> (recentsToShow.size()) >= kMaxMenuRecents)
+                break;
+            if (entry.getFullPathName() == currentPath)
+                continue;
+            recentsToShow.push_back (entry);
+        }
+    }
+
+    std::map<juce::String, int> nameCounts;
+    for (const auto& entry : recentsToShow)
+        ++nameCounts[entry.getFileName()];
+
+    if (! recentsToShow.empty())
+    {
+        menu.addSectionHeader ("Recent Projects");
+        for (std::size_t i = 0; i < recentsToShow.size(); ++i)
+        {
+            const auto& entry = recentsToShow[i];
+            auto label = entry.getFileName();
+            if (nameCounts[label] > 1)
+            {
+                const auto parentName = entry.getParentDirectory().getFileName();
+                if (parentName.isNotEmpty())
+                    label += "  (" + parentName + ")";
+            }
+            menu.addItem (static_cast<int> (i + 1), label);
+        }
+        menu.addSeparator();
+    }
+
+    menu.addItem (kWelcomeMenuItemId, app::utf8 (u8"Welcome / All Projects…"));
+
+    juce::Component::SafePointer<SidebarComponent> safeSelf (this);
+    menu.showMenuAsync (
+        juce::PopupMenu::Options().withTargetComponent (&switchProjectButton),
+        [safeSelf, menuEntries = std::move (recentsToShow)] (int chosenId)
+        {
+            if (safeSelf == nullptr || chosenId == 0)
+                return;
+
+            if (chosenId == kWelcomeMenuItemId)
+            {
+                if (safeSelf->onCloseProjectClicked)
+                    safeSelf->onCloseProjectClicked();
+                return;
+            }
+
+            if (chosenId >= 1 && chosenId <= static_cast<int> (menuEntries.size()))
+            {
+                if (safeSelf->onSwitchProjectClicked)
+                    safeSelf->onSwitchProjectClicked (
+                        menuEntries[static_cast<std::size_t> (chosenId - 1)]);
+            }
+        });
 }
 
 void SidebarComponent::mouseUp (const juce::MouseEvent& e)

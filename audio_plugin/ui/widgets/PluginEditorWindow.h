@@ -26,9 +26,10 @@ namespace vstdelayest::ui::widgets
 {
 
 /** Floating window that hosts a plugin's native editor (or a generic
- *  parameter list if the plugin has none).  Created by ConfigurePage when
- *  the user clicks *Open Plugin Editor*; closed via the OS close button or
- *  ConfigurePage's tear-down. */
+ *  parameter list if the plugin has none).  Owned by AppShell so the user
+ *  can open or focus it from ConfigurePage or the persistent sidebar button
+ *  across all workflow tabs; closed via the OS close button, before plugin
+ *  unload, or during AppShell tear-down. */
 class PluginEditorWindow final : public juce::DocumentWindow
 {
 public:
@@ -36,8 +37,9 @@ public:
                          juce::AudioPluginInstance&  instance);
     ~PluginEditorWindow() override;
 
-    /** Invoked when the user clicks the close button.  ConfigurePage uses
-     *  this to update its own state (button text, etc.). */
+    /** Invoked asynchronously (via callAsync) when the user clicks the OS
+     *  close button so AppShell can destroy the window safely off its own
+     *  closeButtonPressed() stack. */
     std::function<void()> onCloseRequested;
 
     void closeButtonPressed() override;

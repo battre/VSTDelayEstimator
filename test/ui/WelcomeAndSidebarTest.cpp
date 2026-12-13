@@ -23,6 +23,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <audio_plugin/app/Recents.h>
+#include <audio_plugin/app/Utf8.h>
 #include <audio_plugin/app/Workflow.h>
 #include <audio_plugin/project/ProjectScaffold.h>
 #include <audio_plugin/ui/pages/WelcomePage.h>
@@ -371,17 +372,38 @@ TEST (SidebarComponent, LayoutAndPaintCleanlyWithAndWithoutProject)
     using vstdelayest::ui::shell::SidebarComponent;
     ScopedTempDir tmp;
     auto project = vstdelayest::project::ProjectScaffold::create (
-        tmp.child ("Demo"), "Demo");
+        tmp.child ("Demo"), "Demo With A Reasonably Long Project Name");
 
     SidebarComponent sidebar;
     sidebar.setProject (&project);
+    sidebar.setPluginStatus ({ true, "Kontakt 7", true });
     sidebar.setActiveStep (vstdelayest::app::Step::Checks);
 
-    for (const int h : { 700, 480 })
+    auto* switchBtn = findButtonByText (sidebar, vstdelayest::app::utf8 (u8"Switch / Projects…"));
+    auto* editorBtn = findButtonByText (sidebar, "Plugin Editor");
+    auto* cloneBtn  = findButtonByText (sidebar, vstdelayest::app::utf8 (u8"Clone for Next Patch…"));
+    ASSERT_NE (switchBtn, nullptr);
+    ASSERT_NE (editorBtn, nullptr);
+    ASSERT_NE (cloneBtn,  nullptr);
+    EXPECT_TRUE (switchBtn->isVisible());
+    EXPECT_TRUE (editorBtn->isVisible());
+    EXPECT_TRUE (cloneBtn->isVisible());
+
+    for (const int h : { 700, 560, 480 })
     {
         sidebar.setBounds (0, 0, SidebarComponent::kPreferredWidth, h);
         expectVisibleChildrenWithinBoundsAndNonOverlapping (
             sidebar, SidebarComponent::kPreferredWidth, h);
+
+        // Verify none of the workflow step rows overlap the header/footer buttons.
+        for (const auto step : vstdelayest::app::kAllSteps)
+        {
+            const auto rowBounds = sidebar.stepRowBounds (step);
+            EXPECT_GT    (rowBounds.getHeight(), 0);
+            EXPECT_FALSE (rowBounds.intersects (switchBtn->getBounds()));
+            EXPECT_FALSE (rowBounds.intersects (editorBtn->getBounds()));
+            EXPECT_FALSE (rowBounds.intersects (cloneBtn->getBounds()));
+        }
 
         juce::Image img (juce::Image::ARGB, SidebarComponent::kPreferredWidth, h, true);
         juce::Graphics g (img);
@@ -390,6 +412,43 @@ TEST (SidebarComponent, LayoutAndPaintCleanlyWithAndWithoutProject)
 
     sidebar.setProject (nullptr);
     sidebar.setBounds (0, 0, SidebarComponent::kPreferredWidth, 700);
+    EXPECT_FALSE (switchBtn->isVisible());
+    EXPECT_FALSE (editorBtn->isVisible());
+    EXPECT_FALSE (cloneBtn->isVisible());
     expectVisibleChildrenWithinBoundsAndNonOverlapping (
         sidebar, SidebarComponent::kPreferredWidth, 700);
+}
+
+TEST (SidebarComponent, PluginStatusBadgeAndPluginEditorButtonState)
+{
+    using vstdelayest::ui::shell::SidebarComponent;
+    ScopedTempDir tmp;
+    auto project = vstdelayest::project::ProjectScaffold::create (
+        tmp.child ("Strings"), "Strings");
+
+    SidebarComponent sidebar;
+    sidebar.setProject (&project);
+
+    EXPECT_EQ    (sidebar.pluginStatusText(), "No plugin loaded");
+    EXPECT_FALSE (sidebar.isPluginEditorButtonEnabled());
+
+    sidebar.setPluginStatus ({ true, "Kontakt 7", false });
+    EXPECT_EQ   (sidebar.pluginStatusText(), vstdelayest::app::utf8 (u8"Kontakt 7 · unsaved"));
+    EXPECT_TRUE (sidebar.isPluginEditorButtonEnabled());
+
+    sidebar.setPluginStatus ({ true, "Kontakt 7", true });
+    EXPECT_EQ   (sidebar.pluginStatusText(), vstdelayest::app::utf8 (u8"Kontakt 7 · patch saved"));
+    EXPECT_TRUE (sidebar.isPluginEditorButtonEnabled());
+
+    int openEditorClicks = 0;
+    sidebar.onOpenPluginEditorClicked = [&] { ++openEditorClicks; };
+    auto* editorBtn = findButtonByText (sidebar, "Plugin Editor");
+    ASSERT_NE   (editorBtn, nullptr);
+    ASSERT_TRUE (static_cast<bool> (editorBtn->onClick));
+    editorBtn->onClick();
+    EXPECT_EQ (openEditorClicks, 1);
+
+    sidebar.setPluginStatus ({ false, {}, false });
+    EXPECT_EQ    (sidebar.pluginStatusText(), "No plugin loaded");
+    EXPECT_FALSE (sidebar.isPluginEditorButtonEnabled());
 }
