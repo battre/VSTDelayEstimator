@@ -204,6 +204,89 @@ std::vector<VelocityZoneBand> detectVelocityZones (
         }
     }
 
+    // Sawtooth / single-point RR oscillation suppression:
+    // Merge any single-point cluster whose neighbours return to the same delay
+    // plateau (within threshold), preventing cyclic round-robin jitter
+    // (e.g. 100, 148, 95, 148, 95) from overfitting into spurious zones while
+    // preserving genuine monotonic edge zones (e.g. Portamento at v<=20).
+    auto mergeClusterRange = [&] (std::size_t first, std::size_t lastInclusive)
+    {
+        auto& dst = clusters[first];
+        for (std::size_t k = first + 1; k <= lastInclusive; ++k)
+        {
+            dst.velocities.insert (dst.velocities.end(),
+                                   clusters[k].velocities.begin(),
+                                   clusters[k].velocities.end());
+            dst.delays.insert (dst.delays.end(),
+                               clusters[k].delays.begin(),
+                               clusters[k].delays.end());
+        }
+        clusters.erase (clusters.begin() + static_cast<std::ptrdiff_t> (first + 1),
+                        clusters.begin() + static_cast<std::ptrdiff_t> (lastInclusive + 1));
+    };
+
+    bool mergedAny = true;
+    while (mergedAny && clusters.size() >= 2)
+    {
+        mergedAny = false;
+
+        // 1. Interior single-point spike that immediately returns to the prior level.
+        for (std::size_t i = 1; i + 1 < clusters.size(); ++i)
+        {
+            if (clusters[i].delays.size() == 1)
+            {
+                const double leftMed  = velocity_zone_detail::computeMedian (clusters[i - 1].delays);
+                const double rightMed = velocity_zone_detail::computeMedian (clusters[i + 1].delays);
+                if (std::abs (leftMed - rightMed) < threshold)
+                {
+                    mergeClusterRange (i - 1, i + 1);
+                    mergedAny = true;
+                    break;
+                }
+            }
+        }
+        if (mergedAny)
+            continue;
+
+        // 2. Alternating sawtooth starting/ending at an edge single-point cluster.
+        if (clusters.size() >= 3 && clusters[0].delays.size() == 1)
+        {
+            const double m0 = velocity_zone_detail::computeMedian (clusters[0].delays);
+            const double m2 = velocity_zone_detail::computeMedian (clusters[2].delays);
+            if (std::abs (m0 - m2) < threshold)
+            {
+                mergeClusterRange (0, 2);
+                mergedAny = true;
+                continue;
+            }
+        }
+        if (clusters.size() >= 3 && clusters.back().delays.size() == 1)
+        {
+            const std::size_t n = clusters.size();
+            const double mLast  = velocity_zone_detail::computeMedian (clusters[n - 1].delays);
+            const double mPrev2 = velocity_zone_detail::computeMedian (clusters[n - 3].delays);
+            if (std::abs (mLast - mPrev2) < threshold)
+            {
+                mergeClusterRange (n - 3, n - 1);
+                mergedAny = true;
+                continue;
+            }
+        }
+
+        // 3. Adjacent clusters whose medians are now within threshold after a merge.
+        for (std::size_t i = 0; i + 1 < clusters.size(); ++i)
+        {
+            const double mA = velocity_zone_detail::computeMedian (clusters[i].delays);
+            const double mB = velocity_zone_detail::computeMedian (clusters[i + 1].delays);
+            if (std::abs (mA - mB) < threshold)
+            {
+                mergeClusterRange (i, i + 1);
+                mergedAny = true;
+                break;
+            }
+        }
+    }
+
     std::vector<VelocityZoneBand> bands;
     bands.reserve (clusters.size());
     for (std::size_t i = 0; i < clusters.size(); ++i)
@@ -331,107 +414,122 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
 
     profile.points.reserve (velocities.size());
 
+    const int repsPerVel = std::clamp (opts.repetitionsPerVelocity, 1, 5);
+
     for (const int rawVel : velocities)
     {
         if (isCancelled())
             break;
 
         const int vel = std::clamp (rawVel, 1, 127);
+        std::vector<double> repDelays;
+        repDelays.reserve (static_cast<std::size_t> (repsPerVel));
 
-        Cell cell;
-        cell.articulationName = art.name;
-        cell.midiNote         = probeNote;
-        cell.velocity         = vel;
-        cell.cc1              = effectiveCc1;
-        cell.cc11             = effectiveCc11;
-        if (art.type == schemas::ArticulationType::Legato)
+        for (int rep = 0; rep < repsPerVel; ++rep)
         {
-            cell.previousNote = startNote;
-            cell.direction    = (probeNote >= startNote)
-                                    ? schemas::LegatoDirection::Up
-                                    : schemas::LegatoDirection::Down;
-        }
+            if (isCancelled())
+                break;
 
-        StrategyConfig cfg;
-        cfg.articulation = art;
-        cfg.sampleRate   = sampleRate;
-        cfg.pdcSamples   = std::max (0, inst->getLatencySamples());
-
-        const auto strategyOut = strategy->prepare (cell, cfg);
-
-        const bool resetControllers = (cell.cc1 >= 0 && cell.cc11 >= 0);
-        juce::MidiBuffer fullMidi;
-        appendPanic (fullMidi, 0, resetControllers);
-
-        const int ccStart      = velocity_zone_detail::msToSamples (velocity_zone_detail::kPanicSettleMs, sampleRate);
-        appendCellCcs (fullMidi, cell, ccStart);
-
-        const int prefixStart  = ccStart + velocity_zone_detail::msToSamples (velocity_zone_detail::kCcSettleMs, sampleRate);
-        const int measureStart = appendPrefix (fullMidi, art, prefixStart, sampleRate);
-
-        for (const auto m : strategyOut.midi)
-            fullMidi.addEvent (m.getMessage(), m.samplePosition + measureStart);
-
-        const int totalSamples = measureStart + strategyOut.totalSamples;
-        const int lastMidiSample = std::max ({
-            measureStart + strategyOut.measurementNoteOnSample,
-            measureStart + strategyOut.measurementNoteOffSample,
-            fullMidi.isEmpty() ? 0 : fullMidi.getLastEventTime()
-        });
-
-        OfflineRenderer::Options renderOpts;
-        renderOpts.sampleRate             = static_cast<double> (sampleRate);
-        renderOpts.blockSize              = blockSize;
-        renderOpts.numChannels            = 2;
-        renderOpts.earlyStopMinSample     = lastMidiSample + std::max (0, cfg.pdcSamples)
-                                            + velocity_zone_detail::msToSamples (
-                                                  velocity_zone_detail::kEarlyStopMinTailMs, sampleRate);
-        renderOpts.earlyStopThresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
-        renderOpts.earlyStopHoldSamples   = velocity_zone_detail::msToSamples (
-                                                velocity_zone_detail::kEarlyStopHoldMs, sampleRate);
-
-        const auto fullAudio = OfflineRenderer::render (manager, pluginId, fullMidi, totalSamples, renderOpts);
-
-        // Flush residual reverb tail if render did not early-stop on silence.
-        if (fullAudio.getNumSamples() >= totalSamples)
-        {
-            const int tailCheckSamples = std::min (
-                fullAudio.getNumSamples(),
-                velocity_zone_detail::msToSamples (static_cast<int> (velocity_zone_detail::kFlushHoldMs), sampleRate));
-            const int tailCheckStart = std::max (0, fullAudio.getNumSamples() - tailCheckSamples);
-            const float tailDbfs = features::linearToDbfs (
-                features::rms (fullAudio, tailCheckStart, tailCheckSamples));
-            if (tailDbfs >= velocity_zone_detail::kEarlyStopThresholdDbfs)
+            Cell cell;
+            cell.articulationName = art.name;
+            cell.midiNote         = probeNote;
+            cell.velocity         = vel;
+            cell.cc1              = effectiveCc1;
+            cell.cc11             = effectiveCc11;
+            if (art.type == schemas::ArticulationType::Legato)
             {
-                OfflineRenderer::FlushOptions flushOpts;
-                flushOpts.sampleRate    = static_cast<double> (sampleRate);
-                flushOpts.blockSize     = blockSize;
-                flushOpts.numChannels   = 2;
-                flushOpts.thresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
-                flushOpts.holdMs        = velocity_zone_detail::kFlushHoldMs;
-                flushOpts.maxFlushMs    = velocity_zone_detail::kFlushMaxMs;
-                OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+                cell.previousNote = startNote;
+                cell.direction    = (probeNote >= startNote)
+                                        ? schemas::LegatoDirection::Up
+                                        : schemas::LegatoDirection::Down;
+            }
+
+            StrategyConfig cfg;
+            cfg.articulation = art;
+            cfg.sampleRate   = sampleRate;
+            cfg.pdcSamples   = std::max (0, inst->getLatencySamples());
+
+            const auto strategyOut = strategy->prepare (cell, cfg);
+
+            const bool resetControllers = (cell.cc1 >= 0 && cell.cc11 >= 0);
+            juce::MidiBuffer fullMidi;
+            appendPanic (fullMidi, 0, resetControllers);
+
+            const int ccStart      = velocity_zone_detail::msToSamples (velocity_zone_detail::kPanicSettleMs, sampleRate);
+            appendCellCcs (fullMidi, cell, ccStart);
+
+            const int prefixStart  = ccStart + velocity_zone_detail::msToSamples (velocity_zone_detail::kCcSettleMs, sampleRate);
+            const int measureStart = appendPrefix (fullMidi, art, prefixStart, sampleRate);
+
+            for (const auto m : strategyOut.midi)
+                fullMidi.addEvent (m.getMessage(), m.samplePosition + measureStart);
+
+            const int totalSamples = measureStart + strategyOut.totalSamples;
+            const int lastMidiSample = std::max ({
+                measureStart + strategyOut.measurementNoteOnSample,
+                measureStart + strategyOut.measurementNoteOffSample,
+                fullMidi.isEmpty() ? 0 : fullMidi.getLastEventTime()
+            });
+
+            OfflineRenderer::Options renderOpts;
+            renderOpts.sampleRate             = static_cast<double> (sampleRate);
+            renderOpts.blockSize              = blockSize;
+            renderOpts.numChannels            = 2;
+            renderOpts.earlyStopMinSample     = lastMidiSample + std::max (0, cfg.pdcSamples)
+                                                + velocity_zone_detail::msToSamples (
+                                                      velocity_zone_detail::kEarlyStopMinTailMs, sampleRate);
+            renderOpts.earlyStopThresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
+            renderOpts.earlyStopHoldSamples   = velocity_zone_detail::msToSamples (
+                                                    velocity_zone_detail::kEarlyStopHoldMs, sampleRate);
+
+            const auto fullAudio = OfflineRenderer::render (manager, pluginId, fullMidi, totalSamples, renderOpts);
+
+            // Flush residual reverb tail if render did not early-stop on silence.
+            if (fullAudio.getNumSamples() >= totalSamples)
+            {
+                const int tailCheckSamples = std::min (
+                    fullAudio.getNumSamples(),
+                    velocity_zone_detail::msToSamples (static_cast<int> (velocity_zone_detail::kFlushHoldMs), sampleRate));
+                const int tailCheckStart = std::max (0, fullAudio.getNumSamples() - tailCheckSamples);
+                const float tailDbfs = features::linearToDbfs (
+                    features::rms (fullAudio, tailCheckStart, tailCheckSamples));
+                if (tailDbfs >= velocity_zone_detail::kEarlyStopThresholdDbfs)
+                {
+                    OfflineRenderer::FlushOptions flushOpts;
+                    flushOpts.sampleRate    = static_cast<double> (sampleRate);
+                    flushOpts.blockSize     = blockSize;
+                    flushOpts.numChannels   = 2;
+                    flushOpts.thresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
+                    flushOpts.holdMs        = velocity_zone_detail::kFlushHoldMs;
+                    flushOpts.maxFlushMs    = velocity_zone_detail::kFlushMaxMs;
+                    OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+                }
+            }
+
+            StrategyConfig extractCfg = cfg;
+            extractCfg.pdcSamples     = std::max (0, inst->getLatencySamples());
+
+            const int sliceLen     = fullAudio.getNumSamples() - measureStart;
+            const auto stereoAudio = velocity_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
+            const auto metrics     = strategy->extract (stereoAudio, strategyOut, extractCfg);
+            const auto metricsRead = velocity_zone_detail::toMetricsRead (metrics);
+
+            if (! analysis::isSilentCell (metricsRead))
+            {
+                if (const auto delayMs = analysis::pickPrimaryMetric (art, metricsRead);
+                    delayMs.has_value() && std::isfinite (*delayMs))
+                {
+                    repDelays.push_back (*delayMs);
+                }
             }
         }
-
-        StrategyConfig extractCfg = cfg;
-        extractCfg.pdcSamples     = std::max (0, inst->getLatencySamples());
-
-        const int sliceLen     = fullAudio.getNumSamples() - measureStart;
-        const auto stereoAudio = velocity_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
-        const auto metrics     = strategy->extract (stereoAudio, strategyOut, extractCfg);
-        const auto metricsRead = velocity_zone_detail::toMetricsRead (metrics);
 
         VelocityZonePoint pt;
         pt.velocity = vel;
-        if (! analysis::isSilentCell (metricsRead))
+        if (! repDelays.empty())
         {
-            if (const auto delayMs = analysis::pickPrimaryMetric (art, metricsRead);
-                delayMs.has_value() && std::isfinite (*delayMs))
-            {
-                pt.delayMs = *delayMs;
-                pt.valid   = true;
-            }
+            pt.delayMs = velocity_zone_detail::computeMedian (repDelays);
+            pt.valid   = true;
         }
         profile.points.push_back (pt);
     }

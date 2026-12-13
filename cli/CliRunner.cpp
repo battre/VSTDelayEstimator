@@ -1584,6 +1584,8 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                     vzOpts.sampleRate    = sampleRate;
                     vzOpts.blockSize     = std::max (64, blockSize);
                     vzOpts.excludedNotes = keyswitchNotes;
+                    if (art.roundRobin.has_value() && art.roundRobin->count >= 2)
+                        vzOpts.repetitionsPerVelocity = std::min (art.roundRobin->count, 3);
 
                     auto vzProfile = measure::VelocityZoneProber::probe (
                         manager, restore.pluginId, art, vzOpts);

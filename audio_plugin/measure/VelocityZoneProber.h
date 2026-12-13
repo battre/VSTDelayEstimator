@@ -101,6 +101,9 @@ struct Options
     int              fixedCc1   { 80 };
     int              fixedCc11  { 127 };
     double           stepThresholdMs { 30.0 };
+    /** Number of hits rendered per velocity (median taken) to average out
+     *  cyclic round-robin onset differences (e.g. 2 for RR=2, up to 3). */
+    int              repetitionsPerVelocity { 1 };
 
     /** MIDI notes to avoid (e.g. expression-map keyswitches). */
     std::set<int> excludedNotes;

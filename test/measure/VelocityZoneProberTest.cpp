@@ -130,6 +130,47 @@ TEST (VelocityZoneProber, IgnoresInvalidNonFiniteAndUnsortedPoints)
     EXPECT_EQ (zones[1].sampleCount, 2);
 }
 
+TEST (VelocityZoneProber, SuppressesCyclicRoundRobinSawtoothWhilePreservingRealEdgeZones)
+{
+    // Exact cyclic 2-RR alternation pattern seen on CSS Legato Marcato (~95 ms / ~148 ms):
+    const std::vector<VelocityZonePoint> sawtooth {
+        {  10, 100.0, true },
+        {  20, 148.0, true },
+        {  30,  95.0, true },
+        {  45, 148.0, true },
+        {  60,  95.0, true },
+        {  65, 148.0, true },
+        {  75,  95.0, true },
+        {  85,  95.0, true },
+        {  95,  95.0, true },
+        { 101,  95.0, true },
+        { 115,  95.0, true },
+        { 127,  95.0, true },
+    };
+    const auto collapsed = detectVelocityZones (sawtooth, 30.0);
+    ASSERT_EQ (collapsed.size(), 1u);
+    EXPECT_EQ (collapsed[0].minVelocity, 1);
+    EXPECT_EQ (collapsed[0].maxVelocity, 127);
+
+    // Genuine monotonic single-point Portamento edge (v10=410) followed by Slow (310) & Med (235)
+    // must still be preserved:
+    const std::vector<VelocityZonePoint> realPortamento {
+        {  10, 410.0, true },
+        {  20, 310.0, true },
+        {  30, 312.0, true },
+        {  45, 308.0, true },
+        {  60, 311.0, true },
+        {  65, 235.0, true },
+        {  85, 232.0, true },
+        { 127, 236.0, true },
+    };
+    const auto preserved = detectVelocityZones (realPortamento, 30.0);
+    ASSERT_EQ (preserved.size(), 3u);
+    EXPECT_NEAR (preserved[0].medianDelayMs, 410.0, 0.5);
+    EXPECT_NEAR (preserved[1].medianDelayMs, 310.5, 0.5);
+    EXPECT_NEAR (preserved[2].medianDelayMs, 235.0, 0.5);
+}
+
 TEST (VelocityZoneProber, EmptyOrAllInvalidReturnsEmpty)
 {
     EXPECT_TRUE (detectVelocityZones ({}).empty());
