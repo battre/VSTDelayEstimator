@@ -35,8 +35,13 @@ constexpr double kModifiedZThreshold      = 3.5;
 constexpr double kMinOutlierDeviationMs   = 5.0;
 constexpr int    kLowSampleCountThreshold = 5;
 constexpr double kWideCiThresholdMs       = 15.0;
-constexpr int    kExactBinomialMaxN       = 60;
-constexpr double kLowPitchConfidenceThreshold = 0.65;
+constexpr int    kExactBinomialMaxN              = 60;
+constexpr double kLowPitchConfidenceThreshold    = 0.65;
+constexpr int    kMinVelocityTierBucketN         = 2;
+constexpr double kVelocityTieredSpreadThresholdMs = 30.0;
+constexpr double kOctaveMedianDivergenceMs       = 25.0;
+constexpr double kOctaveIqrDivergenceMinMs       = 30.0;
+constexpr double kOctaveIqrDivergenceFactor      = 2.0;
 
 /** Linear-interpolated percentile of @a sorted at quantile @a q in [0, 1].
  *  Returns 0 for an empty input. */
@@ -443,6 +448,69 @@ ArticulationAggregate aggregateArticulationSamples (
     out.wideConfidenceInterval = overall.wideConfidenceInterval;
 
     aggregate_detail::detectMultiAxisSpread (finiteSamples, axisSpreadThresholdMs, out.axisSpreadWarnings);
+
+    // Velocity-tiered detection and within-velocity IQR precision.
+    {
+        std::vector<double> validVelMedians;
+        std::vector<double> validVelIqrs;
+        validVelMedians.reserve (out.perVelocity.size());
+        validVelIqrs.reserve (out.perVelocity.size());
+        for (const auto& b : out.perVelocity)
+        {
+            if (b.n >= aggregate_detail::kMinVelocityTierBucketN)
+            {
+                validVelMedians.push_back (b.medianMs);
+                validVelIqrs.push_back (b.iqrMs());
+            }
+        }
+        if (validVelMedians.size() >= 2)
+        {
+            const auto [minIt, maxIt] = std::minmax_element (validVelMedians.begin(), validVelMedians.end());
+            out.velocityTiered = ((*maxIt - *minIt) > aggregate_detail::kVelocityTieredSpreadThresholdMs);
+
+            std::sort (validVelIqrs.begin(), validVelIqrs.end());
+            out.withinVelocityIqrMs = aggregate_detail::percentile (validVelIqrs, 0.5);
+        }
+    }
+
+    // Octave (12 st) legato divergence detection.
+    {
+        std::vector<double> octaveSamples;
+        std::vector<double> nonOctaveSamples;
+        for (const auto& s : finiteSamples)
+        {
+            std::optional<int> delta = s.legatoInterval;
+            if (! delta.has_value() && s.midiNote.has_value() && s.startMidiNote.has_value())
+                delta = *s.midiNote - *s.startMidiNote;
+            if (! delta.has_value() || *delta == 0)
+                continue;
+
+            if (std::abs (*delta) == 12)
+                octaveSamples.push_back (s.ms);
+            else
+                nonOctaveSamples.push_back (s.ms);
+        }
+
+        if (! octaveSamples.empty() && ! nonOctaveSamples.empty())
+        {
+            const auto octStats    = aggregate_detail::computeRobustStats (std::move (octaveSamples));
+            const auto nonOctStats = aggregate_detail::computeRobustStats (std::move (nonOctaveSamples));
+            const double octIqr    = octStats.q3Ms - octStats.q1Ms;
+            const double nonOctIqr = nonOctStats.q3Ms - nonOctStats.q1Ms;
+
+            const bool medianDiverges =
+                std::abs (octStats.medianMs - nonOctStats.medianMs) > aggregate_detail::kOctaveMedianDivergenceMs;
+            const bool iqrDiverges =
+                (octIqr > aggregate_detail::kOctaveIqrDivergenceMinMs)
+                && (octIqr > aggregate_detail::kOctaveIqrDivergenceFactor * nonOctIqr);
+
+            if (medianDiverges || iqrDiverges)
+            {
+                out.octaveDivergenceDetected = true;
+                out.nonOctaveMedianMs        = nonOctStats.medianMs;
+            }
+        }
+    }
 
     // Aggregate post-attack YIN pitch confidence across cells that reported it.
     std::vector<double> pitchConfs;

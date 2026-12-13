@@ -95,6 +95,17 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
     node["ci_low_ms"]                  = rhs.ciLowMs;
     node["ci_high_ms"]                 = rhs.ciHighMs;
     node["iqr_ms"]                     = rhs.iqrMs;
+    if (rhs.velocityTiered)
+        node["velocity_tiered"]        = true;
+    if (rhs.withinVelocityIqrMs > 0.0)
+        node["within_velocity_iqr_ms"] = rhs.withinVelocityIqrMs;
+    if (! rhs.velocityTrackDelaysMs.empty())
+    {
+        Node m (NodeType::Map);
+        for (const auto& [vel, delay] : rhs.velocityTrackDelaysMs)
+            m[vel] = delay;
+        node["velocity_track_delays_ms"] = m;
+    }
     node["n_valid"]                    = rhs.nValid;
     node["n_total"]                    = rhs.nTotal;
     if (rhs.upDownSpreadMs.has_value())
@@ -140,6 +151,15 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
     if (const auto n = present ("ci_low_ms"))                  rhs.ciLowMs                 = n.as<double>();
     if (const auto n = present ("ci_high_ms"))                 rhs.ciHighMs                = n.as<double>();
     if (const auto n = present ("iqr_ms"))                     rhs.iqrMs                   = n.as<double>();
+    if (const auto n = present ("velocity_tiered"))            rhs.velocityTiered          = n.as<bool>();
+    if (const auto n = present ("within_velocity_iqr_ms"))     rhs.withinVelocityIqrMs     = n.as<double>();
+    if (const auto m = present ("velocity_track_delays_ms"))
+    {
+        if (! m.IsMap())
+            return false;
+        for (const auto& kv : m)
+            rhs.velocityTrackDelaysMs.emplace (kv.first.as<int>(), kv.second.as<int>());
+    }
     if (const auto n = present ("n_valid"))                    rhs.nValid                  = n.as<int>();
     if (const auto n = present ("n_total"))                    rhs.nTotal                  = n.as<int>();
     if (const auto n = present ("up_down_spread_ms"))          rhs.upDownSpreadMs          = n.as<double>();

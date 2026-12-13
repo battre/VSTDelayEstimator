@@ -637,4 +637,87 @@ TEST (MasterReportLoaders, EmptyInstrumentFilledFromSummaryAndCliErrorHandling)
     }
 }
 
+TEST (MasterReportTriage, VelocityTieredUsesWithinVelocityIqrAndRendersInlineDelays)
+{
+    MasterReportData data;
+    data.title = "Velocity Tiered Test";
+
+    MasterInstrumentRow inst;
+    inst.id         = "css_vln1";
+    inst.library    = "CSS";
+    inst.instrument = "Violins I";
+    inst.status     = "done";
+
+    auto leg = makeCleanArt ("Legato", "legato");
+    leg.medianMs                = 235.0;
+    leg.recommendedTrackDelayMs = -235;
+    leg.iqrMs                   = 156.0;  // Huge pooled IQR (would normally trigger high_iqr > 35 ms)
+    leg.velocityTiered          = true;
+    leg.withinVelocityIqrMs     = 8.5;    // Tight precision within each speed tier
+    leg.velocityTrackDelaysMs   = { { 40, -311 }, { 80, -235 }, { 110, -154 } };
+    inst.articulations.push_back (leg);
+    data.instruments.push_back (inst);
+
+    evaluateMasterReport (data);
+    EXPECT_FALSE (hasFlagCode (data.instruments[0].articulations[0].flags, "high_iqr"));
+    EXPECT_EQ    (data.flaggedArticulations, 0);
+
+    // HTML contains velocityTiered metadata, pill label, and per-velocity delays
+    const juce::String html = generateMasterReportHtml (data);
+    EXPECT_TRUE (html.contains ("\"velocityTiered\":true"));
+    EXPECT_TRUE (html.contains ("Velocity-tiered"));
+    EXPECT_TRUE (html.contains ("\"40\":-311"));
+    EXPECT_TRUE (html.contains ("\"80\":-235"));
+    EXPECT_TRUE (html.contains ("\"110\":-154"));
+
+    // If within-velocity IQR itself exceeds maxIqrMs, high_iqr IS flagged
+    data.instruments[0].articulations[0].withinVelocityIqrMs = 42.0;
+    evaluateMasterReport (data);
+    EXPECT_TRUE (hasFlagCode (data.instruments[0].articulations[0].flags, "high_iqr", "warning"));
+    EXPECT_EQ   (data.flaggedArticulations, 1);
+}
+
+TEST (MasterReportLoaders, InstrumentSummaryVelocityTieredYamlRoundTrip)
+{
+    InstrumentSummary sum;
+    sum.id         = "css_vln1";
+    sum.library    = "CSS";
+    sum.instrument = "Violins I";
+    sum.status     = BatchItemStatus::Done;
+
+    ArticulationSummary leg;
+    leg.name                    = "Legato";
+    leg.type                    = ArticulationType::Legato;
+    leg.detector                = "targeted_spectral_flux";
+    leg.medianMs                = 235.0;
+    leg.recommendedTrackDelayMs = -235;
+    leg.ciLowMs                 = 228.0;
+    leg.ciHighMs                = 242.0;
+    leg.iqrMs                   = 156.0;
+    leg.velocityTiered          = true;
+    leg.withinVelocityIqrMs     = 9.2;
+    leg.velocityTrackDelaysMs   = { { 40, -311 }, { 80, -235 }, { 110, -154 } };
+    leg.nValid                  = 36;
+    leg.nTotal                  = 36;
+    sum.articulations.push_back (leg);
+
+    ArticulationSummary stac;
+    stac.name                    = "Staccato";
+    stac.type                    = ArticulationType::Short;
+    stac.medianMs                = 42.0;
+    stac.recommendedTrackDelayMs = -42;
+    stac.iqrMs                   = 5.0;
+    stac.nValid                  = 16;
+    stac.nTotal                  = 16;
+    sum.articulations.push_back (stac);
+
+    const std::string yaml = instrumentSummaryToYaml (sum);
+    EXPECT_NE (yaml.find ("velocity_tiered: true"), std::string::npos);
+    EXPECT_NE (yaml.find ("within_velocity_iqr_ms:"), std::string::npos);
+    EXPECT_NE (yaml.find ("velocity_track_delays_ms:"), std::string::npos);
+
+    const InstrumentSummary decoded = instrumentSummaryFromYaml (yaml);
+    EXPECT_EQ (decoded, sum);
+}
+
 }  // namespace

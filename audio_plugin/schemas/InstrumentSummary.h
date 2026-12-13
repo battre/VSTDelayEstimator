@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -41,6 +42,9 @@ struct ArticulationSummary
     double                   ciLowMs                 { 0.0 };
     double                   ciHighMs                { 0.0 };
     double                   iqrMs                   { 0.0 };
+    bool                     velocityTiered          { false };
+    double                   withinVelocityIqrMs     { 0.0 };
+    std::map<int, int>       velocityTrackDelaysMs;
     int                      nValid                  { 0 };
     int                      nTotal                  { 0 };
     std::optional<double>    upDownSpreadMs;

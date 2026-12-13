@@ -294,7 +294,7 @@ TEST (BatchPlanHelpers, BuiltInAndCustomSamplingProfiles)
     fullArt.name       = "Legato";
     fullArt.type       = ArticulationType::Legato;
     fullArt.range      = { 55, 91, 3 };
-    fullArt.legato     = LegatoConfig { 1000, { 2, 5, 7, 12 }, { LegatoDirection::Up, LegatoDirection::Down } };
+    fullArt.legato     = LegatoConfig { 1000, { 2, 5, 7 }, { LegatoDirection::Up, LegatoDirection::Down } };
 
     // Full built-in leaves default grid intact
     const auto fullCfg = *getBuiltInSamplingProfile ("full");
@@ -328,7 +328,7 @@ TEST (BatchPlanHelpers, BuiltInAndCustomSamplingProfiles)
     ASSERT_TRUE (surveyArt.warmupRepetitionsOverride.has_value());
     EXPECT_EQ (*surveyArt.warmupRepetitionsOverride, 1);
     ASSERT_TRUE (surveyArt.legato.has_value());
-    EXPECT_EQ (surveyArt.legato->intervals, (std::vector<int> { 2, 12 }));
+    EXPECT_EQ (surveyArt.legato->intervals, (std::vector<int> { 2, 7 }));
 
     // Custom profile with noteStep (targetNotes=0), cc1, cc11, maxRepetitions clamping, and locked CC protection
     SamplingProfileConfig custom;

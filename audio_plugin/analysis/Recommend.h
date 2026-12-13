@@ -48,8 +48,12 @@ struct Recommendation
     bool                     lowSampleCount         { false };
     bool                     wideConfidenceInterval { false };
     std::optional<double>    medianPitchConfidence;
-    bool                     lowPitchConfidence     { false };
+    bool                     lowPitchConfidence       { false };
     std::optional<double>    medianTimeToSilenceMs;
+    bool                     velocityTiered           { false };
+    double                   withinVelocityIqrMs      { 0.0 };
+    bool                     octaveDivergenceDetected { false };
+    std::optional<double>    nonOctaveMedianMs;
 
     /** Concise human-readable diagnostic warnings (low n, wide CI, outliers
      *  filtered, multi-axis spread > 10 ms).  Purely informational — not

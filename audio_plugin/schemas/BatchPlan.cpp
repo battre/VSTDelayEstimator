@@ -177,7 +177,7 @@ std::optional<SamplingProfileConfig> getBuiltInSamplingProfile (const std::strin
         cfg.velocities        = { 40, 110 };
         cfg.maxRepetitions    = 2;
         cfg.warmupRepetitions = 1;
-        cfg.legatoIntervals   = { 2, 12 };
+        cfg.legatoIntervals   = { 2, 7 };
         cfg.legatoDirections  = { LegatoDirection::Up, LegatoDirection::Down };
         return cfg;
     }

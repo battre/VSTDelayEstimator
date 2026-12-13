@@ -79,7 +79,7 @@ struct PlayableRange
 struct LegatoConfig
 {
     int                          holdFirstMs { 1000 };
-    std::vector<int>             intervals   { 2, 5, 7, 12 };
+    std::vector<int>             intervals   { 2, 5, 7 };
     std::vector<LegatoDirection> directions  { LegatoDirection::Up, LegatoDirection::Down };
 
     friend bool operator== (const LegatoConfig&, const LegatoConfig&) = default;

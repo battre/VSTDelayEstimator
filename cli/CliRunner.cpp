@@ -914,6 +914,9 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
             as.ciLowMs                 = rec.ci95LowMs;
             as.ciHighMs                = rec.ci95HighMs;
             as.iqrMs                   = agg.overallIqrMs();
+            as.velocityTiered          = agg.velocityTiered;
+            as.withinVelocityIqrMs     = agg.withinVelocityIqrMs;
+            as.velocityTrackDelaysMs   = rec.recommendedTrackDelayMsByVelocity;
             as.nValid                  = agg.totalN;
             as.warnings                = rec.warnings;
 

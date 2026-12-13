@@ -112,6 +112,20 @@ struct ArticulationAggregate
      *  reported `timeToSilenceMs`.  Informational only. */
     std::optional<double> medianTimeToSilenceMs;
 
+    /** True when >= 2 velocity buckets (each with n >= 2) have medians
+     *  spanning > 30 ms — indicates intentional velocity-tiered delay
+     *  behavior (e.g. slow/med/fast legato tiers) rather than jitter. */
+    bool                  velocityTiered           { false };
+    /** Median of per-velocity IQRs across valid velocity buckets (n >= 2)
+     *  when >= 2 such buckets exist; measures precision *within* each tier. */
+    double                withinVelocityIqrMs      { 0.0 };
+
+    /** True when 12-semitone (octave) legato transitions diverge sharply from
+     *  non-octave intervals (|median(12) - nonOctaveMedian| > 25 ms, or
+     *  iqr(12) > 2 * nonOctaveIqr with iqr(12) > 30 ms). */
+    bool                  octaveDivergenceDetected { false };
+    std::optional<double> nonOctaveMedianMs;
+
     [[nodiscard]] double overallIqrMs()       const noexcept { return overallQ3Ms - overallQ1Ms; }
     [[nodiscard]] double overallCi95WidthMs() const noexcept { return overallCi95HighMs - overallCi95LowMs; }
 

@@ -600,8 +600,13 @@ juce::String renderGroupedSvg (const std::vector<std::pair<juce::String, BasicSt
     return svg;
 }
 
-juce::String consistencyBadge (double iqrMs)
+juce::String consistencyBadge (double iqrMs, bool velocityTiered = false, double withinVelocityIqrMs = 0.0)
 {
+    if (velocityTiered)
+    {
+        return "<span class=\"badge badge-type\">Velocity-tiered</span>"
+               "<span class=\"sub\">within-vel IQR: " + fmt1 (withinVelocityIqrMs) + " ms</span>";
+    }
     if (iqrMs <= 15.0)
         return "<span class=\"badge badge-tight\">Tight</span>";
     if (iqrMs <= 35.0)
@@ -1083,7 +1088,7 @@ juce::String buildReportHtml (const project::Project&  project,
             if (r.aggregate.overallOutlierCount > 0)
                 html << "<span class=\"badge badge-out\">+" << r.aggregate.overallOutlierCount << " out</span>";
             html << "</td>\n"
-                 << "  <td>" << consistencyBadge (r.stats.iqr()) << "</td>\n";
+                 << "  <td>" << consistencyBadge (r.stats.iqr(), r.recommendation.velocityTiered, r.recommendation.withinVelocityIqrMs) << "</td>\n";
         }
         else
         {

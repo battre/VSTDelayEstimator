@@ -447,9 +447,9 @@ TEST (Aggregate, DetectsPitchRegisterSpreadOver10Ms)
     std::vector<ArticulationSample> samples;
     // Low register (< C3 / 48) around 92 ms; High register (>= C5 / 72) around 74 ms.
     for (int note : { 36, 40, 44 })
-        samples.push_back ({ 80, 92.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
+        samples.push_back ({ 80, 92.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
     for (int note : { 72, 76, 80 })
-        samples.push_back ({ 80, 74.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
+        samples.push_back ({ 80, 74.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
 
     const auto agg = aggregateArticulationSamples (samples);
     ASSERT_EQ   (agg.axisSpreadWarnings.size(), 1u);
@@ -472,10 +472,10 @@ TEST (Aggregate, DetectsPitchRegisterMidpointFallbackWithinSingleBand)
 
     // All notes inside Mid (48..71), spanning 20 semitones (>= 12).
     std::vector<ArticulationSample> samples {
-        { 80, 90.0, 48, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-        { 80, 90.0, 50, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-        { 80, 72.0, 66, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-        { 80, 72.0, 68, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 90.0, 48, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 90.0, 50, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 72.0, 66, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 72.0, 68, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
     };
 
     const auto agg = aggregateArticulationSamples (samples);
@@ -490,10 +490,10 @@ TEST (Aggregate, DetectsLegatoDirectionAndIntervalSpread)
 
     // Ascending small intervals (1-2 st) ~ 74 ms, descending wide intervals (8+ st) ~ 94 ms.
     std::vector<ArticulationSample> samples {
-        { 80, 74.0, 62, 60, std::nullopt, std::nullopt, std::nullopt },  // +2 st (Asc, Small)
-        { 80, 74.0, 61, 60, std::nullopt, std::nullopt, std::nullopt },  // +1 st (Asc, Small)
-        { 80, 94.0, 50, 60, std::nullopt, std::nullopt, std::nullopt },  // -10 st (Desc, Wide)
-        { 80, 94.0, 52, 60, std::nullopt, std::nullopt, std::nullopt },  // -8 st (Desc, Wide)
+        { 80, 74.0, 62, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // +2 st (Asc, Small)
+        { 80, 74.0, 61, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // +1 st (Asc, Small)
+        { 80, 94.0, 50, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // -10 st (Desc, Wide)
+        { 80, 94.0, 52, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // -8 st (Desc, Wide)
     };
 
     const auto agg = aggregateArticulationSamples (samples);
@@ -523,10 +523,10 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
     // CC1 spread = 15 ms, CC11 spread = 12 ms -> both warned.
     {
         std::vector<ArticulationSample> samples {
-            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64 },
-            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64 },
-            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127 },
-            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127 },
+            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64, std::nullopt, std::nullopt },
+            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64, std::nullopt, std::nullopt },
+            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127, std::nullopt, std::nullopt },
+            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127, std::nullopt, std::nullopt },
         };
         const auto agg = aggregateArticulationSamples (samples);
         bool foundCc1  = false;
@@ -543,10 +543,10 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
     // Spread <= 10 ms across all axes -> zero warnings.
     {
         std::vector<ArticulationSample> samples {
-            { 80, 80.0, 40, 38, std::nullopt,  40,  64 },  // Low, Asc, Small, CC1=40, CC11=64
-            { 80, 84.0, 42, 40, std::nullopt,  40,  64 },
-            { 80, 88.0, 76, 86, std::nullopt, 120, 127 },  // High, Desc, Wide, CC1=120, CC11=127
-            { 80, 90.0, 78, 88, std::nullopt, 120, 127 },
+            { 80, 80.0, 40, 38, std::nullopt,  40,  64, std::nullopt, std::nullopt },  // Low, Asc, Small, CC1=40, CC11=64
+            { 80, 84.0, 42, 40, std::nullopt,  40,  64, std::nullopt, std::nullopt },
+            { 80, 88.0, 76, 86, std::nullopt, 120, 127, std::nullopt, std::nullopt },  // High, Desc, Wide, CC1=120, CC11=127
+            { 80, 90.0, 78, 88, std::nullopt, 120, 127, std::nullopt, std::nullopt },
         };
         // Max spread between groups is 89 - 82 = 7 ms <= 10 ms.
         const auto agg = aggregateArticulationSamples (samples);
@@ -629,8 +629,8 @@ TEST (AggregateAndRecommend, TimeToSilenceMsAggregatesRobustMedianAndNulloptWhen
     // 1. Absent -> std::nullopt on both aggregate and recommendation.
     {
         std::vector<ArticulationSample> noRelease {
-            { 80, 40.0, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-            { 80, 42.0, 62, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+            { 80, 40.0, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+            { 80, 42.0, 62, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
         };
         const auto agg = aggregateArticulationSamples (noRelease);
         EXPECT_FALSE (agg.medianTimeToSilenceMs.has_value());
@@ -656,5 +656,145 @@ TEST (AggregateAndRecommend, TimeToSilenceMsAggregatesRobustMedianAndNulloptWhen
         const auto rec = computeRecommendation (agg);
         ASSERT_TRUE (rec.medianTimeToSilenceMs.has_value());
         EXPECT_NEAR (*rec.medianTimeToSilenceMs, 418.0, 2.0);
+    }
+}
+
+TEST (AggregateAndRecommend, VelocityTieredDetectionAndWithinVelocityIqr)
+{
+    using namespace vstdelayest::analysis;
+
+    auto makeSample = [] (int vel, double ms)
+    {
+        ArticulationSample s;
+        s.velocity = vel;
+        s.ms       = ms;
+        return s;
+    };
+
+    // 1. Velocity-tiered legato: v40 ~ 311 ms, v80 ~ 236 ms, v110 ~ 155 ms,
+    //    each with tight within-velocity IQR (~3 ms) despite huge pooled IQR.
+    {
+        std::vector<ArticulationSample> tiered;
+        for (double v : { 308.0, 310.0, 312.0, 314.0 })
+            tiered.push_back (makeSample (40, v));
+        for (double v : { 233.0, 235.0, 237.0, 239.0 })
+            tiered.push_back (makeSample (80, v));
+        for (double v : { 152.0, 154.0, 156.0, 158.0 })
+            tiered.push_back (makeSample (110, v));
+
+        const auto agg = aggregateArticulationSamples (tiered);
+        EXPECT_TRUE (agg.velocityTiered);
+        EXPECT_GT   (agg.velocitySpreadMs(), 150.0);
+        EXPECT_GT   (agg.overallIqrMs(), 70.0);
+        EXPECT_LT   (agg.withinVelocityIqrMs, 5.0);
+        EXPECT_GT   (agg.withinVelocityIqrMs, 0.0);
+
+        const auto rec = computeRecommendation (agg, {}, vstdelayest::schemas::ArticulationType::Legato);
+        EXPECT_TRUE (rec.velocityTiered);
+        EXPECT_NEAR (rec.withinVelocityIqrMs, agg.withinVelocityIqrMs, 1e-9);
+        ASSERT_EQ   (rec.recommendedTrackDelayMsByVelocity.size(), 3u);
+        EXPECT_EQ   (rec.recommendedTrackDelayMsByVelocity.at (40),  -311);
+        EXPECT_EQ   (rec.recommendedTrackDelayMsByVelocity.at (80),  -236);
+        EXPECT_EQ   (rec.recommendedTrackDelayMsByVelocity.at (110), -155);
+    }
+
+    // 2. Moderate velocity spread (20 ms <= 30 ms) -> NOT velocity-tiered.
+    {
+        std::vector<ArticulationSample> moderate;
+        for (double v : { 99.0, 100.0, 101.0 })
+            moderate.push_back (makeSample (40, v));
+        for (double v : { 119.0, 120.0, 121.0 })
+            moderate.push_back (makeSample (110, v));
+
+        const auto agg = aggregateArticulationSamples (moderate);
+        EXPECT_FALSE (agg.velocityTiered);
+        EXPECT_NEAR  (agg.velocitySpreadMs(), 20.0, 1e-9);
+        EXPECT_NEAR  (agg.withinVelocityIqrMs, 1.0, 1e-9);
+    }
+
+    // 3. Single-sample velocity buckets (n < 2) do not trigger velocityTiered.
+    {
+        std::vector<ArticulationSample> sparse {
+            makeSample (40,  310.0),
+            makeSample (110, 150.0),
+        };
+        const auto agg = aggregateArticulationSamples (sparse);
+        EXPECT_FALSE (agg.velocityTiered);
+    }
+}
+
+TEST (AggregateAndRecommend, OctaveDivergenceDetectionAndWarning)
+{
+    using namespace vstdelayest::analysis;
+
+    auto makeLegato = [] (int vel, double ms, int destNote, int startNote)
+    {
+        ArticulationSample s;
+        s.velocity      = vel;
+        s.ms            = ms;
+        s.midiNote      = destNote;
+        s.startMidiNote = startNote;
+        return s;
+    };
+
+    // 1. Median divergence: non-octave ~ 90 ms, 12 st ~ 150 ms (|diff| = 60 > 25 ms).
+    {
+        std::vector<ArticulationSample> samples {
+            makeLegato (80,  89.0, 62, 60),   // +2 st
+            makeLegato (80,  90.0, 58, 60),   // -2 st
+            makeLegato (80,  90.0, 65, 60),   // +5 st
+            makeLegato (80,  91.0, 67, 60),   // +7 st
+            makeLegato (80, 148.0, 72, 60),   // +12 st
+            makeLegato (80, 150.0, 48, 60),   // -12 st
+            makeLegato (80, 152.0, 72, 60),   // +12 st
+        };
+        const auto agg = aggregateArticulationSamples (samples);
+        EXPECT_TRUE (agg.octaveDivergenceDetected);
+        ASSERT_TRUE (agg.nonOctaveMedianMs.has_value());
+        EXPECT_NEAR (*agg.nonOctaveMedianMs, 90.0, 1e-9);
+
+        const auto rec = computeRecommendation (agg, {}, vstdelayest::schemas::ArticulationType::Legato);
+        EXPECT_TRUE (rec.octaveDivergenceDetected);
+        ASSERT_TRUE (rec.nonOctaveMedianMs.has_value());
+        EXPECT_NEAR (*rec.nonOctaveMedianMs, 90.0, 1e-9);
+
+        bool foundWarning = false;
+        for (const auto& w : rec.warnings)
+            if (w.find ("Octave (12 st)") != std::string::npos
+                && w.find ("90 ms") != std::string::npos)
+                foundWarning = true;
+        EXPECT_TRUE (foundWarning);
+    }
+
+    // 2. IQR divergence: same median (~100 ms), but octave IQR = 100 ms > 30 ms and > 2 * non-octave IQR.
+    {
+        std::vector<ArticulationSample> samples {
+            makeLegato (80,  99.0, 62, 60),
+            makeLegato (80, 100.0, 65, 60),
+            makeLegato (80, 100.0, 67, 60),
+            makeLegato (80, 101.0, 58, 60),
+            makeLegato (80,  50.0, 72, 60),
+            makeLegato (80,  50.0, 48, 60),
+            makeLegato (80, 150.0, 72, 60),
+            makeLegato (80, 150.0, 48, 60),
+        };
+        const auto agg = aggregateArticulationSamples (samples);
+        EXPECT_TRUE (agg.octaveDivergenceDetected);
+        ASSERT_TRUE (agg.nonOctaveMedianMs.has_value());
+        EXPECT_NEAR (*agg.nonOctaveMedianMs, 100.0, 1e-9);
+    }
+
+    // 3. Consistent octave interval -> no divergence warning.
+    {
+        std::vector<ArticulationSample> samples {
+            makeLegato (80, 90.0, 62, 60),
+            makeLegato (80, 91.0, 65, 60),
+            makeLegato (80, 92.0, 67, 60),
+            makeLegato (80, 94.0, 72, 60),
+            makeLegato (80, 95.0, 48, 60),
+        };
+        const auto agg = aggregateArticulationSamples (samples);
+        EXPECT_FALSE (agg.octaveDivergenceDetected);
+        EXPECT_FALSE (agg.nonOctaveMedianMs.has_value());
     }
 }

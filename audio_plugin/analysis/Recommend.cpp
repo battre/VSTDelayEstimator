@@ -52,14 +52,18 @@ Recommendation computeRecommendation (const ArticulationAggregate&             a
                 b.velocity, negateAndRoundToMs (b.medianMs));
     }
 
-    rec.ci95LowMs              = agg.overallCi95LowMs;
-    rec.ci95HighMs             = agg.overallCi95HighMs;
-    rec.outlierCount           = agg.overallOutlierCount;
-    rec.lowSampleCount         = agg.lowSampleCount;
-    rec.wideConfidenceInterval = agg.wideConfidenceInterval;
-    rec.medianPitchConfidence  = agg.medianPitchConfidence;
-    rec.lowPitchConfidence     = agg.lowPitchConfidence;
-    rec.medianTimeToSilenceMs  = agg.medianTimeToSilenceMs;
+    rec.ci95LowMs                = agg.overallCi95LowMs;
+    rec.ci95HighMs               = agg.overallCi95HighMs;
+    rec.outlierCount             = agg.overallOutlierCount;
+    rec.lowSampleCount           = agg.lowSampleCount;
+    rec.wideConfidenceInterval   = agg.wideConfidenceInterval;
+    rec.medianPitchConfidence    = agg.medianPitchConfidence;
+    rec.lowPitchConfidence       = agg.lowPitchConfidence;
+    rec.medianTimeToSilenceMs    = agg.medianTimeToSilenceMs;
+    rec.velocityTiered           = agg.velocityTiered;
+    rec.withinVelocityIqrMs      = agg.withinVelocityIqrMs;
+    rec.octaveDivergenceDetected = agg.octaveDivergenceDetected;
+    rec.nonOctaveMedianMs        = agg.nonOctaveMedianMs;
 
     if (agg.lowSampleCount)
         rec.warnings.push_back ("low n (" + std::to_string (agg.overallInlierCount) + ")");
@@ -87,6 +91,13 @@ Recommendation computeRecommendation (const ArticulationAggregate&             a
             "Low YIN pitch confidence (" + os.str() + ") \xe2\x80\x94 try "
             + (isLegato ? "HarmonicEnergyBalance or TargetedSpectralFlux"
                         : "PerceptualAttackTime or SpectralFluxPeak"));
+    }
+
+    if (agg.octaveDivergenceDetected && agg.nonOctaveMedianMs.has_value())
+    {
+        rec.warnings.push_back (
+            "Octave (12 st) interval diverges sharply from non-octave intervals (non-octave median: "
+            + std::to_string (std::lround (*agg.nonOctaveMedianMs)) + " ms)");
     }
 
     for (const auto& w : agg.axisSpreadWarnings)

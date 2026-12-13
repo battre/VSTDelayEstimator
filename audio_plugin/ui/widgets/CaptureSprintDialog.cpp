@@ -204,7 +204,7 @@ juce::String estimateProfileCellsText (const schemas::SamplingProfileConfig& cfg
     const int cc1     = cfg.cc1.empty()              ? 1 : static_cast<int> (cfg.cc1.size());
     const int cc11    = cfg.cc11.empty()             ? 1 : static_cast<int> (cfg.cc11.size());
     const int reps    = cfg.maxRepetitions > 0       ? cfg.maxRepetitions : 6;
-    const int legIvs  = cfg.legatoIntervals.empty()  ? 4 : static_cast<int> (cfg.legatoIntervals.size());
+    const int legIvs  = cfg.legatoIntervals.empty()  ? 3 : static_cast<int> (cfg.legatoIntervals.size());
     const int legDirs = cfg.legatoDirections.empty() ? 2 : static_cast<int> (cfg.legatoDirections.size());
 
     const int sustainCells = notes * vels * cc1 * cc11 * reps;
@@ -288,7 +288,7 @@ public:
         styleEd (cc11Ed,           "default (127)");
         styleEd (maxRepsEd,        "0");
         styleEd (warmupRepsEd,     "-1");
-        styleEd (legIntervalsEd,   "default (2, 5, 7, 12)");
+        styleEd (legIntervalsEd,   "default (2, 5, 7)");
 
         legDirsCombo.addItem ("Up & Down", 1);
         legDirsCombo.addItem ("Up",        2);

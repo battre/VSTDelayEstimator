@@ -121,6 +121,9 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
     row.ciLowMs                 = s.ciLowMs;
     row.ciHighMs                = s.ciHighMs;
     row.iqrMs                   = s.iqrMs;
+    row.velocityTiered          = s.velocityTiered;
+    row.withinVelocityIqrMs     = s.withinVelocityIqrMs;
+    row.velocityTrackDelaysMs   = s.velocityTrackDelaysMs;
     row.nValid                  = s.nValid;
     row.nTotal                  = s.nTotal;
     row.upDownSpreadMs          = s.upDownSpreadMs.value_or (0.0);
@@ -349,6 +352,19 @@ std::string buildReportJson (const MasterReportData& data, const juce::File& out
             js << "\"ciLowMs\":" << jsonNumber (a.ciLowMs) << ",";
             js << "\"ciHighMs\":" << jsonNumber (a.ciHighMs) << ",";
             js << "\"iqrMs\":" << jsonNumber (a.iqrMs) << ",";
+            js << "\"velocityTiered\":" << (a.velocityTiered ? "true" : "false") << ",";
+            js << "\"withinVelocityIqrMs\":" << jsonNumber (a.withinVelocityIqrMs) << ",";
+            js << "\"velocityTrackDelaysMs\":{";
+            {
+                bool firstVel = true;
+                for (const auto& [vel, delay] : a.velocityTrackDelaysMs)
+                {
+                    if (! firstVel) js << ",";
+                    firstVel = false;
+                    js << "\"" << vel << "\":" << delay;
+                }
+            }
+            js << "},";
             js << "\"nValid\":" << a.nValid << ",";
             js << "\"nTotal\":" << a.nTotal << ",";
             js << "\"upDownSpreadMs\":" << jsonNumber (a.upDownSpreadMs) << ",";
@@ -625,6 +641,16 @@ const char* renderScript()
     return (n > 0 ? '+' : '') + n + ' ms';
   }
 
+  function formatVelDelays(map) {
+    if (!map) return '';
+    const keys = Object.keys(map).map(Number).filter(isFinite).sort(function(a, b) { return a - b; });
+    if (keys.length === 0) return '';
+    return keys.map(function(k) {
+      const v = Math.round(map[String(k)]);
+      return 'v' + k + ': ' + (v > 0 ? '+' : '') + v;
+    }).join(' \u00b7 ') + ' ms';
+  }
+
   function statusPill(status) {
     const s = String(status || 'pending');
     if (s === 'done') return '<span class="pill pill-ok">DONE</span>';
@@ -797,6 +823,9 @@ const char* renderScript()
             && a.ciHighMs >= a.ciLowMs && (a.ciHighMs !== 0 || a.ciLowMs !== 0))
             ? (a.ciHighMs - a.ciLowMs) : null,
           iqrMs: a.nValid > 0 ? a.iqrMs : null,
+          velocityTiered: !!a.velocityTiered,
+          withinVelocityIqrMs: a.withinVelocityIqrMs != null ? a.withinVelocityIqrMs : 0,
+          velocityTrackDelaysMs: a.velocityTrackDelaysMs || {},
           nValid: a.nValid,
           nTotal: a.nTotal,
           flags: combinedFlags,
@@ -824,6 +853,9 @@ const char* renderScript()
         ciHighMs: 0,
         ciWidthMs: null,
         iqrMs: null,
+        velocityTiered: false,
+        withinVelocityIqrMs: 0,
+        velocityTrackDelaysMs: {},
         nValid: 0,
         nTotal: 0,
         flags: flags,
@@ -921,17 +953,26 @@ const char* renderScript()
           return '<div class="flag-item">' + severityPill(f.severity) + '<span>' + escHtml(f.message) + '</span></div>';
         }).join('');
       }
+      const velDelaysStr = r.velocityTiered ? formatVelDelays(r.velocityTrackDelaysMs) : '';
+      const iqrCellHtml = r.iqrMs != null
+        ? (r.velocityTiered
+            ? (fmtNum(r.withinVelocityIqrMs, 1) + ' ms<span class="sub">within-vel (pooled ' + fmtNum(r.iqrMs, 1) + ')</span>')
+            : (fmtNum(r.iqrMs, 1) + ' ms'))
+        : '—';
       return '<tr>' +
         '<td>' + escHtml(r.library || '—') + '</td>' +
         '<td>' + instCell + '</td>' +
         '<td>' + escHtml(r.pluginName || '—') + '</td>' +
         '<td>' + statusPill(r.status) + '</td>' +
-        '<td>' + escHtml(r.articulation) + (r.detector ? '<span class="sub">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
+        '<td>' + escHtml(r.articulation)
+          + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
+          + (r.detector ? '<span class="sub">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
         '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
-        '<td class="num mono">' + escHtml(fmtDelay(r.recommendedTrackDelayMs)) + '</td>' +
+        '<td class="num mono">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
+          + (velDelaysStr ? '<span class="sub">' + escHtml(velDelaysStr) + '</span>' : '') + '</td>' +
         '<td class="num">' + (r.medianMs != null ? fmtNum(r.medianMs, 1) + ' ms' : '—') + '</td>' +
         '<td class="num">' + escHtml(ciStr) + '</td>' +
-        '<td class="num">' + (r.iqrMs != null ? fmtNum(r.iqrMs, 1) + ' ms' : '—') + '</td>' +
+        '<td class="num">' + iqrCellHtml + '</td>' +
         '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + '</td>' +
         '<td>' + triageHtml + '</td>' +
         '</tr>';
@@ -1100,12 +1141,14 @@ void evaluateMasterReport (MasterReportData&       data,
                 });
             }
 
-            if (std::isfinite (art.iqrMs) && art.iqrMs > thresholds.maxIqrMs)
+            const double effectiveIqr = art.velocityTiered ? art.withinVelocityIqrMs : art.iqrMs;
+            if (std::isfinite (effectiveIqr) && effectiveIqr > thresholds.maxIqrMs)
             {
                 art.flags.push_back (TriageFlag {
                     "warning",
                     "high_iqr",
-                    "High IQR spread: " + fmt1 (art.iqrMs) + " ms (> " + fmt1 (thresholds.maxIqrMs) + " ms)"
+                    (art.velocityTiered ? "High within-velocity IQR spread: " : "High IQR spread: ")
+                        + fmt1 (effectiveIqr) + " ms (> " + fmt1 (thresholds.maxIqrMs) + " ms)"
                 });
             }
 
