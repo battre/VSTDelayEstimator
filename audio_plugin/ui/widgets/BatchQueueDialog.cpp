@@ -17,10 +17,13 @@
 #include "BatchQueueDialog.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
+#include "../../analysis/MasterReport.h"
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
+#include "../../schemas/InstrumentSummary.h"
 
 namespace vstdelayest::ui::widgets
 {
@@ -33,6 +36,90 @@ constexpr int kColIndex   = 1;
 constexpr int kColProject = 2;
 constexpr int kColPath    = 3;
 constexpr int kColStatus  = 4;
+
+juce::File findCommonParentDirectory (const std::vector<juce::File>& dirs)
+{
+    if (dirs.empty())
+        return {};
+
+    juce::File common = dirs.front().getParentDirectory();
+    if (! common.isDirectory())
+        return {};
+
+    for (std::size_t i = 1; i < dirs.size(); ++i)
+    {
+        const auto parent = dirs[i].getParentDirectory();
+        while (common.isDirectory() && parent != common && ! parent.isAChildOf (common))
+        {
+            const auto up = common.getParentDirectory();
+            if (up == common)
+                return dirs.front().getParentDirectory();
+            common = up;
+        }
+    }
+    return common.isDirectory() ? common : dirs.front().getParentDirectory();
+}
+
+void ensureLatestSummaryForBatchResult (const measure::BatchProjectResult& p)
+{
+    if (p.status != measure::BatchProjectStatus::Done
+        && p.status != measure::BatchProjectStatus::Failed)
+        return;
+
+    if (! p.projectDir.isDirectory())
+        return;
+
+    const auto latestFile = p.projectDir.getChildFile ("latest_summary.yaml");
+    if (latestFile.existsAsFile() && p.runDir.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            const auto existing = schemas::loadInstrumentSummary (latestFile);
+            if (existing.runDir == p.runDir.getFullPathName().toStdString())
+                return;
+        }
+        catch (...) {}
+    }
+
+    schemas::InstrumentSummary summary;
+    summary.id           = p.projectDir.getFileName().toStdString();
+    summary.instrument   = p.projectName.empty() ? summary.id : p.projectName;
+    summary.status       = (p.status == measure::BatchProjectStatus::Done)
+                               ? schemas::BatchItemStatus::Done
+                               : schemas::BatchItemStatus::Failed;
+    summary.runDir       = p.runDir.getFullPathName().toStdString();
+    summary.completedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+    summary.error        = p.errorMessage;
+
+    if (p.runDir.isDirectory())
+    {
+        const auto reportHtml = p.runDir.getChildFile ("report.html");
+        if (reportHtml.existsAsFile())
+            summary.reportHtml = reportHtml.getFullPathName().toStdString();
+    }
+
+    summary.articulations.reserve (p.articulations.size());
+    for (const auto& a : p.articulations)
+    {
+        schemas::ArticulationSummary as;
+        as.name                    = a.name;
+        as.type                    = a.type;
+        as.recommendedTrackDelayMs = a.recommendedDelayMs;
+        as.medianMs                = static_cast<double> (std::abs (a.recommendedDelayMs));
+        as.nValid                  = a.nCells;
+        as.nTotal                  = a.nCells;
+        summary.articulations.push_back (std::move (as));
+    }
+
+    try
+    {
+        schemas::saveInstrumentSummary (latestFile, summary);
+    }
+    catch (...)
+    {
+        // Best-effort summary write.
+    }
+}
 }
 }
 
@@ -119,6 +206,10 @@ BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
 
     addAndMakeVisible (logView);
 
+    openReportButton.onClick = [this] { openMasterReport(); };
+    openReportButton.setEnabled (false);
+    addAndMakeVisible (openReportButton);
+
     startButton .onClick = [this] { startBatch();  };
     cancelButton.onClick = [this] { cancelBatch(); };
     closeButton .onClick = [this] { closeModal();  };
@@ -175,6 +266,40 @@ BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
             msg += " Exported to " + sum.csvFile.getParentDirectory().getFullPathName()
                    + " (batch_delay_sheet.csv / .md)";
         }
+        if (doneCount + failedCount > 0 && ! sum.projects.empty())
+        {
+            std::vector<juce::File> projDirs;
+            projDirs.reserve (sum.projects.size());
+            for (const auto& p : sum.projects)
+            {
+                batch_dialog_detail::ensureLatestSummaryForBatchResult (p);
+                if (p.projectDir.getFullPathName().isNotEmpty())
+                    projDirs.push_back (p.projectDir);
+            }
+
+            if (! projDirs.empty())
+            {
+                const auto reportDir  = batch_dialog_detail::findCommonParentDirectory (projDirs);
+                const auto reportFile = reportDir.getChildFile ("master_report.html");
+                const auto reportData = analysis::loadMasterReportFromProjectDirs (
+                    projDirs, "Batch Measurement Report");
+                const auto reportRes  = analysis::writeMasterReport (reportData, reportFile);
+                if (reportRes.ok)
+                {
+                    safeSelf->masterReportFile = reportFile;
+                    safeSelf->logView.appendLine (
+                        "Generated master report: " + reportFile.getFullPathName()
+                        + " (" + juce::String (reportData.flaggedInstruments)
+                        + " instrument(s) need attention)");
+                }
+                else
+                {
+                    safeSelf->logView.appendLine (
+                        "Master report failed: " + reportRes.errorMessage);
+                }
+            }
+        }
+
         safeSelf->statusLabel.setText (msg, juce::dontSendNotification);
         safeSelf->refreshControls();
     };
@@ -227,6 +352,7 @@ void BatchQueueDialog::resized()
 
     // Bottom action row
     auto bottomRow = b.removeFromBottom (34);
+    openReportButton.setBounds (bottomRow.removeFromLeft (154));
     closeButton .setBounds (bottomRow.removeFromRight (92));
     bottomRow.removeFromRight (8);
     cancelButton.setBounds (bottomRow.removeFromRight (92));
@@ -503,6 +629,7 @@ void BatchQueueDialog::startBatch()
     opts.muteLiveOutput        = true;
 
     logView.clear();
+    masterReportFile = juce::File();
     progressValue = 0.0;
     queueTable.repaint();
     statusLabel.setText (app::utf8 (u8"Running batch…"), juce::dontSendNotification);
@@ -519,6 +646,12 @@ void BatchQueueDialog::cancelBatch()
     cancelButton.setEnabled (false);
     statusLabel.setText (app::utf8 (u8"Cancelling — finishing in-flight cell…"),
                          juce::dontSendNotification);
+}
+
+void BatchQueueDialog::openMasterReport()
+{
+    if (masterReportFile.existsAsFile())
+        masterReportFile.startAsProcess();
 }
 
 void BatchQueueDialog::closeModal()
@@ -545,6 +678,7 @@ void BatchQueueDialog::refreshControls()
     clearButton        .setEnabled (! busy && n > 0);
     exportDirEditor    .setEnabled (! busy);
     browseExportButton .setEnabled (! busy);
+    openReportButton   .setEnabled (! busy && masterReportFile.existsAsFile());
     startButton        .setEnabled (! busy && n > 0);
     cancelButton       .setEnabled (busy);
 }

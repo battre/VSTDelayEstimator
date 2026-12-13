@@ -38,6 +38,7 @@
 #include "../audio_plugin/analysis/Aggregate.h"
 #include "../audio_plugin/analysis/AnalyzeSession.h"
 #include "../audio_plugin/analysis/HtmlReport.h"
+#include "../audio_plugin/analysis/MasterReport.h"
 #include "../audio_plugin/analysis/Recommend.h"
 #include "../audio_plugin/check/RoundRobinCheck.h"
 #include "../audio_plugin/hosting/HostedPluginManager.h"
@@ -701,6 +702,40 @@ CliArgs parseCliArgs (const std::vector<std::string>& args)
         return parsed;
     }
 
+    if (cmd == "report")
+    {
+        parsed.command = CliCommand::Report;
+        if (args.size() < 2)
+        {
+            parsed.command      = CliCommand::Error;
+            parsed.errorMessage = "Usage: vstdelayest-cli report <batch_plan.yaml> [--out <path>]";
+            return parsed;
+        }
+        parsed.planPath = args[1];
+
+        for (std::size_t i = 2; i < args.size(); ++i)
+        {
+            const auto& flag = args[i];
+            if (flag == "--out" || flag == "-o")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--out requires an output file path";
+                    return parsed;
+                }
+                parsed.outPath = args[++i];
+            }
+            else
+            {
+                parsed.command      = CliCommand::Error;
+                parsed.errorMessage = "Unknown report option: " + flag;
+                return parsed;
+            }
+        }
+        return parsed;
+    }
+
     parsed.command      = CliCommand::Error;
     parsed.errorMessage = "Unknown command: " + cmd;
     return parsed;
@@ -715,7 +750,8 @@ void printUsage (std::ostream& out)
         << "  vstdelayest-cli run-one <project-dir> [--plan <batch_plan.yaml> --id <id>] [--dry-run] [--no-probe]\n"
         << "  vstdelayest-cli run-batch <batch_plan.yaml> [--max-priority N] [--retry-failed]\n"
         << "                            [--timeout-min M] [--only id1,id2] [--dry-run]\n"
-        << "                            [--no-probe] [--cli-bin <path>]\n";
+        << "                            [--no-probe] [--cli-bin <path>]\n"
+        << "  vstdelayest-cli report <batch_plan.yaml> [--out <master_report.html>]\n";
 }
 
 juce::File resolveProjectDir (const schemas::BatchPlan&       plan,
@@ -1778,7 +1814,71 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
         << "  needs_prep:      " << needsPrep << "\n"
         << "  skipped:         " << skippedOther << "\n";
 
+    if (! args.dryRun)
+    {
+        try
+        {
+            const auto reportOut = planFile.getParentDirectory().getChildFile ("master_report.html");
+            const auto reportData = analysis::loadMasterReportFromBatchPlan (planFile);
+            const auto reportRes  = analysis::writeMasterReport (reportData, reportOut);
+            if (reportRes.ok)
+            {
+                out << "  master report:   " << reportOut.getFullPathName().toStdString() << "\n"
+                    << "  needs attention: " << reportData.flaggedInstruments
+                    << " instrument(s), " << reportData.flaggedArticulations
+                    << " articulation(s)\n";
+            }
+            else
+            {
+                err << "[run-batch] Warning: failed to write master_report.html: "
+                    << reportRes.errorMessage.toStdString() << "\n";
+            }
+        }
+        catch (const std::exception& e)
+        {
+            err << "[run-batch] Warning: failed to generate master_report.html: "
+                << e.what() << "\n";
+        }
+    }
+
     return ranFailed == 0 ? 0 : 1;
+}
+
+int runReport (const CliArgs& args, std::ostream& out, std::ostream& err)
+{
+    const auto cwd      = juce::File::getCurrentWorkingDirectory();
+    const auto planFile = resolveRelativePath (args.planPath, cwd);
+    const auto outFile  = args.outPath.empty()
+                              ? planFile.getParentDirectory().getChildFile ("master_report.html")
+                              : resolveRelativePath (args.outPath, cwd);
+
+    analysis::MasterReportData data;
+    try
+    {
+        data = analysis::loadMasterReportFromBatchPlan (planFile);
+    }
+    catch (const std::exception& e)
+    {
+        err << "[report] Failed to load batch plan: " << e.what() << "\n";
+        return 1;
+    }
+
+    const auto res = analysis::writeMasterReport (data, outFile);
+    if (! res.ok)
+    {
+        err << "[report] Failed to write master report: " << res.errorMessage.toStdString() << "\n";
+        return 1;
+    }
+
+    out << "[report] Wrote master report: " << outFile.getFullPathName().toStdString() << "\n"
+        << "  instruments:     " << data.totalInstruments
+        << " (" << data.doneCount << " done, " << data.failedCount << " failed, "
+        << data.needsPrepCount << " needs_prep)\n"
+        << "  articulations:   " << data.totalArticulations << "\n"
+        << "  needs attention: " << data.flaggedInstruments
+        << " instrument(s), " << data.flaggedArticulations
+        << " articulation(s)\n";
+    return 0;
 }
 
 int runCli (const std::vector<std::string>& args, std::ostream& out, std::ostream& err)
@@ -1805,6 +1905,9 @@ int runCli (const std::vector<std::string>& args, std::ostream& out, std::ostrea
 
         case CliCommand::RunBatch:
             return runBatch (parsed, out, err);
+
+        case CliCommand::Report:
+            return runReport (parsed, out, err);
     }
     return 1;
 }

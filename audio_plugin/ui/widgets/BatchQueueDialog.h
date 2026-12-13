@@ -75,6 +75,7 @@ private:
     void browseExportDir();
     void startBatch();
     void cancelBatch();
+    void openMasterReport();
     void closeModal();
     void refreshControls();
     void updateOverallProgress();
@@ -108,10 +109,12 @@ private:
     juce::Label                         statusLabel;
     LogView                             logView;
 
+    juce::TextButton                    openReportButton { "Open Master Report" };
     juce::TextButton                    startButton     { "Start Batch" };
     juce::TextButton                    cancelButton    { "Cancel" };
     juce::TextButton                    closeButton     { "Close" };
 
+    juce::File                          masterReportFile;
     std::unique_ptr<juce::FileChooser>  fileChooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (BatchQueueDialog)

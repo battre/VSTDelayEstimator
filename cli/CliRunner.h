@@ -36,6 +36,7 @@ enum class CliCommand
     Validate,
     RunOne,
     RunBatch,
+    Report,
     Error
 };
 
@@ -60,6 +61,9 @@ struct CliArgs
     std::optional<double>    timeoutSec;   ///< optional sub-minute timeout (useful for tests)
     std::vector<std::string> onlyIds;
     std::string              cliBin;
+
+    // report
+    std::string              outPath;
 };
 
 /** Parse argv-style tokens (excluding argv[0]). */
@@ -98,6 +102,11 @@ void printUsage (std::ostream& out);
 [[nodiscard]] int runBatch (const CliArgs& args,
                             std::ostream&  out,
                             std::ostream&  err);
+
+/** `vstdelayest-cli report <batch_plan.yaml> [--out <path>]` */
+[[nodiscard]] int runReport (const CliArgs& args,
+                             std::ostream&  out,
+                             std::ostream&  err);
 
 /** Top-level CLI dispatcher taking args excluding argv[0]. */
 [[nodiscard]] int runCli (const std::vector<std::string>& args,
