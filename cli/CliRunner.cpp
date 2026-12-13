@@ -1922,6 +1922,49 @@ int runReport (const CliArgs& args, std::ostream& out, std::ostream& err)
         return 1;
     }
 
+    // Backfill detailed per-instrument report.html for any completed run that
+    // doesn't have one yet (e.g. runs executed from an older GUI Batch Queue).
+    for (auto& inst : data.instruments)
+    {
+        if (inst.projectDir.empty() || inst.runDir.empty())
+            continue;
+        if (! inst.reportHtmlPath.empty() && juce::File (juce::String (inst.reportHtmlPath)).existsAsFile())
+            continue;
+
+        const juce::File projDir (juce::String (inst.projectDir));
+        const juce::File runDir  (juce::String (inst.runDir));
+        if (! projDir.getChildFile ("project.yaml").existsAsFile()
+            || ! runDir.getChildFile ("manifest.yaml").existsAsFile())
+        {
+            continue;
+        }
+
+        const auto reportHtml = runDir.getChildFile ("report.html");
+        try
+        {
+            const auto proj = project::ProjectIO::load (projDir);
+            const auto hr   = analysis::writeHtmlReport (proj, runDir, reportHtml);
+            if (hr.ok && reportHtml.existsAsFile())
+            {
+                inst.reportHtmlPath = reportHtml.getFullPathName().toStdString();
+                out << "[report] Generated missing detailed report: "
+                    << inst.reportHtmlPath << "\n";
+
+                const auto latestFile = projDir.getChildFile ("latest_summary.yaml");
+                if (latestFile.existsAsFile())
+                {
+                    auto sum = schemas::loadInstrumentSummary (latestFile);
+                    sum.reportHtml = inst.reportHtmlPath;
+                    schemas::saveInstrumentSummary (latestFile, sum);
+                }
+            }
+        }
+        catch (...)
+        {
+            // Non-fatal: continue generating master report.
+        }
+    }
+
     const auto res = analysis::writeMasterReport (data, outFile);
     if (! res.ok)
     {

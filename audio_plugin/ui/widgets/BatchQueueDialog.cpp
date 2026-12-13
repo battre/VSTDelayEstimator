@@ -20,9 +20,11 @@
 #include <cmath>
 #include <utility>
 
+#include "../../analysis/HtmlReport.h"
 #include "../../analysis/MasterReport.h"
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
+#include "../../project/ProjectIO.h"
 #include "../../schemas/BatchPlan.h"
 #include "../../schemas/InstrumentSummary.h"
 
@@ -95,6 +97,21 @@ void ensureLatestSummaryForBatchResult (const measure::BatchProjectResult& p)
     if (p.runDir.isDirectory())
     {
         const auto reportHtml = p.runDir.getChildFile ("report.html");
+        if (! reportHtml.existsAsFile()
+            && p.status == measure::BatchProjectStatus::Done
+            && p.projectDir.getChildFile ("project.yaml").existsAsFile()
+            && p.runDir.getChildFile ("manifest.yaml").existsAsFile())
+        {
+            try
+            {
+                const auto proj = project::ProjectIO::load (p.projectDir);
+                (void) analysis::writeHtmlReport (proj, p.runDir, reportHtml);
+            }
+            catch (...)
+            {
+                // Best-effort detailed report generation.
+            }
+        }
         if (reportHtml.existsAsFile())
             summary.reportHtml = reportHtml.getFullPathName().toStdString();
     }
