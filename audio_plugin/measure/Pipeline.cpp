@@ -504,13 +504,19 @@ void Pipeline::saveManifest()
 
 void Pipeline::maybeSaveManifest()
 {
-    constexpr int    kManifestFlushEveryNCells = 50;
-    constexpr double kManifestFlushIntervalMs  = 3'000.0;
+    // Adaptive flush cadence so 20k+ cell runs avoid O(N^2) YAML rewrite overhead
+    // while still checkpointing at least every 30 seconds for crash resumability.
+    constexpr int    kMinFlushEveryNCells     = 200;
+    constexpr double kManifestFlushIntervalMs = 30'000.0;
 
     if (manifestDirtyCells <= 0)
         return;
+
+    const int flushEveryNCells = std::max (
+        kMinFlushEveryNCells,
+        static_cast<int> (manifest.cells.size() / 20));
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
-    if (manifestDirtyCells >= kManifestFlushEveryNCells
+    if (manifestDirtyCells >= flushEveryNCells
         || (nowMs - lastManifestSaveMs) >= kManifestFlushIntervalMs)
     {
         saveManifest();
