@@ -36,6 +36,87 @@ namespace vstdelayest::project
 namespace
 {
 
+void importExpressionMapIntoProjectIfMissing (Project&                        proj,
+                                              const schemas::BatchInstrument& inst,
+                                              const juce::File&               planDir)
+{
+    if (inst.expressionMapPath.empty() || proj.hasArticulations())
+        return;
+
+    const auto exprFile = juce::File::isAbsolutePath (juce::String (inst.expressionMapPath))
+                              ? juce::File (juce::String (inst.expressionMapPath))
+                              : planDir.getChildFile (juce::String (inst.expressionMapPath));
+    if (! exprFile.existsAsFile())
+        return;
+
+    const auto parsed = io::ExpressionMapIO::load (exprFile);
+    if (! parsed.ok())
+        return;
+
+    const auto artsDir = proj.root().getChildFile ("articulations");
+    if (! artsDir.exists())
+        artsDir.createDirectory();
+
+    std::set<std::string> usedFilenames;
+    for (const auto& slot : parsed.slots)
+    {
+        const std::string slotName = slot.name.toStdString();
+        if (! schemas::matchesArticulationFilters (slotName,
+                                                   inst.articulationInclude,
+                                                   inst.articulationExclude))
+            continue;
+
+        schemas::Articulation art;
+        art.name   = slotName;
+        art.type   = slot.suggestedType;
+        art.prefix = slot.prefix;
+        art.patch  = proj.data().patchYaml;
+
+        if (art.type == schemas::ArticulationType::Legato)
+            art.legato = schemas::LegatoConfig {};
+        else if (art.type == schemas::ArticulationType::Trill)
+        {
+            schemas::LegatoConfig lc;
+            lc.intervals  = { 1, 2 };
+            lc.directions = { schemas::LegatoDirection::Up };
+            art.legato    = lc;
+        }
+
+        if (! inst.velocities.empty())
+            art.velocitiesOverride = inst.velocities;
+
+        const bool prefixSetsCc1 = measure::prefixSetsController (art.prefix, 1);
+        const bool shortCc1Off   = inst.cc1OffForShorts
+                                   && art.type == schemas::ArticulationType::Short;
+        if (prefixSetsCc1 || shortCc1Off)
+            art.cc1Override = std::vector<int> { -1 };
+        else if (! inst.cc1.empty())
+            art.cc1Override = inst.cc1;
+
+        if (! inst.cc11.empty())
+            art.cc11Override = inst.cc11;
+
+        schemas::applySamplingProfile (art, inst.samplingProfile);
+
+        if (inst.stepOverride > 0)
+            art.range.step = inst.stepOverride;
+
+        std::string baseKey = measure::sanitiseArticulationKey (art.name);
+        if (baseKey.empty())
+            baseKey = "articulation";
+        std::string fileKey = baseKey;
+        int suffix = 2;
+        while (! usedFilenames.insert (fileKey).second)
+            fileKey = baseKey + "_" + std::to_string (suffix++);
+
+        const auto artFile = artsDir.getChildFile (juce::String (fileKey) + ".yaml");
+        io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+    }
+
+    proj.refresh();
+    ProjectIO::save (proj);
+}
+
 constexpr std::size_t kNoPlanIdx = static_cast<std::size_t> (-1);
 
 juce::File resolveRelativePath (const std::string& rawPath, const juce::File& baseDir)
@@ -587,80 +668,7 @@ bool CaptureSprintSession::captureCurrent (const juce::PluginDescription& plugin
         // 4b. Import expression map articulations into <project_dir>/articulations/*.yaml
         //     so both GUI "Run Ready in Batch Queue…" and opening the project directly work
         //     immediately without a separate import step.
-        if (! inst->expressionMapPath.empty() && ! proj.hasArticulations())
-        {
-            const auto exprFile = resolveRelativePath (inst->expressionMapPath,
-                                                       planFile.getParentDirectory());
-            if (exprFile.existsAsFile())
-            {
-                const auto parsed = io::ExpressionMapIO::load (exprFile);
-                if (parsed.ok())
-                {
-                    const auto artsDir = proj.root().getChildFile ("articulations");
-                    if (! artsDir.exists())
-                        artsDir.createDirectory();
-
-                    std::set<std::string> usedFilenames;
-                    for (const auto& slot : parsed.slots)
-                    {
-                        const std::string slotName = slot.name.toStdString();
-                        if (! schemas::matchesArticulationFilters (slotName,
-                                                                   inst->articulationInclude,
-                                                                   inst->articulationExclude))
-                            continue;
-
-                        schemas::Articulation art;
-                        art.name   = slotName;
-                        art.type   = slot.suggestedType;
-                        art.prefix = slot.prefix;
-                        art.patch  = proj.data().patchYaml;
-
-                        if (art.type == schemas::ArticulationType::Legato)
-                            art.legato = schemas::LegatoConfig {};
-                        else if (art.type == schemas::ArticulationType::Trill)
-                        {
-                            schemas::LegatoConfig lc;
-                            lc.intervals  = { 1, 2 };
-                            lc.directions = { schemas::LegatoDirection::Up };
-                            art.legato    = lc;
-                        }
-
-                        if (! inst->velocities.empty())
-                            art.velocitiesOverride = inst->velocities;
-
-                        const bool prefixSetsCc1 = measure::prefixSetsController (art.prefix, 1);
-                        const bool shortCc1Off   = inst->cc1OffForShorts
-                                                   && art.type == schemas::ArticulationType::Short;
-                        if (prefixSetsCc1 || shortCc1Off)
-                            art.cc1Override = std::vector<int> { -1 };
-                        else if (! inst->cc1.empty())
-                            art.cc1Override = inst->cc1;
-
-                        if (! inst->cc11.empty())
-                            art.cc11Override = inst->cc11;
-
-                        schemas::applySamplingProfile (art, inst->samplingProfile);
-
-                        if (inst->stepOverride > 0)
-                            art.range.step = inst->stepOverride;
-
-                        std::string baseKey = measure::sanitiseArticulationKey (art.name);
-                        if (baseKey.empty())
-                            baseKey = "articulation";
-                        std::string fileKey = baseKey;
-                        int suffix = 2;
-                        while (! usedFilenames.insert (fileKey).second)
-                            fileKey = baseKey + "_" + std::to_string (suffix++);
-
-                        const auto artFile = artsDir.getChildFile (juce::String (fileKey) + ".yaml");
-                        io::YamlIO::saveAtomic (artFile, YAML::Node (art));
-                    }
-
-                    proj.refresh();
-                    ProjectIO::save (proj);
-                }
-            }
-        }
+        importExpressionMapIntoProjectIfMissing (proj, *inst, planFile.getParentDirectory());
 
         // 5. Update BatchInstrument and atomically save batch_plan.yaml
         inst->loader         = schemas::BatchLoaderType::SavedPatch;
@@ -749,6 +757,36 @@ juce::File CaptureSprintSession::resolveInstrumentProjectDir (const schemas::Bat
         return root.getChildFile (raw);
     }
     return planDir.getChildFile (raw);
+}
+
+void CaptureSprintSession::ensureReadyProjectsHaveArticulations() const
+{
+    if (! loaded)
+        return;
+
+    const auto planDir = planFile.getParentDirectory();
+    for (const auto& inst : plan.instruments)
+    {
+        if (inst.loader != schemas::BatchLoaderType::SavedPatch
+            || (inst.status != schemas::BatchItemStatus::Pending
+                && inst.status != schemas::BatchItemStatus::Done))
+        {
+            continue;
+        }
+        const auto dir = resolveInstrumentProjectDir (inst);
+        if (! dir.getChildFile ("project.yaml").existsAsFile())
+            continue;
+
+        try
+        {
+            auto proj = ProjectIO::load (dir);
+            importExpressionMapIntoProjectIfMissing (proj, inst, planDir);
+        }
+        catch (...)
+        {
+            // Best-effort backfill; individual project errors are surfaced by BatchRunner.
+        }
+    }
 }
 
 std::vector<juce::File> CaptureSprintSession::readyProjectDirs() const

@@ -328,7 +328,9 @@ void appendBoundedTail (std::string& tail, const char* data, std::size_t len, st
     tail.append (data, len);
 }
 
-SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd, int timeoutMs)
+SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd,
+                                            int                      timeoutMs,
+                                            std::ostream*            liveOut = nullptr)
 {
     SubprocessResult res;
     if (cmd.isEmpty())
@@ -395,6 +397,11 @@ SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd, int ti
             if (n > 0)
             {
                 appendBoundedTail (res.outputTail, buf, static_cast<std::size_t> (n), kMaxTailBytes);
+                if (liveOut != nullptr)
+                {
+                    liveOut->write (buf, static_cast<std::streamsize> (n));
+                    liveOut->flush();
+                }
             }
             else if (n == 0)
             {
@@ -479,8 +486,11 @@ SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd, int ti
     return res;
 }
 #else
-SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd, int timeoutMs)
+SubprocessResult runSubprocessWithWatchdog (const juce::StringArray& cmd,
+                                            int                      timeoutMs,
+                                            std::ostream*            liveOut = nullptr)
 {
+    (void) liveOut;
     SubprocessResult res;
     juce::ChildProcess child;
     if (! child.start (cmd, 0))
@@ -1707,7 +1717,8 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
             cmd.add ("--no-probe");
 
         const auto itemStart = std::chrono::steady_clock::now();
-        const auto subRes = runSubprocessWithWatchdog (cmd, timeoutMs);
+        out.flush();
+        const auto subRes = runSubprocessWithWatchdog (cmd, timeoutMs, &out);
         const double durSec = std::chrono::duration<double> (
                                   std::chrono::steady_clock::now() - itemStart).count();
         inst.lastDurationSec = durSec;

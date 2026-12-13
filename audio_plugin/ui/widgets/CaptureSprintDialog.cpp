@@ -1297,6 +1297,7 @@ void CaptureSprintDialog::handleCopyCliCommand()
 
 void CaptureSprintDialog::handleRunReadyInBatchQueue()
 {
+    session.ensureReadyProjectsHaveArticulations();
     const auto ready = session.readyProjectDirs();
     if (ready.empty())
     {

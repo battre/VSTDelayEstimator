@@ -164,6 +164,11 @@ public:
     /** Resolve @a inst.projectDir relative to `plan.outputRoot` / `planFile`. */
     [[nodiscard]] juce::File resolveInstrumentProjectDir (const schemas::BatchInstrument& inst) const;
 
+    /** Ensure every ready/captured project with an expression_map has its
+     *  articulation YAML files imported (backfills projects captured before
+     *  automatic expression-map import). */
+    void ensureReadyProjectsHaveArticulations() const;
+
     /** Collect resolved project directories for instruments that are ready to
      *  run (`Pending` or `Done` with `SavedPatch` and an existing `project.yaml`). */
     [[nodiscard]] std::vector<juce::File> readyProjectDirs() const;

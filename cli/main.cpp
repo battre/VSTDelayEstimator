@@ -24,6 +24,11 @@
 
 int main (int argc, char** argv)
 {
+    // Flush progress lines immediately even when stdout/stderr is piped
+    // (e.g. when `run-batch` spawns `run-one` as a child process).
+    std::cout.setf (std::ios::unitbuf);
+    std::cerr.setf (std::ios::unitbuf);
+
     // VST3 / AudioUnit hosting on macOS requires JUCE's GUI/message-loop
     // initialisation so plugins and MessageManager singletons initialise and
     // tear down cleanly without leak assertions.
