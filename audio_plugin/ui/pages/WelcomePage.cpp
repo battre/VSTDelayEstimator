@@ -565,6 +565,7 @@ WelcomePage::WelcomePage (app::Recents& r, hosting::HostedPluginManager* m)
 
 WelcomePage::~WelcomePage()
 {
+    captureSprintWindow.reset();
     cancelPendingUpdate();
 }
 
@@ -780,12 +781,59 @@ void WelcomePage::launchBatchDialog (const std::vector<juce::File>& initialQueue
     opts.launchAsync();
 }
 
+namespace
+{
+/** Modeless top-level window hosting CaptureSprintDialog so JUCE's modal
+ *  manager never blocks interaction with the live plugin editor window. */
+class CaptureSprintWindow final : public juce::DocumentWindow
+{
+public:
+    CaptureSprintWindow (const juce::String&   title,
+                         juce::Colour          bg,
+                         std::function<void()> onClose)
+        : juce::DocumentWindow (title, bg, juce::DocumentWindow::allButtons),
+          onCloseRequested (std::move (onClose))
+    {
+        setUsingNativeTitleBar (true);
+        setResizable (true, true);
+    }
+
+    void closeButtonPressed() override
+    {
+        if (onCloseRequested)
+        {
+            auto cb = std::move (onCloseRequested);
+            cb();
+        }
+    }
+
+private:
+    std::function<void()> onCloseRequested;
+};
+}  // namespace
+
 void WelcomePage::launchCaptureSprintDialog()
 {
     if (manager == nullptr)
         return;
 
+    if (captureSprintWindow != nullptr)
+    {
+        captureSprintWindow->setVisible (true);
+        captureSprintWindow->toFront (true);
+        return;
+    }
+
     juce::Component::SafePointer<WelcomePage> safeThis (this);
+    auto closeWindowAsync = [safeThis]
+    {
+        juce::MessageManager::callAsync ([safeThis]
+        {
+            if (safeThis != nullptr)
+                safeThis->captureSprintWindow.reset();
+        });
+    };
+
     auto* content = new widgets::CaptureSprintDialog (
         *manager,
         [safeThis] (const std::vector<juce::File>& readyDirs)
@@ -796,16 +844,17 @@ void WelcomePage::launchCaptureSprintDialog()
                     safeThis->launchBatchDialog (readyDirs);
             });
         });
+    content->onRequestClose = closeWindowAsync;
 
-    juce::DialogWindow::LaunchOptions opts;
-    opts.dialogTitle                  = "Capture Sprint";
-    opts.content.setOwned (content);
-    opts.componentToCentreAround       = this;
-    opts.escapeKeyTriggersCloseButton = false;
-    opts.useNativeTitleBar             = true;
-    opts.resizable                     = true;
-    opts.dialogBackgroundColour        = theme::bg();
-    opts.launchAsync();
+    auto win = std::make_unique<CaptureSprintWindow> ("Capture Sprint",
+                                                      theme::bg(),
+                                                      closeWindowAsync);
+    win->setContentOwned (content, true);
+    win->setResizeLimits (760, 520, 1600, 1200);
+    win->centreAroundComponent (this, win->getWidth(), win->getHeight());
+    win->setVisible (true);
+    win->toFront (true);
+    captureSprintWindow = std::move (win);
 }
 
 }  // namespace vstdelayest::ui::pages

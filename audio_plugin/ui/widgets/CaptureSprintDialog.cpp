@@ -1033,6 +1033,12 @@ void CaptureSprintDialog::handleRunReadyInBatchQueue()
 void CaptureSprintDialog::closeModal()
 {
     unloadHostedPlugin (/*updateUi=*/false);
+    if (onRequestClose)
+    {
+        auto cb = std::move (onRequestClose);
+        cb();
+        return;
+    }
     if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
         dw->exitModalState (0);
 }

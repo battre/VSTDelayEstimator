@@ -178,7 +178,8 @@ private:
     juce::Label                         recentsHeader { "recentsHeader", "Recent projects" };
     juce::ListBox                       recentsList  { "recentsList", this };
 
-    std::unique_ptr<juce::FileChooser>  fileChooser;
+    std::unique_ptr<juce::FileChooser>    fileChooser;
+    std::unique_ptr<juce::DocumentWindow> captureSprintWindow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WelcomePage)
 };

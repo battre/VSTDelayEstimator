@@ -52,6 +52,9 @@ public:
                                   RunBatchQueueCallback         onRunBatchQueue = {});
     ~CaptureSprintDialog() override;
 
+    /** Optional callback invoked when the user closes a modeless Capture Sprint window. */
+    std::function<void()> onRequestClose;
+
     /** Programmatically load a `batch_plan.yaml` (used by tests & file chooser). */
     bool loadPlanFile (const juce::File& planFile);
 
