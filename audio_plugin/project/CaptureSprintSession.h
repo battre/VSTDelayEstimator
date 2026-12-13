@@ -17,6 +17,8 @@
 #pragma once
 
 #include <cstddef>
+#include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,8 +34,8 @@ namespace vstdelayest::project
  *  `CaptureSprintSession::createFromExpressionMapsFolder`. */
 struct CreateSprintOptions
 {
-    schemas::SamplingProfile samplingProfile { schemas::SamplingProfile::Full };
-    bool                     cc1OffForShorts { true };
+    std::string samplingProfile { "full" };
+    bool        cc1OffForShorts { true };
 };
 
 /** Headless controller for the One-Window "Capture Sprint" workflow.
@@ -48,7 +50,11 @@ struct CreateSprintOptions
 class CaptureSprintSession
 {
 public:
-    CaptureSprintSession() = default;
+    explicit CaptureSprintSession (
+        juce::File userProfilesFile = schemas::defaultUserProfilesFile());
+
+    /** Override the user-global `profiles.yaml` path and reload user profiles (useful in tests). */
+    void setUserProfilesFile (const juce::File& file);
 
     // ── Plan lifecycle ───────────────────────────────────────────────────────
 
@@ -100,9 +106,31 @@ public:
      *  atomically to `batch_plan.yaml` when loaded (rolling back on failure). */
     bool setCurrentPriority (int priority, std::string& outError);
 
-    /** Update the current instrument's sampling profile (`Full` / `Survey`)
-     *  and persist atomically to `batch_plan.yaml` when loaded. */
-    bool setCurrentSamplingProfile (schemas::SamplingProfile profile, std::string& outError);
+    /** Update the current instrument's sampling profile (`full`, `balanced`, `survey`,
+     *  or a custom profile name) and persist atomically to `batch_plan.yaml` when loaded.
+     *  Custom profile definitions are embedded into `plan.profiles` so `batch_plan.yaml`
+     *  is self-contained for CLI runs. */
+    bool setCurrentSamplingProfile (const std::string& profileName, std::string& outError);
+
+    // ── Sampling profiles ────────────────────────────────────────────────────
+
+    /** Built-in profile names (`full`, `balanced`, `survey`) followed by sorted
+     *  custom profile names from `plan.profiles` U `userProfiles`. */
+    [[nodiscard]] std::vector<std::string> availableProfileNames() const;
+
+    /** Resolve a profile config from `plan.profiles` -> `userProfiles` -> built-ins. */
+    [[nodiscard]] std::optional<schemas::SamplingProfileConfig> getProfileConfig (
+        const std::string& name) const;
+
+    /** Save (create or update) a custom sampling profile in `userProfiles` (and disk),
+     *  and update `plan.profiles[name]` + `batch_plan.yaml` if the active plan uses it. */
+    bool saveCustomProfile (const std::string&                    name,
+                            const schemas::SamplingProfileConfig& cfg,
+                            std::string&                          outError);
+
+    /** Delete a custom sampling profile (rejects built-ins). Removes from `userProfiles`
+     *  and `plan.profiles`, resetting any instrument referencing it back to `"full"`. */
+    bool deleteCustomProfile (const std::string& name, std::string& outError);
 
     /** Update whether CC1 sweeping is disabled on Short articulations for the
      *  current instrument and persist atomically to `batch_plan.yaml`. */
@@ -188,13 +216,17 @@ public:
 
 private:
     void rebuildVisibleIndices (std::size_t preferredPlanIdx, bool preferNextAfterPlanIdx);
+    void updateInstrumentArticulationsOnDisk (const schemas::BatchInstrument&       inst,
+                                              const schemas::SamplingProfileConfig& cfg) const;
 
-    schemas::BatchPlan       plan;
-    juce::File               planFile;
-    bool                     loaded            { false };
-    bool                     showAll           { false };
-    std::vector<std::size_t> visible;
-    int                      currentVisibleIdx { -1 };
+    schemas::BatchPlan                                       plan;
+    juce::File                                               planFile;
+    juce::File                                               userProfilesFile;
+    std::map<std::string, schemas::SamplingProfileConfig>    userProfiles;
+    bool                                                     loaded            { false };
+    bool                                                     showAll           { false };
+    std::vector<std::size_t>                                 visible;
+    int                                                      currentVisibleIdx { -1 };
 };
 
 }  // namespace vstdelayest::project

@@ -209,11 +209,12 @@ void writeFailureSummary (const juce::File&               projectDir,
     }
 }
 
-void importExpressionMapIfNeeded (project::Project&               project,
-                                  const schemas::BatchInstrument& batchInst,
-                                  const juce::File&               planDir,
-                                  std::set<int>&                  outKeyswitchNotes,
-                                  std::ostream&                   out)
+void importExpressionMapIfNeeded (project::Project&                     project,
+                                  const schemas::BatchInstrument&       batchInst,
+                                  const schemas::SamplingProfileConfig& profile,
+                                  const juce::File&                     planDir,
+                                  std::set<int>&                        outKeyswitchNotes,
+                                  std::ostream&                         out)
 {
     if (batchInst.expressionMapPath.empty())
         return;
@@ -268,26 +269,12 @@ void importExpressionMapIfNeeded (project::Project&               project,
             art.legato     = lc;
         }
 
-        if (! batchInst.velocities.empty())
-            art.velocitiesOverride = batchInst.velocities;
+        const bool cc1Locked = measure::prefixSetsController (art.prefix, 1)
+                               || (batchInst.cc1OffForShorts
+                                   && art.type == schemas::ArticulationType::Short);
+        const bool cc11Locked = measure::prefixSetsController (art.prefix, 11);
 
-        const bool prefixSetsCc1 = measure::prefixSetsController (art.prefix, 1);
-        const bool shortCc1Off   = batchInst.cc1OffForShorts
-                                   && art.type == schemas::ArticulationType::Short;
-        if (prefixSetsCc1 || shortCc1Off)
-            art.cc1Override = std::vector<int> { -1 };
-        else if (! batchInst.cc1.empty())
-            art.cc1Override = batchInst.cc1;
-
-        if (measure::prefixSetsController (art.prefix, 11))
-            art.cc11Override = std::vector<int> { -1 };
-        else if (! batchInst.cc11.empty())
-            art.cc11Override = batchInst.cc11;
-
-        schemas::applySamplingProfile (art, batchInst.samplingProfile);
-
-        if (batchInst.stepOverride > 0)
-            art.range.step = batchInst.stepOverride;
+        schemas::resetArticulationToProfile (art, profile, batchInst, cc1Locked, cc11Locked);
 
         std::string baseKey = measure::sanitiseArticulationKey (art.name);
         if (baseKey.empty())
@@ -1076,6 +1063,13 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
         }
     }
 
+    schemas::SamplingProfileConfig activeProfile = *schemas::getBuiltInSamplingProfile ("full");
+    if (batchInst != nullptr && plan.has_value())
+    {
+        if (const auto resolved = schemas::resolveSamplingProfile (*plan, batchInst->samplingProfile))
+            activeProfile = *resolved;
+    }
+
     // Dry-run mode: validate setup and exit cleanly without loading any plugin.
     if (args.dryRun)
     {
@@ -1087,7 +1081,8 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
             out << "  library:    " << batchInst->library << "\n"
                 << "  instrument: " << batchInst->instrument << "\n"
                 << "  loader:     " << schemas::toString (batchInst->loader) << "\n"
-                << "  profile:    " << schemas::toString (batchInst->samplingProfile) << "\n";
+                << "  profile:    "
+                << (batchInst->samplingProfile.empty() ? "full" : batchInst->samplingProfile) << "\n";
         }
         return 0;
     }
@@ -1154,7 +1149,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
     {
         try
         {
-            importExpressionMapIfNeeded (*proj, *batchInst, planDir, keyswitchNotes, out);
+            importExpressionMapIfNeeded (*proj, *batchInst, activeProfile, planDir, keyswitchNotes, out);
         }
         catch (const std::exception& e)
         {
@@ -1470,10 +1465,22 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
 
             if (batchInst != nullptr)
             {
-                if (batchInst->samplingProfile == schemas::SamplingProfile::Survey)
-                    schemas::applySamplingProfile (art, schemas::SamplingProfile::Survey);
+                const auto artBefore = art;
+                const bool cc1Locked = measure::prefixSetsController (art.prefix, 1)
+                                       || (batchInst->cc1OffForShorts
+                                           && art.type == schemas::ArticulationType::Short);
+                const bool cc11Locked = measure::prefixSetsController (art.prefix, 11);
+                schemas::applySamplingProfileConfig (art, activeProfile, cc1Locked, cc11Locked);
+                if (! batchInst->velocities.empty())
+                    art.velocitiesOverride = batchInst->velocities;
+                if (! cc1Locked && ! batchInst->cc1.empty())
+                    art.cc1Override = batchInst->cc1;
+                if (! cc11Locked && ! batchInst->cc11.empty())
+                    art.cc11Override = batchInst->cc11;
                 if (batchInst->stepOverride > 0)
                     art.range.step = batchInst->stepOverride;
+                if (art != artBefore)
+                    modified = true;
             }
 
             if (doRrProbe && rangeFound)
@@ -1497,9 +1504,12 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                     report.lastProbedAt        = nowUtcIso();
                     art.roundRobin             = report;
 
-                    if (! art.repetitionsOverride.has_value()
-                        && (batchInst == nullptr
-                            || batchInst->samplingProfile == schemas::SamplingProfile::Full))
+                    if (batchInst != nullptr && activeProfile.maxRepetitions > 0)
+                    {
+                        art.repetitionsOverride = std::clamp (
+                            rr.suggestedRepetitions, 1, activeProfile.maxRepetitions);
+                    }
+                    else if (! art.repetitionsOverride.has_value())
                     {
                         art.repetitionsOverride = rr.suggestedRepetitions;
                     }

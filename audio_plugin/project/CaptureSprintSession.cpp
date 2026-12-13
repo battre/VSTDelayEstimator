@@ -36,9 +36,10 @@ namespace vstdelayest::project
 namespace
 {
 
-void importExpressionMapIntoProjectIfMissing (Project&                        proj,
-                                              const schemas::BatchInstrument& inst,
-                                              const juce::File&               planDir)
+void importExpressionMapIntoProjectIfMissing (Project&                              proj,
+                                              const schemas::BatchInstrument&       inst,
+                                              const schemas::SamplingProfileConfig& profile,
+                                              const juce::File&                     planDir)
 {
     if (inst.expressionMapPath.empty() || proj.hasArticulations())
         return;
@@ -83,26 +84,12 @@ void importExpressionMapIntoProjectIfMissing (Project&                        pr
             art.legato     = lc;
         }
 
-        if (! inst.velocities.empty())
-            art.velocitiesOverride = inst.velocities;
+        const bool cc1Locked = measure::prefixSetsController (art.prefix, 1)
+                               || (inst.cc1OffForShorts
+                                   && art.type == schemas::ArticulationType::Short);
+        const bool cc11Locked = measure::prefixSetsController (art.prefix, 11);
 
-        const bool prefixSetsCc1 = measure::prefixSetsController (art.prefix, 1);
-        const bool shortCc1Off   = inst.cc1OffForShorts
-                                   && art.type == schemas::ArticulationType::Short;
-        if (prefixSetsCc1 || shortCc1Off)
-            art.cc1Override = std::vector<int> { -1 };
-        else if (! inst.cc1.empty())
-            art.cc1Override = inst.cc1;
-
-        if (measure::prefixSetsController (art.prefix, 11))
-            art.cc11Override = std::vector<int> { -1 };
-        else if (! inst.cc11.empty())
-            art.cc11Override = inst.cc11;
-
-        schemas::applySamplingProfile (art, inst.samplingProfile);
-
-        if (inst.stepOverride > 0)
-            art.range.step = inst.stepOverride;
+        schemas::resetArticulationToProfile (art, profile, inst, cc1Locked, cc11Locked);
 
         std::string baseKey = measure::sanitiseArticulationKey (art.name);
         if (baseKey.empty())
@@ -198,6 +185,20 @@ std::vector<std::string> cleanFilterList (const std::vector<std::string>& raw)
 }
 
 }  // namespace
+
+// ── Construction ─────────────────────────────────────────────────────────────
+
+CaptureSprintSession::CaptureSprintSession (juce::File userProfilesFileOverride)
+    : userProfilesFile (std::move (userProfilesFileOverride)),
+      userProfiles (schemas::loadUserSamplingProfiles (userProfilesFile))
+{
+}
+
+void CaptureSprintSession::setUserProfilesFile (const juce::File& file)
+{
+    userProfilesFile = file;
+    userProfiles     = schemas::loadUserSamplingProfiles (userProfilesFile);
+}
 
 // ── Static helpers ───────────────────────────────────────────────────────────
 
@@ -361,10 +362,18 @@ bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&    
                                              : libraryName;
     const std::string libSlug = sanitiseIdSlug (effectiveLibrary);
 
+    const std::string profName = schemas::normalizeSamplingProfileName (opts.samplingProfile);
+
     schemas::BatchPlan newPlan;
     newPlan.schemaVersion = 1;
     newPlan.name          = effectiveLibrary + " Capture Sprint";
     newPlan.outputRoot    = outputRoot.getFullPathName().toStdString();
+
+    if (! schemas::isBuiltInSamplingProfile (profName))
+    {
+        if (const auto cfg = getProfileConfig (profName))
+            newPlan.profiles[profName] = *cfg;
+    }
 
     std::set<std::string> usedIds;
     std::set<std::string> usedDirs;
@@ -397,7 +406,7 @@ bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&    
         inst.status            = schemas::BatchItemStatus::NeedsPrep;
         inst.loader            = schemas::BatchLoaderType::NeedsManualPrep;
         inst.expressionMapPath = mapFile.getFullPathName().toStdString();
-        inst.samplingProfile   = opts.samplingProfile;
+        inst.samplingProfile   = profName;
         inst.cc1OffForShorts   = opts.cc1OffForShorts;
 
         newPlan.instruments.push_back (std::move (inst));
@@ -532,8 +541,8 @@ bool CaptureSprintSession::setCurrentPriority (int priority, std::string& outErr
     return true;
 }
 
-bool CaptureSprintSession::setCurrentSamplingProfile (schemas::SamplingProfile profile,
-                                                      std::string&             outError)
+bool CaptureSprintSession::setCurrentSamplingProfile (const std::string& profileName,
+                                                      std::string&       outError)
 {
     outError.clear();
     auto* inst = currentInstrument();
@@ -543,11 +552,29 @@ bool CaptureSprintSession::setCurrentSamplingProfile (schemas::SamplingProfile p
         return false;
     }
 
-    if (inst->samplingProfile == profile)
+    const std::string normName = schemas::normalizeSamplingProfileName (profileName);
+    const auto cfg = getProfileConfig (normName);
+    if (! cfg.has_value())
+    {
+        outError = "Unknown sampling profile '" + normName + "'.";
+        return false;
+    }
+
+    const bool isCustom = ! schemas::isBuiltInSamplingProfile (normName);
+    const bool alreadyEmbedded = ! isCustom
+                                 || (plan.profiles.count (normName) > 0
+                                     && plan.profiles.at (normName) == *cfg);
+
+    if (inst->samplingProfile == normName && alreadyEmbedded)
         return true;
 
-    const auto previousInst = *inst;
-    inst->samplingProfile   = profile;
+    const auto previousInst     = *inst;
+    const auto previousProfiles = plan.profiles;
+
+    inst->samplingProfile = normName;
+    if (isCustom)
+        plan.profiles[normName] = *cfg;
+
     if (inst->status == schemas::BatchItemStatus::Done)
     {
         inst->status = schemas::BatchItemStatus::Pending;
@@ -563,55 +590,220 @@ bool CaptureSprintSession::setCurrentSamplingProfile (schemas::SamplingProfile p
         }
         catch (const std::exception& e)
         {
-            *inst    = previousInst;
+            *inst         = previousInst;
+            plan.profiles = previousProfiles;
+            outError      = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+            return false;
+        }
+    }
+
+    updateInstrumentArticulationsOnDisk (*inst, *cfg);
+    return true;
+}
+
+std::vector<std::string> CaptureSprintSession::availableProfileNames() const
+{
+    std::vector<std::string> names = schemas::builtInSamplingProfileNames();
+    std::set<std::string> custom;
+    for (const auto& [k, _] : plan.profiles)
+    {
+        if (! k.empty() && ! schemas::isBuiltInSamplingProfile (k))
+            custom.insert (k);
+    }
+    for (const auto& [k, _] : userProfiles)
+    {
+        if (! k.empty() && ! schemas::isBuiltInSamplingProfile (k))
+            custom.insert (k);
+    }
+    for (const auto& k : custom)
+        names.push_back (k);
+    return names;
+}
+
+std::optional<schemas::SamplingProfileConfig> CaptureSprintSession::getProfileConfig (
+    const std::string& name) const
+{
+    return schemas::resolveSamplingProfile (plan, name, &userProfiles);
+}
+
+bool CaptureSprintSession::saveCustomProfile (const std::string&                    name,
+                                              const schemas::SamplingProfileConfig& cfg,
+                                              std::string&                          outError)
+{
+    outError.clear();
+    const std::string trimmed = juce::String (name).trim().toStdString();
+    if (trimmed.empty())
+    {
+        outError = "Profile name must not be empty.";
+        return false;
+    }
+    if (schemas::isBuiltInSamplingProfile (trimmed))
+    {
+        outError = "Cannot overwrite built-in profile '" + trimmed + "'. Use Duplicate to create a custom copy.";
+        return false;
+    }
+
+    std::vector<std::string> valErrors;
+    if (! schemas::validateSamplingProfileConfig (cfg, "profile '" + trimmed + "'", valErrors))
+    {
+        outError = valErrors.empty() ? "Invalid profile configuration." : valErrors.front();
+        return false;
+    }
+
+    const auto previousUserProfiles = userProfiles;
+    userProfiles[trimmed] = cfg;
+
+    if (userProfilesFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveUserSamplingProfiles (userProfiles, userProfilesFile);
+        }
+        catch (const std::exception& e)
+        {
+            userProfiles = previousUserProfiles;
+            outError     = std::string ("Failed to save profiles.yaml: ") + e.what();
+            return false;
+        }
+    }
+
+    // Update plan.profiles if the active plan already defines or references this profile.
+    bool planReferencesProfile = plan.profiles.count (trimmed) > 0;
+    if (! planReferencesProfile)
+    {
+        for (const auto& inst : plan.instruments)
+        {
+            if (inst.samplingProfile == trimmed)
+            {
+                planReferencesProfile = true;
+                break;
+            }
+        }
+    }
+
+    if (planReferencesProfile)
+    {
+        const auto previousPlanProfiles = plan.profiles;
+        plan.profiles[trimmed] = cfg;
+        if (loaded && planFile.getFullPathName().isNotEmpty())
+        {
+            try
+            {
+                schemas::saveBatchPlan (planFile, plan);
+            }
+            catch (const std::exception& e)
+            {
+                plan.profiles = previousPlanProfiles;
+                outError      = std::string ("Saved user profile, but failed to update batch_plan.yaml: ") + e.what();
+                return false;
+            }
+        }
+        for (const auto& inst : plan.instruments)
+        {
+            if (inst.samplingProfile == trimmed)
+                updateInstrumentArticulationsOnDisk (inst, cfg);
+        }
+    }
+
+    return true;
+}
+
+bool CaptureSprintSession::deleteCustomProfile (const std::string& name, std::string& outError)
+{
+    outError.clear();
+    const std::string trimmed = juce::String (name).trim().toStdString();
+    if (trimmed.empty())
+    {
+        outError = "Profile name must not be empty.";
+        return false;
+    }
+    if (schemas::isBuiltInSamplingProfile (trimmed))
+    {
+        outError = "Cannot delete built-in profile '" + trimmed + "'.";
+        return false;
+    }
+
+    const auto previousUserProfiles = userProfiles;
+    const bool removedFromUser = userProfiles.erase (trimmed) > 0;
+    if (removedFromUser && userProfilesFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveUserSamplingProfiles (userProfiles, userProfilesFile);
+        }
+        catch (const std::exception& e)
+        {
+            userProfiles = previousUserProfiles;
+            outError     = std::string ("Failed to update profiles.yaml: ") + e.what();
+            return false;
+        }
+    }
+
+    const auto previousPlan = plan;
+    bool planChanged = plan.profiles.erase (trimmed) > 0;
+    std::vector<std::size_t> resetIndices;
+    for (std::size_t i = 0; i < plan.instruments.size(); ++i)
+    {
+        if (plan.instruments[i].samplingProfile == trimmed)
+        {
+            plan.instruments[i].samplingProfile = "full";
+            plan.instruments[i].lastUpdatedUtc  = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+            resetIndices.push_back (i);
+            planChanged = true;
+        }
+    }
+
+    if (planChanged && loaded && planFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveBatchPlan (planFile, plan);
+        }
+        catch (const std::exception& e)
+        {
+            plan     = previousPlan;
             outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
             return false;
         }
     }
 
-    // Update any existing articulation YAMLs in <project_dir>/articulations/ so
-    // upgrading Survey -> Full (or switching Full -> Survey) takes effect on
-    // the next run without stale downsampled overrides lingering on disk.
-    const auto projDir = resolveInstrumentProjectDir (*inst);
-    if (projDir.getChildFile ("project.yaml").existsAsFile())
+    if (! resetIndices.empty())
     {
-        try
-        {
-            const auto proj = ProjectIO::load (projDir);
-            for (const auto& artFile : proj.articulationFiles())
-            {
-                auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
-                if (profile == schemas::SamplingProfile::Full)
-                {
-                    if (! inst->velocities.empty())
-                        art.velocitiesOverride = inst->velocities;
-                    else
-                        art.velocitiesOverride.reset();
-
-                    art.repetitionsOverride.reset();
-                    art.warmupRepetitionsOverride.reset();
-                    art.range.step = inst->stepOverride > 0 ? inst->stepOverride : 3;
-
-                    if (art.type == schemas::ArticulationType::Legato && art.legato.has_value())
-                        art.legato->intervals = schemas::LegatoConfig {}.intervals;
-                }
-                else
-                {
-                    schemas::applySamplingProfile (art, schemas::SamplingProfile::Survey);
-                    if (inst->stepOverride > 0)
-                        art.range.step = inst->stepOverride;
-                }
-                io::YamlIO::saveAtomic (artFile, YAML::Node (art));
-            }
-        }
-        catch (...)
-        {
-            // Non-fatal: batch_plan.yaml is already saved; individual articulation errors
-            // will surface on run.
-        }
+        const auto fullCfg = *schemas::getBuiltInSamplingProfile ("full");
+        for (const std::size_t idx : resetIndices)
+            updateInstrumentArticulationsOnDisk (plan.instruments[idx], fullCfg);
     }
 
     return true;
+}
+
+void CaptureSprintSession::updateInstrumentArticulationsOnDisk (
+    const schemas::BatchInstrument&       inst,
+    const schemas::SamplingProfileConfig& cfg) const
+{
+    const auto projDir = resolveInstrumentProjectDir (inst);
+    if (! projDir.getChildFile ("project.yaml").existsAsFile())
+        return;
+
+    try
+    {
+        const auto proj = ProjectIO::load (projDir);
+        for (const auto& artFile : proj.articulationFiles())
+        {
+            auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
+            const bool cc1Locked = measure::prefixSetsController (art.prefix, 1)
+                                   || (inst.cc1OffForShorts
+                                       && art.type == schemas::ArticulationType::Short);
+            const bool cc11Locked = measure::prefixSetsController (art.prefix, 11);
+            schemas::resetArticulationToProfile (art, cfg, inst, cc1Locked, cc11Locked);
+            io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+        }
+    }
+    catch (...)
+    {
+        // Non-fatal: batch_plan.yaml is already saved; individual articulation errors
+        // will surface on run.
+    }
 }
 
 bool CaptureSprintSession::setCurrentCc1OffForShorts (bool enabled, std::string& outError)
@@ -670,6 +862,9 @@ bool CaptureSprintSession::setCurrentCc1OffForShorts (bool enabled, std::string&
                     art.cc1Override = std::vector<int> { -1 };
                 else if (! inst->cc1.empty())
                     art.cc1Override = inst->cc1;
+                else if (const auto profCfg = getProfileConfig (inst->samplingProfile);
+                         profCfg.has_value() && ! profCfg->cc1.empty())
+                    art.cc1Override = profCfg->cc1;
                 else
                     art.cc1Override.reset();
 
@@ -839,7 +1034,9 @@ bool CaptureSprintSession::captureCurrent (const juce::PluginDescription& plugin
         // 4b. Import expression map articulations into <project_dir>/articulations/*.yaml
         //     so both GUI "Run Ready in Batch Queue…" and opening the project directly work
         //     immediately without a separate import step.
-        importExpressionMapIntoProjectIfMissing (proj, *inst, planFile.getParentDirectory());
+        const auto activeProfile = getProfileConfig (inst->samplingProfile)
+                                       .value_or (*schemas::getBuiltInSamplingProfile ("full"));
+        importExpressionMapIntoProjectIfMissing (proj, *inst, activeProfile, planFile.getParentDirectory());
 
         // 5. Update BatchInstrument and atomically save batch_plan.yaml
         inst->loader         = schemas::BatchLoaderType::SavedPatch;
@@ -951,7 +1148,9 @@ void CaptureSprintSession::ensureReadyProjectsHaveArticulations() const
         try
         {
             auto proj = ProjectIO::load (dir);
-            importExpressionMapIntoProjectIfMissing (proj, inst, planDir);
+            const auto activeProfile = getProfileConfig (inst.samplingProfile)
+                                           .value_or (*schemas::getBuiltInSamplingProfile ("full"));
+            importExpressionMapIntoProjectIfMissing (proj, inst, activeProfile, planDir);
         }
         catch (...)
         {

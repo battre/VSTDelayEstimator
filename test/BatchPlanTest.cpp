@@ -92,9 +92,17 @@ TEST (BatchPlanSchema, EnumRoundTrips)
     }
     EXPECT_EQ (batchItemStatusFromString ("bogus"), std::nullopt);
 
-    for (const auto p : { SamplingProfile::Full, SamplingProfile::Survey })
-        EXPECT_EQ (samplingProfileFromString (toString (p)), p);
-    EXPECT_EQ (samplingProfileFromString ("fast"), std::nullopt);
+    EXPECT_EQ (builtInSamplingProfileNames(), (std::vector<std::string> { "full", "balanced", "survey" }));
+    EXPECT_TRUE (isBuiltInSamplingProfile ("full"));
+    EXPECT_TRUE (isBuiltInSamplingProfile ("BALANCED"));
+    EXPECT_TRUE (isBuiltInSamplingProfile ("Survey"));
+    EXPECT_FALSE (isBuiltInSamplingProfile ("my_custom"));
+    EXPECT_EQ (normalizeSamplingProfileName ("FULL"), "full");
+    EXPECT_EQ (normalizeSamplingProfileName ("  Balanced "), "balanced");
+    EXPECT_EQ (normalizeSamplingProfileName ("  MyCustom "), "MyCustom");
+    EXPECT_EQ (normalizeSamplingProfileName (""), "full");
+    EXPECT_TRUE (getBuiltInSamplingProfile ("balanced").has_value());
+    EXPECT_FALSE (getBuiltInSamplingProfile ("fast").has_value());
 }
 
 // ── BatchPlan YAML round-trip & validation ────────────────────────────────────
@@ -127,7 +135,7 @@ TEST (BatchPlanSchema, YamlRoundTripAllFields)
     inst.cc1                 = { 40, 100 };
     inst.cc11                = { 127 };
     inst.stepOverride        = 4;
-    inst.samplingProfile     = SamplingProfile::Survey;
+    inst.samplingProfile     = "survey";
     inst.probeRange          = true;
     inst.probeRoundRobins    = false;
     inst.probeDynamics       = true;
@@ -165,7 +173,7 @@ instruments:
     EXPECT_EQ (inst.priority, 2);
     EXPECT_EQ (inst.status, BatchItemStatus::Pending);
     EXPECT_EQ (inst.loader, BatchLoaderType::SavedPatch);
-    EXPECT_EQ (inst.samplingProfile, SamplingProfile::Full);
+    EXPECT_EQ (inst.samplingProfile, "full");
     EXPECT_TRUE (inst.cc1OffForShorts);
     EXPECT_TRUE (inst.probeRange);
     EXPECT_TRUE (inst.probeRoundRobins);
@@ -278,9 +286,9 @@ TEST (InstrumentSummarySchema, YamlRoundTrip)
     EXPECT_EQ (loadInstrumentSummary (file), sum);
 }
 
-// ── SamplingProfile & Articulation Filtering ──────────────────────────────────
+// ── SamplingProfileConfig & Articulation Filtering ────────────────────────────
 
-TEST (BatchPlanHelpers, ApplySamplingProfileSurveyVsFull)
+TEST (BatchPlanHelpers, BuiltInAndCustomSamplingProfiles)
 {
     Articulation fullArt;
     fullArt.name       = "Legato";
@@ -288,22 +296,137 @@ TEST (BatchPlanHelpers, ApplySamplingProfileSurveyVsFull)
     fullArt.range      = { 55, 91, 3 };
     fullArt.legato     = LegatoConfig { 1000, { 2, 5, 7, 12 }, { LegatoDirection::Up, LegatoDirection::Down } };
 
+    // Full built-in leaves default grid intact
+    const auto fullCfg = *getBuiltInSamplingProfile ("full");
     Articulation copyForFull = fullArt;
-    applySamplingProfile (copyForFull, SamplingProfile::Full);
+    applySamplingProfileConfig (copyForFull, fullCfg);
     EXPECT_EQ (copyForFull, fullArt);
 
+    // Balanced built-in: 5 notes across span 36 -> step 9, 3 velocities, max 4 reps, 2 legato intervals
+    const auto balancedCfg = *getBuiltInSamplingProfile ("balanced");
+    Articulation balancedArt = fullArt;
+    applySamplingProfileConfig (balancedArt, balancedCfg);
+    ASSERT_TRUE (balancedArt.velocitiesOverride.has_value());
+    EXPECT_EQ (*balancedArt.velocitiesOverride, (std::vector<int> { 40, 80, 110 }));
+    EXPECT_EQ (balancedArt.range.step, 9);  // span 36 / (5 - 1) = 9
+    ASSERT_TRUE (balancedArt.repetitionsOverride.has_value());
+    EXPECT_EQ (*balancedArt.repetitionsOverride, 4);
+    ASSERT_TRUE (balancedArt.warmupRepetitionsOverride.has_value());
+    EXPECT_EQ (*balancedArt.warmupRepetitionsOverride, 1);
+    ASSERT_TRUE (balancedArt.legato.has_value());
+    EXPECT_EQ (balancedArt.legato->intervals, (std::vector<int> { 2, 7 }));
+
+    // Survey built-in: 3 notes across span 36 -> step 18, 2 velocities, max 2 reps
+    const auto surveyCfg = *getBuiltInSamplingProfile ("survey");
     Articulation surveyArt = fullArt;
-    applySamplingProfile (surveyArt, SamplingProfile::Survey);
+    applySamplingProfileConfig (surveyArt, surveyCfg);
     ASSERT_TRUE (surveyArt.velocitiesOverride.has_value());
-    EXPECT_EQ (surveyArt.velocitiesOverride->size(), 2u);
-    EXPECT_EQ (surveyArt.range.step, 18);  // span 36 / 2 = 18 -> 3 notes (55, 73, 91)
+    EXPECT_EQ (*surveyArt.velocitiesOverride, (std::vector<int> { 40, 110 }));
+    EXPECT_EQ (surveyArt.range.step, 18);  // span 36 / (3 - 1) = 18
     ASSERT_TRUE (surveyArt.repetitionsOverride.has_value());
-    EXPECT_LE (*surveyArt.repetitionsOverride, 3);
-    EXPECT_GE (*surveyArt.repetitionsOverride, 2);
+    EXPECT_EQ (*surveyArt.repetitionsOverride, 2);
     ASSERT_TRUE (surveyArt.warmupRepetitionsOverride.has_value());
     EXPECT_EQ (*surveyArt.warmupRepetitionsOverride, 1);
     ASSERT_TRUE (surveyArt.legato.has_value());
-    EXPECT_EQ (surveyArt.legato->intervals.size(), 2u);
+    EXPECT_EQ (surveyArt.legato->intervals, (std::vector<int> { 2, 12 }));
+
+    // Custom profile with noteStep (targetNotes=0), cc1, cc11, maxRepetitions clamping, and locked CC protection
+    SamplingProfileConfig custom;
+    custom.targetNotes       = 0;
+    custom.noteStep          = 6;
+    custom.velocities        = { 50, 100 };
+    custom.cc1               = { 40, 100 };
+    custom.cc11              = { 64, 127 };
+    custom.maxRepetitions    = 3;
+    custom.warmupRepetitions = 0;
+    custom.legatoIntervals   = { 2 };
+    custom.legatoDirections  = { LegatoDirection::Up };
+
+    Articulation unlockedArt = fullArt;
+    unlockedArt.repetitionsOverride = 8;
+    applySamplingProfileConfig (unlockedArt, custom, /*cc1Locked=*/false, /*cc11Locked=*/false);
+    EXPECT_EQ (unlockedArt.range.step, 6);
+    EXPECT_EQ (unlockedArt.cc1Override, (std::optional<std::vector<int>> { { 40, 100 } }));
+    EXPECT_EQ (unlockedArt.cc11Override, (std::optional<std::vector<int>> { { 64, 127 } }));
+    EXPECT_EQ (unlockedArt.repetitionsOverride, std::optional<int> (3));  // clamped from 8 -> 3
+    EXPECT_EQ (unlockedArt.warmupRepetitionsOverride, std::optional<int> (0));
+    EXPECT_EQ (unlockedArt.legato->directions, (std::vector<LegatoDirection> { LegatoDirection::Up }));
+
+    // cc1Locked / cc11Locked must prevent profile from overwriting locked CCs
+    Articulation lockedArt = fullArt;
+    lockedArt.cc1Override  = std::vector<int> { -1 };
+    lockedArt.cc11Override = std::vector<int> { -1 };
+    applySamplingProfileConfig (lockedArt, custom, /*cc1Locked=*/true, /*cc11Locked=*/true);
+    EXPECT_EQ (lockedArt.cc1Override, (std::optional<std::vector<int>> { { -1 } }));
+    EXPECT_EQ (lockedArt.cc11Override, (std::optional<std::vector<int>> { { -1 } }));
+}
+
+TEST (BatchPlanSchema, CustomProfilesYamlValidationAndUserFileRoundTrip)
+{
+    BatchPlan plan;
+    plan.name = "Custom Profiles Test";
+
+    SamplingProfileConfig stringsFast;
+    stringsFast.targetNotes       = 4;
+    stringsFast.velocities        = { 50, 90, 120 };
+    stringsFast.cc1               = { 45, 110 };
+    stringsFast.cc11              = { 90, 127 };
+    stringsFast.maxRepetitions    = 3;
+    stringsFast.warmupRepetitions = 1;
+    stringsFast.legatoIntervals   = { 2, 5 };
+    stringsFast.legatoDirections  = { LegatoDirection::Up };
+    plan.profiles["strings_fast"] = stringsFast;
+
+    BatchInstrument inst;
+    inst.id              = "vln1";
+    inst.projectDir      = "vln1";
+    inst.samplingProfile = "strings_fast";
+    plan.instruments.push_back (inst);
+
+    const std::string yaml = batchPlanToYaml (plan);
+    const auto decoded = batchPlanFromYaml (yaml);
+    EXPECT_EQ (decoded, plan);
+    EXPECT_TRUE (validateBatchPlan (decoded).ok);
+
+    // Case-insensitive built-in normalization on YAML decode
+    const std::string upperBuiltinYaml = R"(
+instruments:
+  - id: norm_test
+    project_dir: ./p
+    sampling_profile: BALANCED
+)";
+    const auto normPlan = batchPlanFromYaml (upperBuiltinYaml);
+    ASSERT_EQ (normPlan.instruments.size(), 1u);
+    EXPECT_EQ (normPlan.instruments[0].samplingProfile, "balanced");
+    EXPECT_TRUE (validateBatchPlan (normPlan).ok);
+
+    // Unknown sampling_profile fails validateBatchPlan
+    BatchPlan badPlan = plan;
+    badPlan.instruments[0].samplingProfile = "does_not_exist";
+    const auto badVal = validateBatchPlan (badPlan);
+    EXPECT_FALSE (badVal.ok);
+
+    // Invalid profile config fields fail validateBatchPlan
+    BatchPlan badProfPlan = plan;
+    badProfPlan.profiles["broken"].targetNotes     = 1;
+    badProfPlan.profiles["broken"].velocities      = { 0 };
+    badProfPlan.profiles["broken"].cc1             = { -2 };
+    badProfPlan.profiles["broken"].cc11            = { 200 };
+    badProfPlan.profiles["broken"].legatoIntervals = { 30 };
+    const auto badProfVal = validateBatchPlan (badProfPlan);
+    EXPECT_FALSE (badProfVal.ok);
+    EXPECT_GE (badProfVal.errors.size(), 5u);
+
+    // User profiles.yaml atomic round-trip (missing file -> empty map)
+    ScopedTempDir tmp ("vde_user_profiles_");
+    const auto profFile = tmp.dir.getChildFile ("profiles.yaml");
+    EXPECT_TRUE (loadUserSamplingProfiles (profFile).empty());
+
+    std::map<std::string, SamplingProfileConfig> toSave;
+    toSave["strings_fast"] = stringsFast;
+    saveUserSamplingProfiles (toSave, profFile);
+    const auto reloaded = loadUserSamplingProfiles (profFile);
+    EXPECT_EQ (reloaded, toSave);
 }
 
 TEST (BatchPlanHelpers, ArticulationIncludeExcludeFiltering)

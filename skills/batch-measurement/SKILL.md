@@ -57,7 +57,7 @@ Group discovered instruments into four tiers so the user gets immediate value fr
 
 #### Prep Time + Overnight Run ETA Guide
 
-Choose `sampling_profile: survey` for broad first-pass coverage (~3 notes across range, 2–3 velocities, 2–3 RR repeats, max 1 warmup, max 2 legato intervals) and `sampling_profile: full` for Tier 1 / flagship instruments requiring dense grids.
+Choose `sampling_profile: survey` for broad first-pass coverage (~3 notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: balanced` for solid everyday accuracy (~5 notes, 3 velocities, max 4 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: full` for Tier 1 / flagship instruments requiring dense grids, or define custom named profiles under top-level `profiles:` (including custom `cc1` and `cc11` sweeps).
 
 | Batch Size | Manual-Prep Capture Sprint (~25 s/patch) | Overnight Run (`survey`, ~2–4 min/inst) | Overnight Run (`full`, ~6–12 min/inst) |
 | :--- | :--- | :--- | :--- |
@@ -77,6 +77,7 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
 - `name` (`string`): Human-readable plan title (also used as the title of `master_report.html`).
 - `output_root` (`string`): Base directory for relative `project_dir` entries (resolved relative to the plan file's directory if relative).
 - `default_timeout_min` (`int`, `> 0`, default `30`): Per-instrument watchdog timeout in minutes.
+- `profiles` (`map<string, SamplingProfileConfig>`, optional): Named custom sampling profiles referenced by instruments (`target_notes`, `note_step`, `velocities`, `cc1`, `cc11`, `max_repetitions`, `warmup_repetitions`, `legato_intervals`, `legato_directions`).
 - `instruments` (`sequence`): List of instrument entries.
 
 #### Per-Instrument Fields
@@ -103,7 +104,7 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
 - `cc1` (`list<int>`, optional, `-1..127`): Override CC1 values (`-1` = do not send).
 - `cc11` (`list<int>`, optional, `-1..127`): Override CC11 values (`-1` = do not send).
 - `step_override` (`int`, default `0`): Semitone step across playable range (`0` = auto).
-- `sampling_profile` (`enum`, default `full`): `full` | `survey`.
+- `sampling_profile` (`string`, default `full`): Built-in (`full` | `balanced` | `survey`) or a custom profile name defined in `profiles:`.
 - `probe_range` (`bool`, default `true`): Auto-probe playable note range per articulation.
 - `probe_round_robins` (`bool`, default `true`): Auto-probe round-robin count.
 - `probe_dynamics` (`bool`, default `true`): Auto-prune unused velocity / CC1 axes.

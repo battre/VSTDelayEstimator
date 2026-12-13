@@ -133,67 +133,297 @@ std::optional<BatchItemStatus> batchItemStatusFromString (const std::string& s) 
     return std::nullopt;
 }
 
-const char* toString (SamplingProfile p) noexcept
+const std::vector<std::string>& builtInSamplingProfileNames() noexcept
 {
-    switch (p)
-    {
-        case SamplingProfile::Full:   return "full";
-        case SamplingProfile::Survey: return "survey";
-    }
-    return "full";
+    static const std::vector<std::string> kNames { "full", "balanced", "survey" };
+    return kNames;
 }
 
-std::optional<SamplingProfile> samplingProfileFromString (const std::string& s) noexcept
+bool isBuiltInSamplingProfile (const std::string& name) noexcept
 {
-    if (s == "full")   return SamplingProfile::Full;
-    if (s == "survey") return SamplingProfile::Survey;
+    const auto lower = toLowerAscii (juce::String (name).trim().toStdString());
+    return lower == "full" || lower == "balanced" || lower == "survey";
+}
+
+std::optional<SamplingProfileConfig> getBuiltInSamplingProfile (const std::string& name)
+{
+    const auto lower = toLowerAscii (juce::String (name).trim().toStdString());
+    if (lower == "full")
+    {
+        SamplingProfileConfig cfg;
+        cfg.targetNotes       = 0;
+        cfg.noteStep          = 3;
+        cfg.maxRepetitions    = 0;
+        cfg.warmupRepetitions = -1;
+        return cfg;
+    }
+    if (lower == "balanced")
+    {
+        SamplingProfileConfig cfg;
+        cfg.targetNotes       = 5;
+        cfg.noteStep          = 0;
+        cfg.velocities        = { 40, 80, 110 };
+        cfg.maxRepetitions    = 4;
+        cfg.warmupRepetitions = 1;
+        cfg.legatoIntervals   = { 2, 7 };
+        cfg.legatoDirections  = { LegatoDirection::Up, LegatoDirection::Down };
+        return cfg;
+    }
+    if (lower == "survey")
+    {
+        SamplingProfileConfig cfg;
+        cfg.targetNotes       = 3;
+        cfg.noteStep          = 0;
+        cfg.velocities        = { 40, 110 };
+        cfg.maxRepetitions    = 2;
+        cfg.warmupRepetitions = 1;
+        cfg.legatoIntervals   = { 2, 12 };
+        cfg.legatoDirections  = { LegatoDirection::Up, LegatoDirection::Down };
+        return cfg;
+    }
     return std::nullopt;
 }
 
-void applySamplingProfile (Articulation& art, SamplingProfile profile)
+std::string normalizeSamplingProfileName (const std::string& name)
 {
-    if (profile == SamplingProfile::Full)
-        return;
+    const std::string trimmed = juce::String (name).trim().toStdString();
+    if (trimmed.empty())
+        return "full";
+    const std::string lower = toLowerAscii (trimmed);
+    if (lower == "full" || lower == "balanced" || lower == "survey")
+        return lower;
+    return trimmed;
+}
 
-    // Fast-pass survey grid:
-    // 1. Velocities: 2–3 points (default { 40, 110 } if unset; downsample if > 3).
-    if (! art.velocitiesOverride.has_value() || art.velocitiesOverride->empty())
+bool validateSamplingProfileConfig (const SamplingProfileConfig& cfg,
+                                    const std::string&           label,
+                                    std::vector<std::string>&    outErrors)
+{
+    bool ok = true;
+    if (cfg.targetNotes != 0 && cfg.targetNotes < 2)
     {
-        art.velocitiesOverride = std::vector<int> { 40, 110 };
+        ok = false;
+        outErrors.push_back (label + ": target_notes must be 0 or >= 2 (got "
+                             + std::to_string (cfg.targetNotes) + ")");
     }
-    else if (art.velocitiesOverride->size() > 3)
+    if (cfg.noteStep < 0)
     {
-        const auto& v = *art.velocitiesOverride;
-        art.velocitiesOverride = std::vector<int> {
-            v.front(),
-            v[v.size() / 2],
-            v.back()
-        };
+        ok = false;
+        outErrors.push_back (label + ": note_step must be >= 0 (got "
+                             + std::to_string (cfg.noteStep) + ")");
+    }
+    if (cfg.maxRepetitions < 0)
+    {
+        ok = false;
+        outErrors.push_back (label + ": max_repetitions must be >= 0 (got "
+                             + std::to_string (cfg.maxRepetitions) + ")");
+    }
+    for (const int v : cfg.velocities)
+    {
+        if (v < 1 || v > 127)
+        {
+            ok = false;
+            outErrors.push_back (label + ": velocity must be in 1..127 (got "
+                                 + std::to_string (v) + ")");
+            break;
+        }
+    }
+    for (const int v : cfg.cc1)
+    {
+        if (v < -1 || v > 127)
+        {
+            ok = false;
+            outErrors.push_back (label + ": cc1 must be in -1..127 (got "
+                                 + std::to_string (v) + ")");
+            break;
+        }
+    }
+    for (const int v : cfg.cc11)
+    {
+        if (v < -1 || v > 127)
+        {
+            ok = false;
+            outErrors.push_back (label + ": cc11 must be in -1..127 (got "
+                                 + std::to_string (v) + ")");
+            break;
+        }
+    }
+    for (const int iv : cfg.legatoIntervals)
+    {
+        if (iv < 1 || iv > 24)
+        {
+            ok = false;
+            outErrors.push_back (label + ": legato_intervals must be in 1..24 (got "
+                                 + std::to_string (iv) + ")");
+            break;
+        }
+    }
+    return ok;
+}
+
+void applySamplingProfileConfig (Articulation&                art,
+                                 const SamplingProfileConfig& cfg,
+                                 bool                         cc1Locked,
+                                 bool                         cc11Locked)
+{
+    if (! cfg.velocities.empty())
+        art.velocitiesOverride = cfg.velocities;
+
+    if (! cc1Locked && ! cfg.cc1.empty())
+        art.cc1Override = cfg.cc1;
+
+    if (! cc11Locked && ! cfg.cc11.empty())
+        art.cc11Override = cfg.cc11;
+
+    if (cfg.targetNotes >= 2)
+    {
+        const int span = std::max (0, art.range.high - art.range.low);
+        art.range.step = (span > 0) ? std::max (1, span / (cfg.targetNotes - 1)) : 1;
+    }
+    else if (cfg.noteStep > 0)
+    {
+        art.range.step = cfg.noteStep;
     }
 
-    // 2. Notes across range: ~3 notes spanning [low, high].
-    const int span = std::max (0, art.range.high - art.range.low);
-    if (span > 0)
-        art.range.step = std::max (1, span / 2);
+    if (cfg.maxRepetitions > 0)
+    {
+        if (! art.repetitionsOverride.has_value())
+            art.repetitionsOverride = cfg.maxRepetitions;
+        else
+            art.repetitionsOverride = std::clamp (*art.repetitionsOverride, 1, cfg.maxRepetitions);
+    }
+
+    if (cfg.warmupRepetitions >= 0)
+        art.warmupRepetitionsOverride = cfg.warmupRepetitions;
+
+    if (art.type == ArticulationType::Legato && art.legato.has_value())
+    {
+        if (! cfg.legatoIntervals.empty())
+            art.legato->intervals = cfg.legatoIntervals;
+        if (! cfg.legatoDirections.empty())
+            art.legato->directions = cfg.legatoDirections;
+    }
+}
+
+void resetArticulationToProfile (Articulation&                art,
+                                 const SamplingProfileConfig& cfg,
+                                 const BatchInstrument&       inst,
+                                 bool                         cc1Locked,
+                                 bool                         cc11Locked)
+{
+    art.velocitiesOverride.reset();
+    if (cc1Locked)
+        art.cc1Override = std::vector<int> { -1 };
     else
-        art.range.step = 1;
+        art.cc1Override.reset();
 
-    // 3. Repetitions: cap to 2–3 RR repeats (2 by default when unset).
-    if (! art.repetitionsOverride.has_value())
-        art.repetitionsOverride = 2;
+    if (cc11Locked)
+        art.cc11Override = std::vector<int> { -1 };
     else
-        art.repetitionsOverride = std::clamp (*art.repetitionsOverride, 1, 3);
+        art.cc11Override.reset();
 
-    // 4. Warmup repetitions: cap to at most 1.
-    if (! art.warmupRepetitionsOverride.has_value() || *art.warmupRepetitionsOverride > 1)
-        art.warmupRepetitionsOverride = 1;
+    art.repetitionsOverride.reset();
+    art.warmupRepetitionsOverride.reset();
+    art.range.step = 3;
 
-    // 5. Legato intervals: keep at most 2 representative intervals.
-    if (art.legato.has_value() && art.legato->intervals.size() > 2)
+    if (art.type == ArticulationType::Legato && art.legato.has_value())
     {
-        const auto& iv = art.legato->intervals;
-        art.legato->intervals = std::vector<int> { iv.front(), iv.back() };
+        const LegatoConfig defLeg;
+        art.legato->intervals  = defLeg.intervals;
+        art.legato->directions = defLeg.directions;
     }
+
+    applySamplingProfileConfig (art, cfg, cc1Locked, cc11Locked);
+
+    if (! inst.velocities.empty())
+        art.velocitiesOverride = inst.velocities;
+    if (! cc1Locked && ! inst.cc1.empty())
+        art.cc1Override = inst.cc1;
+    if (! cc11Locked && ! inst.cc11.empty())
+        art.cc11Override = inst.cc11;
+    if (inst.stepOverride > 0)
+        art.range.step = inst.stepOverride;
+}
+
+std::optional<SamplingProfileConfig> resolveSamplingProfile (
+    const BatchPlan&                                    plan,
+    const std::string&                                  name,
+    const std::map<std::string, SamplingProfileConfig>* userProfiles)
+{
+    const std::string norm = normalizeSamplingProfileName (name);
+
+    if (const auto it = plan.profiles.find (norm); it != plan.profiles.end())
+        return it->second;
+
+    if (userProfiles != nullptr)
+    {
+        if (const auto it = userProfiles->find (norm); it != userProfiles->end())
+            return it->second;
+    }
+
+    return getBuiltInSamplingProfile (norm);
+}
+
+juce::File defaultUserProfilesFile()
+{
+#if JUCE_MAC
+    return juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+        .getChildFile ("Library/VSTDelayEstimator/profiles.yaml");
+#else
+    return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+        .getChildFile ("VSTDelayEstimator/profiles.yaml");
+#endif
+}
+
+std::map<std::string, SamplingProfileConfig> loadUserSamplingProfiles (const juce::File& file)
+{
+    std::map<std::string, SamplingProfileConfig> result;
+    if (! file.existsAsFile())
+        return result;
+
+    try
+    {
+        const auto root = io::YamlIO::load (file);
+        if (! root || ! root.IsMap())
+            return result;
+
+        const YAML::Node profNode = (root["profiles"] && root["profiles"].IsMap())
+                                        ? root["profiles"]
+                                        : root;
+        for (const auto& kv : profNode)
+        {
+            if (! kv.first.IsScalar() || ! kv.second.IsMap())
+                continue;
+            const std::string key = juce::String (kv.first.as<std::string>()).trim().toStdString();
+            if (key.empty() || isBuiltInSamplingProfile (key))
+                continue;
+            result[key] = kv.second.as<SamplingProfileConfig>();
+        }
+    }
+    catch (...)
+    {
+        // Return any profiles decoded before error (or empty on malformed file).
+    }
+    return result;
+}
+
+void saveUserSamplingProfiles (const std::map<std::string, SamplingProfileConfig>& profiles,
+                               const juce::File&                                   file)
+{
+    const auto parent = file.getParentDirectory();
+    if (! parent.exists())
+        parent.createDirectory();
+
+    YAML::Node root (YAML::NodeType::Map);
+    root["schema_version"] = 1;
+    YAML::Node profs (YAML::NodeType::Map);
+    for (const auto& [name, cfg] : profiles)
+    {
+        if (! name.empty() && ! isBuiltInSamplingProfile (name))
+            profs[name] = cfg;
+    }
+    root["profiles"] = profs;
+    io::YamlIO::saveAtomic (file, root);
 }
 
 bool matchesArticulationFilters (const std::string&              name,
@@ -240,6 +470,19 @@ BatchPlanValidation validateBatchPlan (const BatchPlan& plan)
     {
         result.ok = false;
         result.errors.push_back ("default_timeout_min must be > 0");
+    }
+
+    for (const auto& [profName, profCfg] : plan.profiles)
+    {
+        if (profName.empty())
+        {
+            result.ok = false;
+            result.errors.push_back ("profiles: profile name must not be empty");
+            continue;
+        }
+        const std::string profLabel = "profile '" + profName + "'";
+        if (! validateSamplingProfileConfig (profCfg, profLabel, result.errors))
+            result.ok = false;
     }
 
     if (plan.instruments.empty())
@@ -312,6 +555,13 @@ BatchPlanValidation validateBatchPlan (const BatchPlan& plan)
                                          + std::to_string (v) + ")");
                 break;
             }
+        }
+
+        const std::string profName = normalizeSamplingProfileName (inst.samplingProfile);
+        if (! resolveSamplingProfile (plan, profName).has_value())
+        {
+            result.ok = false;
+            result.errors.push_back (label + ": unknown sampling_profile '" + profName + "'");
         }
 
         if (inst.loader == BatchLoaderType::NeedsManualPrep
@@ -387,7 +637,173 @@ using vstdelayest::schemas::BatchInstrument;
 using vstdelayest::schemas::BatchItemStatus;
 using vstdelayest::schemas::BatchLoaderType;
 using vstdelayest::schemas::BatchPlan;
-using vstdelayest::schemas::SamplingProfile;
+using vstdelayest::schemas::LegatoDirection;
+using vstdelayest::schemas::SamplingProfileConfig;
+
+Node convert<SamplingProfileConfig>::encode (const SamplingProfileConfig& rhs)
+{
+    Node node (NodeType::Map);
+    if (rhs.targetNotes != 0)
+        node["target_notes"] = rhs.targetNotes;
+    if (rhs.noteStep != 0)
+        node["note_step"] = rhs.noteStep;
+
+    if (! rhs.velocities.empty())
+    {
+        Node seq (NodeType::Sequence);
+        seq.SetStyle (EmitterStyle::Flow);
+        for (const int v : rhs.velocities)
+            seq.push_back (v);
+        node["velocities"] = seq;
+    }
+    if (! rhs.cc1.empty())
+    {
+        Node seq (NodeType::Sequence);
+        seq.SetStyle (EmitterStyle::Flow);
+        for (const int v : rhs.cc1)
+            seq.push_back (v);
+        node["cc1"] = seq;
+    }
+    if (! rhs.cc11.empty())
+    {
+        Node seq (NodeType::Sequence);
+        seq.SetStyle (EmitterStyle::Flow);
+        for (const int v : rhs.cc11)
+            seq.push_back (v);
+        node["cc11"] = seq;
+    }
+    if (rhs.maxRepetitions != 0)
+        node["max_repetitions"] = rhs.maxRepetitions;
+    if (rhs.warmupRepetitions >= 0)
+        node["warmup_repetitions"] = rhs.warmupRepetitions;
+
+    if (! rhs.legatoIntervals.empty())
+    {
+        Node seq (NodeType::Sequence);
+        seq.SetStyle (EmitterStyle::Flow);
+        for (const int iv : rhs.legatoIntervals)
+            seq.push_back (iv);
+        node["legato_intervals"] = seq;
+    }
+    if (! rhs.legatoDirections.empty())
+    {
+        Node seq (NodeType::Sequence);
+        seq.SetStyle (EmitterStyle::Flow);
+        for (const auto d : rhs.legatoDirections)
+            seq.push_back (std::string (vstdelayest::schemas::toString (d)));
+        node["legato_directions"] = seq;
+    }
+
+    return node;
+}
+
+bool convert<SamplingProfileConfig>::decode (const Node& node, SamplingProfileConfig& rhs)
+{
+    if (! node.IsMap())
+        return false;
+
+    rhs = {};
+
+    auto present = [&] (const char* key) -> Node
+    {
+        auto n = node[key];
+        return (n && ! n.IsNull()) ? n : Node (NodeType::Undefined);
+    };
+
+    if (const auto n = present ("target_notes"))
+    {
+        const int v = n.as<int>();
+        if (v != 0 && v < 2)
+            return false;
+        rhs.targetNotes = v;
+    }
+    if (const auto n = present ("note_step"))
+    {
+        const int v = n.as<int>();
+        if (v < 0)
+            return false;
+        rhs.noteStep = v;
+    }
+
+    if (const auto vels = present ("velocities"))
+    {
+        if (! vels.IsSequence())
+            return false;
+        rhs.velocities.reserve (vels.size());
+        for (const auto& item : vels)
+        {
+            const int v = item.as<int>();
+            if (v < 1 || v > 127)
+                return false;
+            rhs.velocities.push_back (v);
+        }
+    }
+    if (const auto cc1s = present ("cc1"))
+    {
+        if (! cc1s.IsSequence())
+            return false;
+        rhs.cc1.reserve (cc1s.size());
+        for (const auto& item : cc1s)
+        {
+            const int v = item.as<int>();
+            if (v < -1 || v > 127)
+                return false;
+            rhs.cc1.push_back (v);
+        }
+    }
+    if (const auto cc11s = present ("cc11"))
+    {
+        if (! cc11s.IsSequence())
+            return false;
+        rhs.cc11.reserve (cc11s.size());
+        for (const auto& item : cc11s)
+        {
+            const int v = item.as<int>();
+            if (v < -1 || v > 127)
+                return false;
+            rhs.cc11.push_back (v);
+        }
+    }
+
+    if (const auto n = present ("max_repetitions"))
+    {
+        const int v = n.as<int>();
+        if (v < 0)
+            return false;
+        rhs.maxRepetitions = v;
+    }
+    if (const auto n = present ("warmup_repetitions"))
+        rhs.warmupRepetitions = n.as<int>();
+
+    if (const auto ivs = present ("legato_intervals"))
+    {
+        if (! ivs.IsSequence())
+            return false;
+        rhs.legatoIntervals.reserve (ivs.size());
+        for (const auto& item : ivs)
+        {
+            const int iv = item.as<int>();
+            if (iv < 1 || iv > 24)
+                return false;
+            rhs.legatoIntervals.push_back (iv);
+        }
+    }
+    if (const auto dirs = present ("legato_directions"))
+    {
+        if (! dirs.IsSequence())
+            return false;
+        rhs.legatoDirections.reserve (dirs.size());
+        for (const auto& item : dirs)
+        {
+            const auto parsed = vstdelayest::schemas::legatoDirectionFromString (item.as<std::string>());
+            if (! parsed.has_value())
+                return false;
+            rhs.legatoDirections.push_back (*parsed);
+        }
+    }
+
+    return true;
+}
 
 Node convert<BatchInstrument>::encode (const BatchInstrument& rhs)
 {
@@ -452,7 +868,9 @@ Node convert<BatchInstrument>::encode (const BatchInstrument& rhs)
     if (rhs.stepOverride != 0)
         node["step_override"] = rhs.stepOverride;
 
-    node["sampling_profile"]   = std::string (vstdelayest::schemas::toString (rhs.samplingProfile));
+    node["sampling_profile"]   = rhs.samplingProfile.empty()
+                                     ? std::string ("full")
+                                     : rhs.samplingProfile;
     node["probe_range"]        = rhs.probeRange;
     node["probe_round_robins"] = rhs.probeRoundRobins;
     node["probe_dynamics"]     = rhs.probeDynamics;
@@ -555,12 +973,7 @@ bool convert<BatchInstrument>::decode (const Node& node, BatchInstrument& rhs)
         rhs.stepOverride = n.as<int>();
 
     if (const auto n = present ("sampling_profile"))
-    {
-        const auto parsed = vstdelayest::schemas::samplingProfileFromString (n.as<std::string>());
-        if (! parsed.has_value())
-            return false;
-        rhs.samplingProfile = *parsed;
-    }
+        rhs.samplingProfile = vstdelayest::schemas::normalizeSamplingProfileName (n.as<std::string>());
 
     if (const auto n = present ("probe_range"))        rhs.probeRange       = n.as<bool>();
     if (const auto n = present ("probe_round_robins")) rhs.probeRoundRobins = n.as<bool>();
@@ -582,6 +995,14 @@ Node convert<BatchPlan>::encode (const BatchPlan& rhs)
     if (! rhs.name.empty())       node["name"]        = rhs.name;
     if (! rhs.outputRoot.empty()) node["output_root"] = rhs.outputRoot;
     node["default_timeout_min"] = rhs.defaultTimeoutMin;
+
+    if (! rhs.profiles.empty())
+    {
+        Node profs (NodeType::Map);
+        for (const auto& [name, cfg] : rhs.profiles)
+            profs[name] = cfg;
+        node["profiles"] = profs;
+    }
 
     Node items (NodeType::Sequence);
     for (const auto& inst : rhs.instruments)
@@ -608,6 +1029,19 @@ bool convert<BatchPlan>::decode (const Node& node, BatchPlan& rhs)
     if (const auto n = present ("name"))                rhs.name              = n.as<std::string>();
     if (const auto n = present ("output_root"))         rhs.outputRoot        = n.as<std::string>();
     if (const auto n = present ("default_timeout_min")) rhs.defaultTimeoutMin = n.as<int>();
+
+    if (const auto profs = present ("profiles"))
+    {
+        if (! profs.IsMap())
+            return false;
+        for (const auto& kv : profs)
+        {
+            if (! kv.first.IsScalar())
+                return false;
+            const std::string key = kv.first.as<std::string>();
+            rhs.profiles[key] = kv.second.as<SamplingProfileConfig>();
+        }
+    }
 
     if (const auto items = present ("instruments"))
     {

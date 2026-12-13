@@ -89,6 +89,8 @@ private:
     void handleShowAllToggled();
     void handlePriorityChanged();
     void handleSamplingProfileChanged();
+    void launchManageProfilesDialog();
+    void refreshProfileCombo();
     void handleCc1OffForShortsToggled();
     void commitArticulationFilters();
     void handlePreviousClicked();
@@ -148,7 +150,9 @@ private:
     juce::ComboBox                          priorityCombo;
     juce::Label                             profileLabel;
     juce::ComboBox                          profileCombo;
+    juce::TextButton                        editProfilesButton;
     juce::ToggleButton                      cc1OffShortsToggle { "Disable CC1 on Shorts" };
+    std::vector<std::string>                profileComboNames;
 
     juce::Label                             includeFilterLabel;
     juce::TextEditor                        includeFilterEditor;

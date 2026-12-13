@@ -110,6 +110,565 @@ std::vector<std::string> parseFilterList (const juce::String& text)
     return out;
 }
 
+juce::String profileDisplayName (const std::string& name)
+{
+    const auto norm = schemas::normalizeSamplingProfileName (name);
+    if (norm == "full")     return "Full";
+    if (norm == "balanced") return "Balanced";
+    if (norm == "survey")   return "Survey (fast)";
+    return juce::String (name);
+}
+
+juce::String formatIntList (const std::vector<int>& values)
+{
+    juce::StringArray parts;
+    for (const int v : values)
+        parts.add (juce::String (v));
+    return parts.joinIntoString (", ");
+}
+
+bool parseIntList (const juce::String& text,
+                   std::vector<int>&   outValues,
+                   std::string&        outError,
+                   const char*         fieldName)
+{
+    outValues.clear();
+    if (text.trim().isEmpty())
+        return true;
+
+    juce::StringArray tokens;
+    tokens.addTokens (text, ",", "");
+    for (const auto& rawTok : tokens)
+    {
+        const auto tok = rawTok.trim();
+        if (tok.isEmpty())
+            continue;
+        std::size_t pos = 0;
+        try
+        {
+            const int v = std::stoi (tok.toStdString(), &pos);
+            if (pos != static_cast<std::size_t> (tok.length()))
+            {
+                outError = std::string (fieldName) + ": invalid integer '" + tok.toStdString() + "'";
+                return false;
+            }
+            outValues.push_back (v);
+        }
+        catch (...)
+        {
+            outError = std::string (fieldName) + ": invalid integer '" + tok.toStdString() + "'";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool parseSingleInt (const juce::String& text,
+                     int                 defaultValue,
+                     int&                outValue,
+                     std::string&        outError,
+                     const char*         fieldName)
+{
+    const auto tok = text.trim();
+    if (tok.isEmpty())
+    {
+        outValue = defaultValue;
+        return true;
+    }
+    std::size_t pos = 0;
+    try
+    {
+        const int v = std::stoi (tok.toStdString(), &pos);
+        if (pos != static_cast<std::size_t> (tok.length()))
+        {
+            outError = std::string (fieldName) + ": invalid integer '" + tok.toStdString() + "'";
+            return false;
+        }
+        outValue = v;
+        return true;
+    }
+    catch (...)
+    {
+        outError = std::string (fieldName) + ": invalid integer '" + tok.toStdString() + "'";
+        return false;
+    }
+}
+
+juce::String estimateProfileCellsText (const schemas::SamplingProfileConfig& cfg)
+{
+    constexpr int kRefSpan = 36;  // 3-octave reference range
+    const int notes = cfg.targetNotes >= 2
+                          ? cfg.targetNotes
+                          : (1 + kRefSpan / std::max (1, cfg.noteStep > 0 ? cfg.noteStep : 3));
+    const int vels    = cfg.velocities.empty()       ? 3 : static_cast<int> (cfg.velocities.size());
+    const int cc1     = cfg.cc1.empty()              ? 1 : static_cast<int> (cfg.cc1.size());
+    const int cc11    = cfg.cc11.empty()             ? 1 : static_cast<int> (cfg.cc11.size());
+    const int reps    = cfg.maxRepetitions > 0       ? cfg.maxRepetitions : 6;
+    const int legIvs  = cfg.legatoIntervals.empty()  ? 4 : static_cast<int> (cfg.legatoIntervals.size());
+    const int legDirs = cfg.legatoDirections.empty() ? 2 : static_cast<int> (cfg.legatoDirections.size());
+
+    const int sustainCells = notes * vels * cc1 * cc11 * reps;
+    const int legatoCells  = sustainCells * legIvs * legDirs;
+
+    return "Est. cells / articulation (3-oct): ~"
+           + juce::String (sustainCells) + " Short/Sustain"
+           + app::utf8 (u8"  ·  ~")
+           + juce::String (legatoCells) + " Legato";
+}
+
+/** Compact modal dialog for inspecting built-in sampling profiles and creating,
+ *  duplicating, editing, or deleting custom sampling profiles. */
+class ManageProfilesDialog final : public juce::Component,
+                                   private juce::ListBoxModel
+{
+public:
+    ManageProfilesDialog (project::CaptureSprintSession& sessionRef,
+                          std::string                    initialProfile,
+                          std::function<void()>          onChangedCb)
+        : session (sessionRef),
+          onChanged (std::move (onChangedCb))
+    {
+        listHeaderLabel.setColour (juce::Label::textColourId, theme::text());
+        listHeaderLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        listHeaderLabel.setText ("Sampling Profiles", juce::dontSendNotification);
+        addAndMakeVisible (listHeaderLabel);
+
+        profileList.setColour (juce::ListBox::backgroundColourId, theme::surface());
+        profileList.setColour (juce::ListBox::outlineColourId,    theme::border());
+        profileList.setOutlineThickness (1);
+        profileList.setRowHeight (26);
+        addAndMakeVisible (profileList);
+
+        auto styleLbl = [] (juce::Label& l, const juce::String& text)
+        {
+            l.setColour (juce::Label::textColourId, theme::text());
+            l.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            l.setText (text, juce::dontSendNotification);
+        };
+        styleLbl (nameLabel,       "Name");
+        styleLbl (targetNotesLbl,  "Target Notes (0 = step)");
+        styleLbl (noteStepLbl,     "Note Step (semitones)");
+        styleLbl (velocitiesLbl,   "Velocities (1..127)");
+        styleLbl (cc1Lbl,          "CC1 Values (-1..127)");
+        styleLbl (cc11Lbl,         "CC11 Values (-1..127)");
+        styleLbl (maxRepsLbl,      "Max Repetitions (0 = auto)");
+        styleLbl (warmupRepsLbl,   "Warmup Reps (-1 = default)");
+        styleLbl (legIntervalsLbl, "Legato Intervals (1..24)");
+        styleLbl (legDirsLbl,      "Legato Directions");
+
+        for (auto* l : { &nameLabel, &targetNotesLbl, &noteStepLbl, &velocitiesLbl,
+                         &cc1Lbl, &cc11Lbl, &maxRepsLbl, &warmupRepsLbl,
+                         &legIntervalsLbl, &legDirsLbl })
+        {
+            addAndMakeVisible (*l);
+        }
+
+        juce::Component::SafePointer<ManageProfilesDialog> safeSelf (this);
+        auto styleEd = [this, safeSelf] (juce::TextEditor& ed, const juce::String& placeholder)
+        {
+            ed.setMultiLine (false);
+            ed.setColour (juce::TextEditor::backgroundColourId, theme::surface());
+            ed.setColour (juce::TextEditor::textColourId,       theme::text());
+            ed.setColour (juce::TextEditor::outlineColourId,    theme::border());
+            ed.setFont (juce::FontOptions (12.5f));
+            ed.setTextToShowWhenEmpty (placeholder, theme::textDim());
+            ed.onTextChange = [safeSelf]
+            {
+                if (safeSelf != nullptr && ! safeSelf->syncingForm)
+                    safeSelf->updateLiveEstimate();
+            };
+            addAndMakeVisible (ed);
+        };
+
+        styleEd (nameEditor,       "e.g. strings_fast");
+        styleEd (targetNotesEd,    "0");
+        styleEd (noteStepEd,       "3");
+        styleEd (velocitiesEd,     "default (40, 80, 110)");
+        styleEd (cc1Ed,            "default (80)");
+        styleEd (cc11Ed,           "default (127)");
+        styleEd (maxRepsEd,        "0");
+        styleEd (warmupRepsEd,     "-1");
+        styleEd (legIntervalsEd,   "default (2, 5, 7, 12)");
+
+        legDirsCombo.addItem ("Up & Down", 1);
+        legDirsCombo.addItem ("Up",        2);
+        legDirsCombo.addItem ("Down",      3);
+        legDirsCombo.setSelectedId (1, juce::dontSendNotification);
+        legDirsCombo.onChange = [safeSelf]
+        {
+            if (safeSelf != nullptr && ! safeSelf->syncingForm)
+                safeSelf->updateLiveEstimate();
+        };
+        addAndMakeVisible (legDirsCombo);
+
+        estimateLabel.setColour (juce::Label::textColourId, theme::accent());
+        estimateLabel.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        addAndMakeVisible (estimateLabel);
+
+        statusLabel.setColour (juce::Label::textColourId, theme::textDim());
+        statusLabel.setFont (juce::FontOptions (12.0f));
+        addAndMakeVisible (statusLabel);
+
+        saveButton.onClick = [safeSelf]
+        {
+            if (safeSelf != nullptr)
+                safeSelf->handleSave();
+        };
+        duplicateButton.onClick = [safeSelf]
+        {
+            if (safeSelf != nullptr)
+                safeSelf->handleDuplicate();
+        };
+        deleteButton.onClick = [safeSelf]
+        {
+            if (safeSelf != nullptr)
+                safeSelf->handleDelete();
+        };
+        closeButton.onClick = [safeSelf]
+        {
+            if (safeSelf != nullptr)
+                safeSelf->closeModal();
+        };
+
+        addAndMakeVisible (saveButton);
+        addAndMakeVisible (duplicateButton);
+        addAndMakeVisible (deleteButton);
+        addAndMakeVisible (closeButton);
+
+        reloadProfileList (initialProfile);
+        setSize (660, 468);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (theme::bg());
+    }
+
+    void resized() override
+    {
+        auto b = getLocalBounds().reduced (16);
+
+        // Footer buttons
+        auto footer = b.removeFromBottom (32);
+        closeButton.setBounds (footer.removeFromRight (84));
+        footer.removeFromRight (8);
+        deleteButton.setBounds (footer.removeFromRight (82));
+        footer.removeFromRight (8);
+        duplicateButton.setBounds (footer.removeFromRight (92));
+        footer.removeFromRight (8);
+        saveButton.setBounds (footer.removeFromRight (106));
+        b.removeFromBottom (10);
+
+        // Left list
+        auto left = b.removeFromLeft (188);
+        listHeaderLabel.setBounds (left.removeFromTop (20));
+        left.removeFromTop (6);
+        profileList.setBounds (left);
+        b.removeFromLeft (16);
+
+        // Right form
+        auto right = b;
+        auto layoutSingle = [&right] (juce::Label& l, juce::Component& c)
+        {
+            l.setBounds (right.removeFromTop (16));
+            right.removeFromTop (2);
+            c.setBounds (right.removeFromTop (26));
+            right.removeFromTop (8);
+        };
+        auto layoutPair = [&right] (juce::Label& l1, juce::Component& c1,
+                                    juce::Label& l2, juce::Component& c2)
+        {
+            auto lblRow = right.removeFromTop (16);
+            const int halfW = (lblRow.getWidth() - 10) / 2;
+            l1.setBounds (lblRow.removeFromLeft (halfW));
+            lblRow.removeFromLeft (10);
+            l2.setBounds (lblRow);
+            right.removeFromTop (2);
+
+            auto edRow = right.removeFromTop (26);
+            c1.setBounds (edRow.removeFromLeft (halfW));
+            edRow.removeFromLeft (10);
+            c2.setBounds (edRow);
+            right.removeFromTop (8);
+        };
+
+        layoutSingle (nameLabel, nameEditor);
+        layoutPair   (targetNotesLbl, targetNotesEd, noteStepLbl, noteStepEd);
+        layoutSingle (velocitiesLbl, velocitiesEd);
+        layoutPair   (cc1Lbl, cc1Ed, cc11Lbl, cc11Ed);
+        layoutPair   (maxRepsLbl, maxRepsEd, warmupRepsLbl, warmupRepsEd);
+        layoutPair   (legIntervalsLbl, legIntervalsEd, legDirsLbl, legDirsCombo);
+
+        estimateLabel.setBounds (right.removeFromTop (20));
+        right.removeFromTop (4);
+        statusLabel.setBounds (right.removeFromTop (22));
+    }
+
+private:
+    int getNumRows() override
+    {
+        return static_cast<int> (profileNames.size());
+    }
+
+    void paintListBoxItem (int rowNumber, juce::Graphics& g,
+                           int width, int height, bool rowIsSelected) override
+    {
+        if (rowNumber < 0 || static_cast<std::size_t> (rowNumber) >= profileNames.size())
+            return;
+
+        const auto& name    = profileNames[static_cast<std::size_t> (rowNumber)];
+        const bool  builtIn = schemas::isBuiltInSamplingProfile (name);
+
+        g.fillAll (rowIsSelected ? theme::surfaceHi() : theme::surface());
+        g.setColour (theme::border());
+        g.fillRect (0, height - 1, width, 1);
+
+        g.setFont (juce::FontOptions (12.5f, rowIsSelected ? juce::Font::bold : juce::Font::plain));
+        g.setColour (theme::text());
+        g.drawText (profileDisplayName (name), 8, 0, width - (builtIn ? 62 : 16), height,
+                    juce::Justification::centredLeft, true);
+
+        if (builtIn)
+        {
+            g.setFont (juce::FontOptions (10.5f));
+            g.setColour (theme::textDim());
+            g.drawText ("built-in", width - 56, 0, 50, height,
+                        juce::Justification::centredRight, false);
+        }
+    }
+
+    void selectedRowsChanged (int lastRowSelected) override
+    {
+        if (syncingList)
+            return;
+        if (lastRowSelected >= 0 && static_cast<std::size_t> (lastRowSelected) < profileNames.size())
+            loadProfileIntoForm (profileNames[static_cast<std::size_t> (lastRowSelected)]);
+    }
+
+    void reloadProfileList (const std::string& selectName)
+    {
+        profileNames = session.availableProfileNames();
+        syncingList = true;
+        profileList.updateContent();
+
+        int targetRow = 0;
+        const auto normTarget = schemas::normalizeSamplingProfileName (selectName);
+        for (std::size_t i = 0; i < profileNames.size(); ++i)
+        {
+            if (profileNames[i] == normTarget || profileNames[i] == selectName)
+            {
+                targetRow = static_cast<int> (i);
+                break;
+            }
+        }
+        profileList.selectRow (targetRow);
+        profileList.repaint();
+        syncingList = false;
+
+        if (! profileNames.empty())
+            loadProfileIntoForm (profileNames[static_cast<std::size_t> (targetRow)]);
+    }
+
+    void loadProfileIntoForm (const std::string& name)
+    {
+        selectedName = name;
+        const bool builtIn = schemas::isBuiltInSamplingProfile (name);
+        const auto cfg = session.getProfileConfig (name)
+                             .value_or (*schemas::getBuiltInSamplingProfile ("full"));
+
+        syncingForm = true;
+        nameEditor.setText (juce::String (name), false);
+        targetNotesEd.setText (juce::String (cfg.targetNotes), false);
+        noteStepEd.setText (juce::String (cfg.noteStep), false);
+        velocitiesEd.setText (formatIntList (cfg.velocities), false);
+        cc1Ed.setText (formatIntList (cfg.cc1), false);
+        cc11Ed.setText (formatIntList (cfg.cc11), false);
+        maxRepsEd.setText (juce::String (cfg.maxRepetitions), false);
+        warmupRepsEd.setText (juce::String (cfg.warmupRepetitions), false);
+        legIntervalsEd.setText (formatIntList (cfg.legatoIntervals), false);
+
+        if (cfg.legatoDirections.size() == 1 && cfg.legatoDirections[0] == schemas::LegatoDirection::Up)
+            legDirsCombo.setSelectedId (2, juce::dontSendNotification);
+        else if (cfg.legatoDirections.size() == 1 && cfg.legatoDirections[0] == schemas::LegatoDirection::Down)
+            legDirsCombo.setSelectedId (3, juce::dontSendNotification);
+        else
+            legDirsCombo.setSelectedId (1, juce::dontSendNotification);
+        syncingForm = false;
+
+        const bool editable = ! builtIn;
+        for (auto* ed : { &nameEditor, &targetNotesEd, &noteStepEd, &velocitiesEd,
+                          &cc1Ed, &cc11Ed, &maxRepsEd, &warmupRepsEd, &legIntervalsEd })
+        {
+            ed->setReadOnly (! editable);
+            ed->setAlpha (editable ? 1.0f : 0.72f);
+        }
+        legDirsCombo.setEnabled (editable);
+        saveButton.setEnabled (editable);
+        deleteButton.setEnabled (editable);
+        duplicateButton.setEnabled (true);
+
+        estimateLabel.setText (estimateProfileCellsText (cfg), juce::dontSendNotification);
+        setStatus (builtIn ? "Built-in profile (read-only). Click Duplicate to customize."
+                           : "Edit fields and click Save Profile.",
+                   false);
+    }
+
+    bool parseForm (schemas::SamplingProfileConfig& outCfg, std::string& outError) const
+    {
+        outCfg = {};
+        if (! parseSingleInt (targetNotesEd.getText(), 0, outCfg.targetNotes, outError, "Target Notes"))
+            return false;
+        if (! parseSingleInt (noteStepEd.getText(), 0, outCfg.noteStep, outError, "Note Step"))
+            return false;
+        if (! parseIntList (velocitiesEd.getText(), outCfg.velocities, outError, "Velocities"))
+            return false;
+        if (! parseIntList (cc1Ed.getText(), outCfg.cc1, outError, "CC1"))
+            return false;
+        if (! parseIntList (cc11Ed.getText(), outCfg.cc11, outError, "CC11"))
+            return false;
+        if (! parseSingleInt (maxRepsEd.getText(), 0, outCfg.maxRepetitions, outError, "Max Repetitions"))
+            return false;
+        if (! parseSingleInt (warmupRepsEd.getText(), -1, outCfg.warmupRepetitions, outError, "Warmup Reps"))
+            return false;
+        if (! parseIntList (legIntervalsEd.getText(), outCfg.legatoIntervals, outError, "Legato Intervals"))
+            return false;
+
+        switch (legDirsCombo.getSelectedId())
+        {
+            case 2:  outCfg.legatoDirections = { schemas::LegatoDirection::Up }; break;
+            case 3:  outCfg.legatoDirections = { schemas::LegatoDirection::Down }; break;
+            default: outCfg.legatoDirections = { schemas::LegatoDirection::Up, schemas::LegatoDirection::Down }; break;
+        }
+        return true;
+    }
+
+    void updateLiveEstimate()
+    {
+        schemas::SamplingProfileConfig cfg;
+        std::string err;
+        if (! parseForm (cfg, err))
+        {
+            estimateLabel.setText ("Check input: " + juce::String (err), juce::dontSendNotification);
+            return;
+        }
+        estimateLabel.setText (estimateProfileCellsText (cfg), juce::dontSendNotification);
+    }
+
+    void handleSave()
+    {
+        const std::string newName = nameEditor.getText().trim().toStdString();
+        schemas::SamplingProfileConfig cfg;
+        std::string err;
+        if (! parseForm (cfg, err))
+        {
+            setStatus (juce::String (err), true);
+            return;
+        }
+        if (! session.saveCustomProfile (newName, cfg, err))
+        {
+            setStatus (juce::String (err), true);
+            return;
+        }
+        reloadProfileList (newName);
+        setStatus ("Saved profile '" + juce::String (newName) + "'.", false);
+        if (onChanged)
+            onChanged();
+    }
+
+    void handleDuplicate()
+    {
+        const auto baseCfg = session.getProfileConfig (selectedName)
+                                 .value_or (*schemas::getBuiltInSamplingProfile ("balanced"));
+        const std::string base = selectedName.empty() ? "custom" : selectedName;
+        std::string candidate = base + "_custom";
+        int suffix = 2;
+        while (session.getProfileConfig (candidate).has_value())
+            candidate = base + "_custom_" + std::to_string (suffix++);
+
+        std::string err;
+        if (! session.saveCustomProfile (candidate, baseCfg, err))
+        {
+            setStatus (juce::String (err), true);
+            return;
+        }
+        reloadProfileList (candidate);
+        setStatus ("Created '" + juce::String (candidate) + "' — edit fields and click Save Profile.", false);
+        if (onChanged)
+            onChanged();
+    }
+
+    void handleDelete()
+    {
+        if (selectedName.empty() || schemas::isBuiltInSamplingProfile (selectedName))
+            return;
+
+        const std::string toDelete = selectedName;
+        std::string err;
+        if (! session.deleteCustomProfile (toDelete, err))
+        {
+            setStatus (juce::String (err), true);
+            return;
+        }
+        reloadProfileList ("full");
+        setStatus ("Deleted profile '" + juce::String (toDelete) + "'.", false);
+        if (onChanged)
+            onChanged();
+    }
+
+    void setStatus (const juce::String& msg, bool isError)
+    {
+        statusLabel.setColour (juce::Label::textColourId,
+                               isError ? juce::Colour (kErrorColour) : theme::textDim());
+        statusLabel.setText (msg, juce::dontSendNotification);
+    }
+
+    void closeModal()
+    {
+        if (auto* dw = findParentComponentOfClass<juce::DialogWindow>())
+            dw->exitModalState (0);
+    }
+
+    project::CaptureSprintSession& session;
+    std::function<void()>          onChanged;
+    std::vector<std::string>       profileNames;
+    std::string                    selectedName;
+    bool                           syncingList { false };
+    bool                           syncingForm { false };
+
+    juce::Label       listHeaderLabel;
+    juce::ListBox     profileList { "profiles-list", this };
+
+    juce::Label       nameLabel;
+    juce::TextEditor  nameEditor;
+    juce::Label       targetNotesLbl;
+    juce::TextEditor  targetNotesEd;
+    juce::Label       noteStepLbl;
+    juce::TextEditor  noteStepEd;
+    juce::Label       velocitiesLbl;
+    juce::TextEditor  velocitiesEd;
+    juce::Label       cc1Lbl;
+    juce::TextEditor  cc1Ed;
+    juce::Label       cc11Lbl;
+    juce::TextEditor  cc11Ed;
+    juce::Label       maxRepsLbl;
+    juce::TextEditor  maxRepsEd;
+    juce::Label       warmupRepsLbl;
+    juce::TextEditor  warmupRepsEd;
+    juce::Label       legIntervalsLbl;
+    juce::TextEditor  legIntervalsEd;
+    juce::Label       legDirsLbl;
+    juce::ComboBox    legDirsCombo;
+    juce::Label       estimateLabel;
+    juce::Label       statusLabel;
+
+    juce::TextButton  saveButton      { "Save Profile" };
+    juce::TextButton  duplicateButton { "Duplicate" };
+    juce::TextButton  deleteButton    { "Delete" };
+    juce::TextButton  closeButton     { "Close" };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ManageProfilesDialog)
+};
+
 /** Compact modal dialog for "New from Expression Maps…": lets the user choose
  *  a folder of `.expressionmap` / `.plist` files, an output root folder, and a
  *  library name to generate a fresh `batch_plan.yaml`. */
@@ -121,8 +680,10 @@ public:
                                                 std::string                  libraryName,
                                                 project::CreateSprintOptions options)>;
 
-    explicit CreateSprintFromMapsDialog (ConfirmCallback onConfirmCb)
-        : onConfirm (std::move (onConfirmCb))
+    explicit CreateSprintFromMapsDialog (std::vector<std::string> availableProfiles,
+                                         ConfirmCallback          onConfirmCb)
+        : profileNames (std::move (availableProfiles)),
+          onConfirm (std::move (onConfirmCb))
     {
         introLabel.setColour (juce::Label::textColourId, theme::textDim());
         introLabel.setFont (juce::FontOptions (13.0f));
@@ -203,8 +764,10 @@ public:
         profileLabel.setText ("Profile", juce::dontSendNotification);
         addAndMakeVisible (profileLabel);
 
-        profileCombo.addItem ("Full", 1);
-        profileCombo.addItem ("Survey (fast)", 2);
+        if (profileNames.empty())
+            profileNames = schemas::builtInSamplingProfileNames();
+        for (std::size_t i = 0; i < profileNames.size(); ++i)
+            profileCombo.addItem (profileDisplayName (profileNames[i]), static_cast<int> (i) + 1);
         profileCombo.setSelectedId (1, juce::dontSendNotification);
         addAndMakeVisible (profileCombo);
 
@@ -394,9 +957,10 @@ private:
         const auto oDir = outputDir;
         const auto lib  = libraryEditor.getText().trim().toStdString();
         project::CreateSprintOptions opts;
-        opts.samplingProfile = (profileCombo.getSelectedId() == 2)
-                                   ? schemas::SamplingProfile::Survey
-                                   : schemas::SamplingProfile::Full;
+        const int selIdx = profileCombo.getSelectedId() - 1;
+        opts.samplingProfile = (selIdx >= 0 && static_cast<std::size_t> (selIdx) < profileNames.size())
+                                   ? profileNames[static_cast<std::size_t> (selIdx)]
+                                   : std::string ("full");
         opts.cc1OffForShorts = cc1OffShortsToggle.getToggleState();
         closeModal (1);
         if (cb)
@@ -409,9 +973,10 @@ private:
             dw->exitModalState (result);
     }
 
-    juce::File      mapsDir;
-    juce::File      outputDir;
-    ConfirmCallback onConfirm;
+    juce::File               mapsDir;
+    juce::File               outputDir;
+    std::vector<std::string> profileNames;
+    ConfirmCallback          onConfirm;
 
     juce::Label      introLabel;
     juce::Label      mapsHeaderLabel;
@@ -575,16 +1140,23 @@ CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
     profileLabel.setText ("Profile", juce::dontSendNotification);
     addAndMakeVisible (profileLabel);
 
-    profileCombo.addItem ("Full",          1);
-    profileCombo.addItem ("Survey (fast)", 2);
-    profileCombo.setSelectedId (1, juce::dontSendNotification);
-    profileCombo.setTooltip ("Sampling grid density: Full = complete grid, Survey (fast) = downsampled quick pass");
+    profileCombo.setTooltip ("Sampling grid density: Full, Balanced, Survey (fast), or custom profiles");
     profileCombo.onChange = [safeSelf]
     {
         if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
             safeSelf->handleSamplingProfileChanged();
     };
     addAndMakeVisible (profileCombo);
+
+    editProfilesButton.setButtonText (app::utf8 (u8"Edit…"));
+    editProfilesButton.setTooltip ("Inspect built-in sampling profiles or create/edit custom profiles");
+    editProfilesButton.onClick = [safeSelf]
+    {
+        if (safeSelf != nullptr)
+            safeSelf->launchManageProfilesDialog();
+    };
+    addAndMakeVisible (editProfilesButton);
+    refreshProfileCombo();
 
     cc1OffShortsToggle.setColour (juce::ToggleButton::textColourId, theme::text());
     cc1OffShortsToggle.setToggleState (true, juce::dontSendNotification);
@@ -850,16 +1422,18 @@ void CaptureSprintDialog::resized()
     projectDirLabel     .setBounds (right.removeFromTop (18));
     right.removeFromTop (10);
 
-    // Settings row: Priority, Profile, Disable CC1 on Shorts
+    // Settings row: Priority, Profile, Edit…, Disable CC1 on Shorts
     auto settingsRow = right.removeFromTop (26);
-    priorityLabel.setBounds (settingsRow.removeFromLeft (48));
+    priorityLabel.setBounds (settingsRow.removeFromLeft (46));
     settingsRow.removeFromLeft (4);
-    priorityCombo.setBounds (settingsRow.removeFromLeft (116));
-    settingsRow.removeFromLeft (10);
-    profileLabel.setBounds (settingsRow.removeFromLeft (42));
+    priorityCombo.setBounds (settingsRow.removeFromLeft (104));
+    settingsRow.removeFromLeft (8);
+    profileLabel.setBounds (settingsRow.removeFromLeft (40));
     settingsRow.removeFromLeft (4);
-    profileCombo.setBounds (settingsRow.removeFromLeft (112));
-    settingsRow.removeFromLeft (10);
+    profileCombo.setBounds (settingsRow.removeFromLeft (108));
+    settingsRow.removeFromLeft (4);
+    editProfilesButton.setBounds (settingsRow.removeFromLeft (50));
+    settingsRow.removeFromLeft (8);
     cc1OffShortsToggle.setBounds (settingsRow);
     right.removeFromTop (8);
 
@@ -1127,6 +1701,7 @@ void CaptureSprintDialog::launchCreateFromMapsDialog()
 {
     juce::Component::SafePointer<CaptureSprintDialog> safeSelf (this);
     auto* content = new CreateSprintFromMapsDialog (
+        session.availableProfileNames(),
         [safeSelf] (juce::File                   mapsDir,
                     juce::File                   outputRoot,
                     std::string                  libraryName,
@@ -1186,13 +1761,58 @@ void CaptureSprintDialog::handlePriorityChanged()
     instrumentList.repaint();
 }
 
+void CaptureSprintDialog::refreshProfileCombo()
+{
+    const auto names = session.availableProfileNames();
+    if (names == profileComboNames && profileCombo.getNumItems() == static_cast<int> (names.size()))
+        return;
+
+    profileComboNames = names;
+    profileCombo.clear (juce::dontSendNotification);
+    for (std::size_t i = 0; i < profileComboNames.size(); ++i)
+    {
+        profileCombo.addItem (profileDisplayName (profileComboNames[i]),
+                              static_cast<int> (i) + 1);
+    }
+    if (profileCombo.getNumItems() > 0)
+        profileCombo.setSelectedId (1, juce::dontSendNotification);
+}
+
+void CaptureSprintDialog::launchManageProfilesDialog()
+{
+    juce::Component::SafePointer<CaptureSprintDialog> safeSelf (this);
+    const auto* inst = session.currentInstrument();
+    const std::string initialProfile = inst != nullptr ? inst->samplingProfile : std::string ("full");
+
+    auto* content = new ManageProfilesDialog (
+        session,
+        initialProfile,
+        [safeSelf]
+        {
+            if (safeSelf != nullptr)
+                safeSelf->syncUIFromSession();
+        });
+
+    juce::DialogWindow::LaunchOptions opts;
+    opts.dialogTitle                  = "Manage Sampling Profiles";
+    opts.content.setOwned (content);
+    opts.componentToCentreAround       = this;
+    opts.escapeKeyTriggersCloseButton = true;
+    opts.useNativeTitleBar             = true;
+    opts.resizable                     = false;
+    opts.dialogBackgroundColour        = theme::bg();
+    opts.launchAsync();
+}
+
 void CaptureSprintDialog::handleSamplingProfileChanged()
 {
     const auto* before = session.currentInstrument();
     const bool wasDone = (before != nullptr && before->status == schemas::BatchItemStatus::Done);
-    const auto profile = (profileCombo.getSelectedId() == 2)
-                             ? schemas::SamplingProfile::Survey
-                             : schemas::SamplingProfile::Full;
+    const int selIdx   = profileCombo.getSelectedId() - 1;
+    if (selIdx < 0 || static_cast<std::size_t> (selIdx) >= profileComboNames.size())
+        return;
+
+    const std::string profile = profileComboNames[static_cast<std::size_t> (selIdx)];
     std::string err;
     if (! session.setCurrentSamplingProfile (profile, err))
     {
@@ -1203,8 +1823,7 @@ void CaptureSprintDialog::handleSamplingProfileChanged()
 
     if (wasDone)
     {
-        setFeedback (juce::String ("Switched to ")
-                     + (profile == schemas::SamplingProfile::Full ? "Full" : "Survey")
+        setFeedback ("Switched to " + profileDisplayName (profile)
                      + app::utf8 (u8" — reset status to Pending so only this instrument re-runs."));
     }
     syncUIFromSession();
@@ -1449,12 +2068,24 @@ void CaptureSprintDialog::syncUIFromSession()
             juce::dontSendNotification);
 
         syncingInstrumentControls = true;
+        refreshProfileCombo();
         priorityCombo.setSelectedId (std::clamp (inst->priority, 1, 4), juce::dontSendNotification);
         priorityCombo.setEnabled (true);
-        profileCombo.setSelectedId (
-            inst->samplingProfile == schemas::SamplingProfile::Survey ? 2 : 1,
-            juce::dontSendNotification);
+        {
+            const std::string norm = schemas::normalizeSamplingProfileName (inst->samplingProfile);
+            int targetId = 1;
+            for (std::size_t i = 0; i < profileComboNames.size(); ++i)
+            {
+                if (profileComboNames[i] == norm || profileComboNames[i] == inst->samplingProfile)
+                {
+                    targetId = static_cast<int> (i) + 1;
+                    break;
+                }
+            }
+            profileCombo.setSelectedId (targetId, juce::dontSendNotification);
+        }
         profileCombo.setEnabled (true);
+        editProfilesButton.setEnabled (true);
         cc1OffShortsToggle.setToggleState (inst->cc1OffForShorts, juce::dontSendNotification);
         cc1OffShortsToggle.setEnabled (true);
         includeFilterEditor.setText (formatFilterList (inst->articulationInclude), false);
@@ -1485,10 +2116,12 @@ void CaptureSprintDialog::syncUIFromSession()
         projectDirLabel.setText ({}, juce::dontSendNotification);
 
         syncingInstrumentControls = true;
+        refreshProfileCombo();
         priorityCombo.setSelectedId (2, juce::dontSendNotification);
         priorityCombo.setEnabled (false);
         profileCombo.setSelectedId (1, juce::dontSendNotification);
         profileCombo.setEnabled (false);
+        editProfilesButton.setEnabled (true);
         cc1OffShortsToggle.setToggleState (true, juce::dontSendNotification);
         cc1OffShortsToggle.setEnabled (false);
         includeFilterEditor.clear();

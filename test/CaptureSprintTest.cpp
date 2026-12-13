@@ -701,7 +701,7 @@ TEST (CaptureSprintSession, CreateFromExpressionMapsAppliesSprintOptions)
 
     project::CaptureSprintSession session;
     std::string err;
-    const project::CreateSprintOptions opts { schemas::SamplingProfile::Survey, false };
+    const project::CreateSprintOptions opts { "survey", false };
     ASSERT_TRUE (session.createFromExpressionMapsFolder (
         mapsDir, outputRoot, "CSS", planFile, err, opts)) << err;
 
@@ -710,7 +710,7 @@ TEST (CaptureSprintSession, CreateFromExpressionMapsAppliesSprintOptions)
     for (const auto& inst : reloaded.instruments)
     {
         EXPECT_EQ (inst.priority,        2);
-        EXPECT_EQ (inst.samplingProfile, schemas::SamplingProfile::Survey);
+        EXPECT_EQ (inst.samplingProfile, "survey");
         EXPECT_FALSE (inst.cc1OffForShorts);
     }
 }
@@ -779,7 +779,7 @@ TEST (CaptureSprintSession, PerInstrumentSettersPersistAndTakeEffectInCapture)
     EXPECT_EQ (session.currentInstrument()->priority, 4);
     ASSERT_TRUE (session.setCurrentPriority (1, err)) << err;
 
-    ASSERT_TRUE (session.setCurrentSamplingProfile (schemas::SamplingProfile::Survey, err)) << err;
+    ASSERT_TRUE (session.setCurrentSamplingProfile ("survey", err)) << err;
     ASSERT_TRUE (session.setCurrentCc1OffForShorts (false, err)) << err;
     ASSERT_TRUE (session.setCurrentArticulationFilters (
         { " spiccato ", "legato", "" }, { "fx" }, err)) << err;
@@ -790,7 +790,7 @@ TEST (CaptureSprintSession, PerInstrumentSettersPersistAndTakeEffectInCapture)
         ASSERT_EQ (reloaded.instruments.size(), 2u);
         const auto& v = reloaded.instruments[0];
         EXPECT_EQ (v.priority, 1);
-        EXPECT_EQ (v.samplingProfile, schemas::SamplingProfile::Survey);
+        EXPECT_EQ (v.samplingProfile, "survey");
         EXPECT_FALSE (v.cc1OffForShorts);
         EXPECT_EQ (v.articulationInclude, (std::vector<std::string> { "spiccato", "legato" }));
         EXPECT_EQ (v.articulationExclude, (std::vector<std::string> { "fx" }));
@@ -947,8 +947,8 @@ TEST (CaptureSprintSession, UpgradingDoneInstrumentFromSurveyToFullResetsStatusA
     const auto planFile = tmp.child ("batch_plan.yaml");
 
     project::CreateSprintOptions opts;
-    opts.samplingProfile = schemas::SamplingProfile::Survey;
-    project::CaptureSprintSession session;
+    opts.samplingProfile = "survey";
+    project::CaptureSprintSession session (tmp.child ("user_profiles.yaml"));
     std::string err;
     ASSERT_TRUE (session.createFromExpressionMapsFolder (
         mapsDir, outRoot, "Test Strings", planFile, err, opts)) << err;
@@ -983,12 +983,12 @@ TEST (CaptureSprintSession, UpgradingDoneInstrumentFromSurveyToFullResetsStatusA
     EXPECT_TRUE (session.readyProjectDirs().empty());
 
     // Upgrade from Survey -> Full.
-    ASSERT_TRUE (session.setCurrentSamplingProfile (schemas::SamplingProfile::Full, err)) << err;
+    ASSERT_TRUE (session.setCurrentSamplingProfile ("full", err)) << err;
 
     // 1. Status is automatically reset from Done -> Pending in batch_plan.yaml,
     //    and readyProjectDirs() now includes ONLY this upgraded instrument.
     const auto reloadedPlan = schemas::loadBatchPlan (planFile);
-    EXPECT_EQ (reloadedPlan.instruments[0].samplingProfile, schemas::SamplingProfile::Full);
+    EXPECT_EQ (reloadedPlan.instruments[0].samplingProfile, "full");
     EXPECT_EQ (reloadedPlan.instruments[0].status, schemas::BatchItemStatus::Pending);
     ASSERT_EQ (session.readyProjectDirs().size(), 1u);
 
@@ -1057,4 +1057,118 @@ TEST (CaptureSprintSession, Cc1ShortsFiltersAndResetToPendingResetDoneStatus)
     session.setShowAll (true);
     ASSERT_TRUE (session.resetCurrentToPending (err)) << err;
     EXPECT_EQ (schemas::loadBatchPlan (planFile).instruments[0].status, schemas::BatchItemStatus::Pending);
+}
+
+TEST (CaptureSprintSession, BalancedAndCustomProfilesEmbedInPlanAndUpdateArticulations)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir = tmp.child ("maps_prof");
+    mapsDir.createDirectory();
+    mapsDir.getChildFile ("Violins.plist").replaceWithText (R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Name</key><string>Violins</string>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>Name</key><string>Legato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>24</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>Name</key><string>Spiccato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>26</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>)xml");
+
+    const auto outRoot          = tmp.child ("projects");
+    const auto planFile         = tmp.child ("batch_plan.yaml");
+    const auto userProfilesFile = tmp.child ("profiles.yaml");
+
+    project::CaptureSprintSession session (userProfilesFile);
+    std::string err;
+
+    // 1. Save a custom profile with cc1 + cc11 into isolated user profiles.yaml.
+    schemas::SamplingProfileConfig customCfg;
+    customCfg.targetNotes       = 4;
+    customCfg.velocities        = { 55, 105 };
+    customCfg.cc1               = { 40, 110 };
+    customCfg.cc11              = { 80, 127 };
+    customCfg.maxRepetitions    = 3;
+    customCfg.warmupRepetitions = 1;
+    customCfg.legatoIntervals   = { 2, 5 };
+    customCfg.legatoDirections  = { schemas::LegatoDirection::Up };
+
+    EXPECT_FALSE (session.saveCustomProfile ("balanced", customCfg, err));  // cannot overwrite built-in
+    ASSERT_TRUE (session.saveCustomProfile ("strings_cc", customCfg, err)) << err;
+
+    const auto names = session.availableProfileNames();
+    EXPECT_EQ (names, (std::vector<std::string> { "full", "balanced", "survey", "strings_cc" }));
+
+    // 2. Create plan with "balanced", capture, and inspect articulation YAMLs.
+    project::CreateSprintOptions opts;
+    opts.samplingProfile = "balanced";
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (
+        mapsDir, outRoot, "Strings", planFile, err, opts)) << err;
+
+    const std::string payload = "FAKE_STATE";
+    juce::MemoryBlock state (payload.data(), payload.size());
+    ASSERT_TRUE (session.captureCurrent (makeSyntheticPluginDesc(), state, 48000, 512, err)) << err;
+
+    const auto legFile  = outRoot.getChildFile ("violins/articulations/legato.yaml");
+    const auto spicFile = outRoot.getChildFile ("violins/articulations/spiccato.yaml");
+    ASSERT_TRUE (legFile.existsAsFile());
+    ASSERT_TRUE (spicFile.existsAsFile());
+
+    {
+        const auto leg = io::YamlIO::load (legFile).as<schemas::Articulation>();
+        EXPECT_EQ (leg.repetitionsOverride, std::optional<int> (4));
+        ASSERT_TRUE (leg.legato.has_value());
+        EXPECT_EQ (leg.legato->intervals, (std::vector<int> { 2, 7 }));
+    }
+
+    // 3. Switch instrument to custom profile "strings_cc": must embed into plan.profiles
+    //    and update legato.yaml (including cc1/cc11) while keeping spiccato.yaml cc1 locked (-1).
+    session.setShowAll (true);
+    ASSERT_TRUE (session.setCurrentSamplingProfile ("strings_cc", err)) << err;
+
+    const auto reloadedPlan = schemas::loadBatchPlan (planFile);
+    EXPECT_EQ (reloadedPlan.instruments[0].samplingProfile, "strings_cc");
+    ASSERT_EQ (reloadedPlan.profiles.count ("strings_cc"), 1u);
+    EXPECT_EQ (reloadedPlan.profiles.at ("strings_cc"), customCfg);
+    EXPECT_TRUE (schemas::validateBatchPlan (reloadedPlan).ok);
+
+    {
+        const auto leg  = io::YamlIO::load (legFile).as<schemas::Articulation>();
+        const auto spic = io::YamlIO::load (spicFile).as<schemas::Articulation>();
+        EXPECT_EQ (leg.cc1Override, (std::optional<std::vector<int>> { { 40, 110 } }));
+        EXPECT_EQ (leg.cc11Override, (std::optional<std::vector<int>> { { 80, 127 } }));
+        EXPECT_EQ (leg.repetitionsOverride, std::optional<int> (3));
+        EXPECT_EQ (leg.legato->directions, (std::vector<schemas::LegatoDirection> { schemas::LegatoDirection::Up }));
+        // Spiccato has cc1OffForShorts == true -> cc1Override remains {-1}
+        EXPECT_EQ (spic.cc1Override, (std::optional<std::vector<int>> { { -1 } }));
+        EXPECT_EQ (spic.cc11Override, (std::optional<std::vector<int>> { { 80, 127 } }));
+    }
+
+    // 4. Delete custom profile: rejects built-in, removes custom from plan & user file, resets instrument to "full".
+    EXPECT_FALSE (session.deleteCustomProfile ("full", err));
+    ASSERT_TRUE (session.deleteCustomProfile ("strings_cc", err)) << err;
+
+    const auto afterDelete = schemas::loadBatchPlan (planFile);
+    EXPECT_EQ (afterDelete.profiles.count ("strings_cc"), 0u);
+    EXPECT_EQ (afterDelete.instruments[0].samplingProfile, "full");
+    EXPECT_TRUE (schemas::loadUserSamplingProfiles (userProfilesFile).empty());
 }
