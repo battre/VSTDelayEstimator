@@ -7,7 +7,8 @@ plays back lands in time with the click.
 Note: This is an exploration. The UI is by no means perfect or easy to
 understand.
 
-Ships as both a **macOS Standalone app** and a **VST3 plugin**.
+Ships as a **macOS / Windows Standalone app**, a **VST3 plugin**, and a
+headless **`vstdelayest-cli`** batch runner.
 
 A walkthrough of every tab + an interactive reference for each onset
 detector lives in [`docs/index.html`](docs/index.html) — open it in a
@@ -41,6 +42,51 @@ Articulation, plan, and run state are stored as plain YAML inside a project
 directory you choose, so everything is version-controllable and editable
 by hand.
 
+## Multi-Library Batch Measurement
+
+To measure dozens or hundreds of instruments unattended overnight, use the
+declarative **`batch_plan.yaml`** workflow with **`vstdelayest-cli`** and the
+GUI's **Capture Sprint**:
+
+- **Headless CLI (`vstdelayest-cli`)** — runs every instrument in an isolated
+  child process with a per-instrument watchdog timeout so a misbehaving plugin
+  cannot abort an overnight sweep, atomically updating `batch_plan.yaml`,
+  per-instrument `latest_summary.yaml`, and `master_report.html`:
+
+  ```bash
+  vstdelayest-cli validate batch_plan.yaml
+  vstdelayest-cli run-one <project-dir> [--plan batch_plan.yaml --id <id>] [--dry-run] [--no-probe]
+  vstdelayest-cli run-batch batch_plan.yaml [--max-priority N] [--retry-failed] \
+                            [--timeout-min M] [--only id1,id2] [--dry-run] \
+                            [--no-probe] [--cli-bin <path>]
+  vstdelayest-cli report batch_plan.yaml [--out master_report.html]
+  ```
+
+- **Expression map import** — imports articulations, keyswitches, CCs, and
+  program changes from both **Cubase `.expressionmap`** and **Logic Pro
+  `.plist`** articulation sets (with `articulation_include` /
+  `articulation_exclude` filters, `cc1_off_for_shorts`, and `survey` / `full`
+  sampling profiles).
+- **Patch loaders** — supports previously saved project patches
+  (`saved_patch`, i.e. `plugin.yaml` + `patch.yaml`), Steinberg
+  **`.vstpreset`** files (`vstpreset`), and Kontakt patches
+  (`kontakt_nki_dnd`: automated macOS drag-and-drop for `.nki` / `.nkm`, and
+  headless `PCHK` loading for `.nksn` / `.nksf`).
+- **One-Window Capture Sprint** — for engines without portable preset loading
+  or patches needing custom UI tweaks (`loader: needs_manual_prep`), open the
+  Standalone app and click **`WelcomePage` → `Capture Sprint…`**. Load your
+  `batch_plan.yaml`, dial in each patch following its `setup_notes`, and press
+  **`⌘S` / `Ctrl+S`** to save and auto-advance to the next instrument.
+- **Master Studio Dashboard (`master_report.html`)** — self-contained offline
+  HTML dashboard aggregating every instrument and articulation with a
+  *Needs Attention* exception triage view (silent cells, low valid rate, wide
+  95% CI, high IQR, UP/DOWN legato spread, low YIN confidence, single-RR
+  shorts) and a searchable *All Measurements* table with CSV export.
+- **Bundled LLM Skill** — [`skills/batch-measurement/SKILL.md`](skills/batch-measurement/SKILL.md)
+  guides an AI coding assistant through local library discovery, 4-tier
+  prioritization, `batch_plan.yaml` generation, and a 1-page Morning QA
+  Briefing after overnight runs.
+
 ## Build from source
 
 The app and VST3 plugin are built from this repository on your own machine.
@@ -51,11 +97,13 @@ JUCE 9.0.6, yaml-cpp 0.8.0, and GoogleTest 1.14.0 are downloaded
 automatically by CMake (via CPM) the first time you configure the project —
 you do not need to install them yourself.
 
-The build produces two artefacts:
+The build produces three artefacts:
 
 - A **Standalone app** you can launch directly.
 - A **VST3 plugin** you can also load inside any VST3-compatible DAW
   (Reaper, Cubase, Studio One, Ableton Live 11+, FL Studio, etc.).
+- A headless **`vstdelayest-cli`** executable for automated single-project and
+  multi-library batch runs.
 
 ### macOS
 
@@ -127,6 +175,9 @@ time, much faster on subsequent runs.  The build step takes another
   `./build/VSTDelayEstimator_artefacts/Release/Standalone/VST\ Delay\ Estimator.app/Contents/MacOS/VST\ Delay\ Estimator`).
 - `build/VSTDelayEstimator_artefacts/Release/VST3/VST Delay Estimator.vst3` —
   the plugin (ad-hoc signed during build).
+- `build/cli/vstdelayest-cli` (or `build-release/cli/vstdelayest-cli` if you
+  configure a separate Release tree via `cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release`) —
+  the headless CLI & batch runner.
 
 **6. Install the VST3 (optional).**  To use the plugin inside a DAW,
 copy it into the user VST3 folder:
@@ -213,6 +264,8 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
   double-click to launch.
 - `build\VSTDelayEstimator_artefacts\Release\VST3\VST Delay Estimator.vst3` —
   the plugin folder.
+- `build\cli\Release\vstdelayest-cli.exe` (or `build\cli\vstdelayest-cli.exe`
+  with Ninja) — the headless CLI & batch runner.
 
 (With Ninja, configure with `-DCMAKE_BUILD_TYPE=Release` — artefacts still
 land under `Release\` when `CMAKE_BUILD_TYPE` is set, or `Debug\` for a Debug
@@ -275,9 +328,13 @@ pipeline glue end-to-end.
 
 - `audio_plugin/` — the engine module (JUCE module). Schemas, hosting,
   measurement pipeline, analysis, audition, all UI pages.  Shared between
-  the Standalone target and the VST3 target.
+  the Standalone target, the VST3 target, and `vstdelayest-cli`.
+- `cli/` — the headless `vstdelayest-cli` runner and crash-proof batch
+  orchestrator.
 - `src/` — the JUCE plugin client glue: `PluginProcessor`, `PluginEditor`,
   `StandaloneApp`.
+- `skills/batch-measurement/` — repo-bundled LLM skill (`SKILL.md`) for
+  multi-library batch setup and Morning QA briefings.
 - `test/` — GoogleTest suite, mirroring the `audio_plugin/` subdirectory
   structure.
 - `cmake/` — CompilerWarnings + CPM bootstrap.

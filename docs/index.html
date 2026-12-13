@@ -23,6 +23,7 @@
         <li><a href="#tab-audition">6. Audition</a></li>
       </ol>
     </li>
+    <li><a href="#batch-cli">Batch measurement &amp; CLI</a></li>
     <li><a href="#detectors">Onset detectors</a>
       <ol>
         <li><a href="#det-short">Short</a>
@@ -170,12 +171,12 @@
     lists every <code>articulations/*.yaml</code> file in the project;
     the right side is a form bound to whichever row you've selected.
   </p>
-  <h4>Importing a Cubase Expression Map (<em>Import Expr. Map…</em>)</h4>
+  <h4>Importing an Expression Map (<em>Import Expr. Map…</em>)</h4>
   <p>
     Click <strong>Import Expr. Map…</strong> in the left rail to import
-    articulations directly from any Cubase <code>.expressionmap</code>
-    file (including Babylon Waves Art Conductor maps).  Both
-    <strong>Attributes (A)</strong> and <strong>Directions (D)</strong>
+    articulations directly from any <strong>Cubase <code>.expressionmap</code></strong>
+    or <strong>Logic Pro <code>.plist</code></strong> articulation set.
+    Both <strong>Attributes (A)</strong> and <strong>Directions (D)</strong>
     variants work identically — keyswitches (including velocity-sensitive
     keyswitches), CCs, and program changes are imported into each
     articulation's prefix, and separator slots (<code>---</code>) are
@@ -537,6 +538,129 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     <code>chosen_track_delay_ms</code>.  For <strong>Trill (2 notes)</strong>
     articulations, Note 1 and Note 2 are pressed in quick succession
     (~15&nbsp;ms apart) using the selected Interval and Direction.
+  </p>
+</section>
+
+<!-- ─────────────────── BATCH MEASUREMENT & CLI ─────────────────── -->
+
+<section id="batch-cli">
+  <h2>Batch measurement &amp; CLI</h2>
+  <p>
+    When measuring dozens or hundreds of instruments across a studio
+    template, you can drive the entire pipeline headlessly with
+    <strong><code>vstdelayest-cli</code></strong> and a declarative
+    <strong><code>batch_plan.yaml</code></strong> file, paired with the
+    GUI's one-window <strong>Capture Sprint</strong> for plugins that need
+    manual patch loading.
+  </p>
+
+  <h3>CLI commands (<code>vstdelayest-cli</code>)</h3>
+  <p>
+    Building the repository produces <code>vstdelayest-cli</code> under
+    <code>build/cli/vstdelayest-cli</code> (or
+    <code>build-release/cli/vstdelayest-cli</code> for a separate Release
+    tree; <code>build\cli\Release\vstdelayest-cli.exe</code> on Windows).
+    <code>run-batch</code> executes every instrument inside an isolated
+    child process (<code>run-one</code>) with a configurable watchdog
+    timeout so a hanging or crashing plugin cannot abort an overnight run.
+    After each instrument finishes, <code>batch_plan.yaml</code>,
+    <code>latest_summary.yaml</code>, and <code>master_report.html</code>
+    are updated atomically.
+  </p>
+  <pre><code>vstdelayest-cli validate &lt;batch_plan.yaml&gt;
+vstdelayest-cli run-one &lt;project-dir&gt; [--plan &lt;batch_plan.yaml&gt; --id &lt;id&gt;] [--dry-run] [--no-probe]
+vstdelayest-cli run-batch &lt;batch_plan.yaml&gt; [--max-priority N] [--retry-failed] \
+                          [--timeout-min M] [--only id1,id2] [--dry-run] \
+                          [--no-probe] [--cli-bin &lt;path&gt;]
+vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;]</code></pre>
+
+  <h3>Declarative plan (<code>batch_plan.yaml</code>)</h3>
+  <ul>
+    <li><strong>Patch loaders</strong> — each instrument specifies a
+      <code>loader</code>:
+      <code>saved_patch</code> (existing <code>plugin.yaml</code> +
+      <code>patch.yaml</code>),
+      <code>vstpreset</code> (Steinberg <code>.vstpreset</code> VST3
+      component + controller state),
+      <code>kontakt_nki_dnd</code> (automated macOS drag-and-drop for
+      <code>.nki</code> / <code>.nkm</code>, and headless <code>PCHK</code>
+      loading for <code>.nksn</code> / <code>.nksf</code>), or
+      <code>needs_manual_prep</code> (queued for Capture Sprint).
+    </li>
+    <li><strong>Expression maps &amp; filtering</strong> — point
+      <code>expression_map</code> at a Cubase <code>.expressionmap</code>
+      or Logic Pro <code>.plist</code> file, optionally filtered with
+      case-insensitive substring / glob
+      <code>articulation_include</code> and
+      <code>articulation_exclude</code> lists, plus
+      <code>cc1_off_for_shorts</code> (defaults to <code>true</code>).
+    </li>
+    <li><strong>Sampling profiles &amp; probing</strong> — choose
+      <code>sampling_profile: survey</code> (fast first pass: ~3 notes
+      across range, 2–3 velocities, 2–3 RR repeats, max 1 warmup, max 2
+      legato intervals) or <code>full</code> (complete configured grid),
+      with <code>probe_range</code>, <code>probe_round_robins</code>, and
+      <code>probe_dynamics</code> toggles.
+    </li>
+    <li><strong>Priorities &amp; statuses</strong> — assign
+      <code>priority: 1..4</code> to batch by tier (e.g.
+      <code>--max-priority 1</code> for active template instruments first);
+      <code>status</code> tracks <code>pending</code>,
+      <code>needs_prep</code>, <code>running</code>, <code>done</code>,
+      <code>failed</code>, and <code>skipped</code>.
+    </li>
+  </ul>
+
+  <h3>One-Window Capture Sprint</h3>
+  <p>
+    For plugins without portable preset files or patches requiring custom
+    in-UI configuration (<code>loader: needs_manual_prep</code>,
+    <code>status: needs_prep</code>), open the Standalone app and click
+    <strong>Capture Sprint…</strong> on the <em>Welcome</em> screen.  Load
+    your <code>batch_plan.yaml</code> (or create one from a folder of
+    expression maps), follow each instrument's <code>setup_notes</code> in
+    the plugin editor, and press <strong>⌘S</strong> (macOS) or
+    <strong>Ctrl+S</strong> (Windows).  Capture Sprint saves the plugin
+    and patch state, flips the entry to <code>loader: saved_patch</code> /
+    <code>status: pending</code>, and automatically advances to the next
+    instrument.
+  </p>
+
+  <h3>Master Studio Dashboard (<code>master_report.html</code>)</h3>
+  <p>
+    Generated automatically at the end of <code>run-batch</code> (or
+    regenerated any time via <code>vstdelayest-cli report</code>),
+    <code>master_report.html</code> is a completely self-contained offline
+    HTML dashboard with two views:
+  </p>
+  <ul>
+    <li><strong>Needs Attention</strong> — exception triage cards flagging
+      failed/timed-out instruments, silent articulations
+      (<code>n_valid = 0</code>), low valid cell rate
+      (<code>&lt; 50 %</code>), wide 95 % CI (<code>&gt; 15 ms</code>),
+      high IQR spread (<code>&gt; 35 ms</code>), UP/DOWN legato spread
+      (<code>&gt; 20 ms</code>), low YIN pitch confidence
+      (<code>&lt; 0.70</code>), and single-RR short articulations, with
+      direct links to per-instrument <code>report.html</code> files and
+      copyable project paths.
+    </li>
+    <li><strong>All Measurements</strong> — searchable, sortable table
+      across every library, instrument, plugin, and articulation, with
+      one-click <strong>Export CSV</strong>.
+    </li>
+  </ul>
+
+  <h3>Bundled LLM Skill</h3>
+  <p>
+    The repository bundles an agent skill at
+    <code>skills/batch-measurement/SKILL.md</code> that guides an AI
+    coding assistant through two workflows: <strong>Mode A</strong>
+    (read-only local library discovery, 4-tier prioritization,
+    <code>batch_plan.yaml</code> authoring, and validation) and
+    <strong>Mode B</strong> (a 1-page Morning QA Briefing summarizing
+    <code>master_report.html</code> and per-instrument
+    <code>latest_summary.yaml</code> files with copyable GUI ear-check
+    paths and retry commands).
   </p>
 </section>
 
@@ -1583,6 +1707,23 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
             <code>metrics.sustain_onset_ms.*</code>), the detector
             config snapshot, peak dBFS, sustain level, optional manual
             anchor.</td>
+      </tr>
+      <tr>
+        <td>Instrument summary YAML</td>
+        <td><code>&lt;project&gt;/latest_summary.yaml</code> &amp;
+            <code>…/runs/&lt;run-id&gt;/summary.yaml</code></td>
+        <td>Machine-readable per-instrument and per-articulation summary
+            (median, recommended track delay, 95&nbsp;% CI, IQR, valid
+            count, UP/DOWN spread, YIN confidence, RR count, warnings)
+            consumed by <code>master_report.html</code>.</td>
+      </tr>
+      <tr>
+        <td>Batch plan &amp; Master Dashboard</td>
+        <td><code>batch_plan.yaml</code> &amp;
+            <code>master_report.html</code></td>
+        <td>Declarative multi-instrument plan driven by
+            <code>vstdelayest-cli</code> and the aggregated offline HTML
+            triage dashboard.</td>
       </tr>
     </tbody>
   </table>

@@ -1,0 +1,242 @@
+---
+name: batch-measurement
+description: Set up, prioritize, validate, and run multi-library VST Delay Estimator batch measurements (`batch_plan.yaml` + `vstdelayest-cli`), and deliver a concise Morning QA Briefing from `master_report.html` and per-instrument `latest_summary.yaml` files.
+---
+
+# VST Delay Estimator — Batch Measurement Skill
+
+Use this skill when helping a user measure track delays across dozens or hundreds of sampled instruments using `vstdelayest-cli` and the Standalone app's **Capture Sprint** workflow.
+
+This skill operates in two modes:
+
+- **Mode A — Setup & Prioritization:** Discover the user's local libraries, presets, and expression maps, build a prioritized `batch_plan.yaml`, validate it, guide manual patch capture where needed, and provide exact `vstdelayest-cli` run commands.
+- **Mode B — Morning QA Briefing:** Read `batch_plan.yaml`, `master_report.html`, and per-instrument `latest_summary.yaml` files after a batch run, and produce a 1-page exception briefing with copyable project paths for GUI ear-checking and re-run commands.
+
+> **Privacy & Third-Party IP Rule:** Never copy proprietary vendor documentation, commercial expression maps, or personal filesystem paths into the repository. Read local files strictly to generate the user's own local `batch_plan.yaml` (stored outside the repo, e.g., in their measurement workspace).
+
+---
+
+## Mode A — Setup & Prioritization (Building `batch_plan.yaml`)
+
+### Step 1: Local Discovery (Read-Only)
+
+Before drafting `batch_plan.yaml`, ask the user for the paths to their local studio assets:
+
+1. **Sample library drive(s) / folders** (e.g., `/path/to/SampleLibraries/`)
+2. **Expression Maps folder** — Cubase `.expressionmap` and/or Logic Pro `.plist` articulation sets (e.g., `/path/to/ExpressionMaps/`)
+3. **DAW template / preset folders** — Steinberg `.vstpreset`, Native Instruments `.nksn` / `.nksf`, or existing VST Delay Estimator project folders
+4. **Output workspace** — where measurement projects and `batch_plan.yaml` should live (e.g., `/path/to/DelayMeasurements/`)
+5. **Installed plugin paths** — VST3 / AU paths for their hosts (e.g., Kontakt, SINE Player, Opus, Synchron Player, Spitfire dedicated plugins)
+
+Inspect those locations **read-only** to inventory instruments and match them to expression maps:
+
+- **Kontakt / Native Instruments:** Inspect Native Access metadata, Kontakt's `komplete.db3` (read-only SQLite query), and library folders for `.nki`, `.nkm`, `.nksn`, and `.nksf` files.
+- **VST3 Presets:** Scan DAW/user preset folders for `.vstpreset` files (Cubase/Nuendo track or instrument presets).
+- **Expression Maps:** Parse filenames and directory structure of `.expressionmap` (Cubase XML) and `.plist` (Logic Pro articulation sets) to pair each instrument with its expression map.
+- **Local Vendor Manuals / Setup Notes:** If the user has local setup notes or vendor PDFs (e.g., required mic positions, legato speed settings, CC1/CC11 assignments, or keyswitch ranges), summarize only the actionable 1–2 line checklist into each instrument's `setup_notes` field in the user's local `batch_plan.yaml`.
+
+### Step 2: 4-Tier Prioritization & Time-Budgeted Batches
+
+Group discovered instruments into four tiers so the user gets immediate value from their active template before committing to a full-studio sweep:
+
+| Tier | `priority` | `status` | What Goes Here |
+| :--- | :---: | :--- | :--- |
+| **Tier 1** | `1` | `pending` or `needs_prep` | **Active DAW template & current project instruments** — highest immediate ROI. |
+| **Tier 2** | `2` | `pending` (Zero-Touch) or `needs_prep` (Manual-Prep) | **Core studio instruments** (strings, brass, woodwinds, choir, piano, soloists). Split clearly into **Zero-Touch** vs **Manual-Prep** (see below). |
+| **Tier 3** | `3` | `pending` or `needs_prep` | **Secondary / specialty instruments** (chamber, ethnic, auxiliary, alternate libraries). |
+| **Auto-Skip** | `4` | `skipped` | **FX, drones, risers, textures, loops, one-shot percussion hits** — skip by default unless the user explicitly requests them. |
+
+#### Separating Zero-Touch vs Manual-Prep
+
+- **Zero-Touch (`status: pending`):** Ready to run unattended right away:
+  - `loader: saved_patch` — existing VST Delay Estimator project with `plugin.yaml` + `patch.yaml`.
+  - `loader: vstpreset` — Steinberg `.vstpreset` file (restores VST3 component + controller state directly).
+  - `loader: kontakt_nki_dnd` with `.nksn` or `.nksf` — headless `PCHK` NKS preset loading (no UI interaction required).
+  - `loader: kontakt_nki_dnd` with default `.nki` / `.nkm` — automated macOS drag-and-drop into Kontakt when no custom UI tweaks are needed.
+- **Manual-Prep (`loader: needs_manual_prep`, `status: needs_prep`):** Engines without portable preset loading or patches requiring custom in-UI setup (e.g., SINE Player, Spitfire Dedicated / Albion, EastWest Opus, VSL Synchron Player, or Kontakt patches needing custom mic/purging/legato settings). These are captured rapidly in one sitting via the GUI **Capture Sprint**.
+
+#### Prep Time + Overnight Run ETA Guide
+
+Choose `sampling_profile: survey` for broad first-pass coverage (~3 notes across range, 2–3 velocities, 2–3 RR repeats, max 1 warmup, max 2 legato intervals) and `sampling_profile: full` for Tier 1 / flagship instruments requiring dense grids.
+
+| Batch Size | Manual-Prep Capture Sprint (~25 s/patch) | Overnight Run (`survey`, ~2–4 min/inst) | Overnight Run (`full`, ~6–12 min/inst) |
+| :--- | :--- | :--- | :--- |
+| **10 instruments** | ~4 min (if all manual) | ~20–40 min | ~1–2 hrs |
+| **25 instruments** | ~10 min | ~1–1.5 hrs | ~2.5–5 hrs |
+| **50 instruments** | ~20 min | ~2–3.5 hrs | ~5–10 hrs |
+| **100 instruments** | ~40 min (split into 2 sprints) | ~4–7 hrs | ~10–20 hrs (split by priority) |
+
+*Tip:* Always start with a small Tier 1 smoke test (`--max-priority 1`) before queuing a 50+ instrument overnight run.
+
+### Step 3: Exact `batch_plan.yaml` Schema Reference
+
+Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`:
+
+#### Top-Level Fields
+- `schema_version` (`int`, required, `>= 1`): Currently `1`.
+- `name` (`string`): Human-readable plan title (also used as the title of `master_report.html`).
+- `output_root` (`string`): Base directory for relative `project_dir` entries (resolved relative to the plan file's directory if relative).
+- `default_timeout_min` (`int`, `> 0`, default `30`): Per-instrument watchdog timeout in minutes.
+- `instruments` (`sequence`): List of instrument entries.
+
+#### Per-Instrument Fields
+- `id` (`string`, required, unique): Stable slug (used with `--only` and `--id`).
+- `library` (`string`): Library name (used for grouping/filtering in `master_report.html`).
+- `instrument` (`string`): Instrument display name.
+- `project_dir` (`string`, required): Project directory path (relative to `output_root`, or absolute).
+- `priority` (`int`, `1..4`, default `2`): Tier priority (`1` = highest, `4` = lowest).
+- `status` (`enum`, default `pending`): `pending` | `needs_prep` | `running` | `done` | `failed` | `skipped`.
+- `plugin_name` (`string`): Display name of the hosted plugin.
+- `plugin_format` (`string`): Plugin format (`VST3` or `AudioUnit`).
+- `plugin_path` (`string`): Absolute path to the `.vst3` or AU bundle.
+- `loader` (`enum`, default `saved_patch`):
+  - `saved_patch` — uses existing `<project_dir>/plugin.yaml` + `patch.yaml`.
+  - `vstpreset` — loads a Steinberg `.vstpreset` from `patch_path`.
+  - `kontakt_nki_dnd` — loads `.nksn`/`.nksf` headlessly via `PCHK`, or `.nki`/`.nkm` via Kontakt drag-and-drop.
+  - `needs_manual_prep` — skipped by `run-batch` until captured in **Capture Sprint** (which converts it to `saved_patch` + `pending`).
+- `patch_path` (`string`): Path to `.vstpreset`, `.nki`/`.nkm`/`.nksn`/`.nksf`, or saved patch YAML.
+- `expression_map` (`string`): Path to a Cubase `.expressionmap` or Logic Pro `.plist` file.
+- `articulation_include` (`list<string>`, optional): Case-insensitive substring or `*`/`?` glob include filter.
+- `articulation_exclude` (`list<string>`, optional): Case-insensitive substring or `*`/`?` glob exclude filter.
+- `cc1_off_for_shorts` (`bool`, default `true`): Sets CC1 to `-1` (untouched) on `short` articulations.
+- `velocities` (`list<int>`, optional, `1..127`): Override measured MIDI velocities.
+- `cc1` (`list<int>`, optional, `-1..127`): Override CC1 values (`-1` = do not send).
+- `cc11` (`list<int>`, optional, `-1..127`): Override CC11 values (`-1` = do not send).
+- `step_override` (`int`, default `0`): Semitone step across playable range (`0` = auto).
+- `sampling_profile` (`enum`, default `full`): `full` | `survey`.
+- `probe_range` (`bool`, default `true`): Auto-probe playable note range per articulation.
+- `probe_round_robins` (`bool`, default `true`): Auto-probe round-robin count.
+- `probe_dynamics` (`bool`, default `true`): Auto-prune unused velocity / CC1 axes.
+- `setup_notes` (`string`, optional): Concise human-readable checklist displayed in **Capture Sprint** and `master_report.html`.
+- *CLI-managed metadata (do not hand-edit):* `last_run_dir`, `last_error`, `last_duration_sec`, `last_updated_utc`.
+
+#### Example `batch_plan.yaml`
+
+```yaml
+schema_version: 1
+name: Studio Template Delay Sweep
+output_root: /path/to/DelayMeasurements/projects
+default_timeout_min: 30
+instruments:
+  - id: lib_strings_vln1
+    library: Symphonic Strings
+    instrument: Violins 1
+    project_dir: symphonic_strings/violins_1
+    priority: 1
+    status: pending
+    plugin_name: Kontakt 7
+    plugin_format: VST3
+    plugin_path: /Library/Audio/Plug-Ins/VST3/Kontakt 7.vst3
+    loader: kontakt_nki_dnd
+    patch_path: /path/to/SampleLibraries/Symphonic Strings/Violins 1.nki
+    expression_map: /path/to/ExpressionMaps/Symphonic Strings - Violins 1.expressionmap
+    articulation_exclude: ["*FX*", "*Effects*"]
+    cc1_off_for_shorts: true
+    sampling_profile: full
+    probe_range: true
+    probe_round_robins: true
+    probe_dynamics: true
+
+  - id: lib_brass_horns
+    library: Orchestral Brass
+    instrument: French Horns a4
+    project_dir: orchestral_brass/french_horns_a4
+    priority: 1
+    status: needs_prep
+    plugin_name: SINE Player
+    plugin_format: VST3
+    plugin_path: /Library/Audio/Plug-Ins/VST3/SINE Player.vst3
+    loader: needs_manual_prep
+    expression_map: /path/to/ExpressionMaps/Orchestral Brass - Horns a4.plist
+    cc1_off_for_shorts: true
+    sampling_profile: survey
+    setup_notes: "Load Horns a4 Multi, Close+Tree mics, disable internal reverb."
+
+  - id: lib_fx_risers
+    library: Trailer FX
+    instrument: Risers & Hits
+    project_dir: trailer_fx/risers
+    priority: 4
+    status: skipped
+    loader: needs_manual_prep
+```
+
+### Step 4: Validation, Capture Sprint & Execution Handoff
+
+1. **Validate the plan:**
+   ```bash
+   vstdelayest-cli validate /path/to/DelayMeasurements/batch_plan.yaml
+   ```
+   Fix any reported errors or warnings (for example, `loader: needs_manual_prep` with `status: pending` triggers a warning; set `status: needs_prep`).
+
+2. **Preview without rendering (`--dry-run`):**
+   ```bash
+   vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --max-priority 1 --dry-run
+   ```
+
+3. **Capture manual-prep patches (if any `needs_prep` items exist):**
+   - Open the **VST Delay Estimator** Standalone app.
+   - On the **WelcomePage**, click **Capture Sprint…** and open `batch_plan.yaml`.
+   - For each instrument, follow its `setup_notes` in the plugin editor, then press **`⌘S`** (macOS) or **`Ctrl+S`** (Windows). Capture Sprint saves the plugin + patch state, flips `loader` to `saved_patch` and `status` to `pending`, and immediately advances to the next instrument.
+
+4. **Run the batch (crash-proof subprocess isolation):**
+   ```bash
+   # Tier 1 + Tier 2 overnight run (30-minute per-instrument watchdog)
+   vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --max-priority 2 --timeout-min 30
+
+   # Retry only failed instruments after fixing a patch or timeout
+   vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --retry-failed --timeout-min 45
+
+   # Run specific instrument IDs only
+   vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --only lib_strings_vln1,lib_brass_horns
+   ```
+   Each instrument runs in an isolated child process (`run-one`), updates `batch_plan.yaml` atomically on completion/failure, writes `<project_dir>/latest_summary.yaml` and `<run_dir>/report.html`, and refreshes `master_report.html` automatically.
+
+---
+
+## Mode B — Morning QA Briefing
+
+When the user returns after a batch run and asks for a summary or QA review:
+
+### Step 1: Gather Results
+
+Read:
+1. `batch_plan.yaml` — check `status`, `last_duration_sec`, `last_error`, `last_run_dir`, and `project_dir` for every instrument.
+2. `master_report.html` (optional quick check; contains the embedded JSON summary).
+3. Per-instrument `<project_dir>/latest_summary.yaml` (or `<last_run_dir>/summary.yaml`) — contains per-articulation `name`, `type`, `detector`, `median_ms`, `recommended_track_delay_ms`, `ci_low_ms`, `ci_high_ms`, `iqr_ms`, `n_valid`, `n_total`, `up_down_spread_ms`, `mean_yin_confidence`, `rr_count`, and `warnings`.
+
+### Step 2: Apply Exact `MasterReport` Triage Thresholds
+
+Flag instruments and articulations using the exact thresholds from `audio_plugin/analysis/MasterReport.h` / `MasterReport.cpp`:
+
+| Scope | Code | Severity | Condition | Typical Cause & Fix |
+| :--- | :--- | :--- | :--- | :--- |
+| Instrument | `instrument_failed` | **error** | `status == failed` or non-empty `error` | Plugin crash, missing sample/patch, or watchdog timeout. Retry with `--only <id>` or increase `--timeout-min`. |
+| Instrument | `no_articulations` | **warning** | `status == done` with 0 articulations | Expression map filter excluded everything or map failed to parse. Check `articulation_include`/`exclude`. |
+| Articulation | `silent` | **error** | `n_valid <= 0` | Wrong keyswitch, CC1=0 muting sustain, or unpurged/missing samples. Open project in GUI to verify patch. |
+| Articulation | `low_valid_rate` | **warning** | `n_valid / n_total < 50%` | Out-of-range notes, intermittent voice stealing, or threshold too strict. Inspect cells in GUI **Analyze** tab. |
+| Articulation | `wide_ci` | **warning** | 95% CI width (`ci_high_ms - ci_low_ms`) `> 15.0 ms` | High timing variance or too few samples (`survey` profile). Re-run with `sampling_profile: full` or inspect outliers. |
+| Articulation | `high_iqr` | **warning** | `iqr_ms > 35.0 ms` | Strong velocity/register dependence (e.g., slow soft attacks vs fast loud attacks). Check split-by-Velocity/Note in GUI. |
+| Articulation | `up_down_spread` | **warning** | `up_down_spread_ms > 20.0 ms` | Ascending vs descending legato transitions differ substantially. Inspect Direction split in GUI **Analyze** tab. |
+| Articulation | `low_yin_confidence` | **warning** | `0 < mean_yin_confidence < 0.70` | Detuned ensemble/choir/unison where monophonic YIN struggles. Switch detector to *Harmonic energy balance* / *Targeted spectral flux* (Legato) or *PAT* / *Spectral flux* (Sustain). |
+| Articulation | `single_rr` | **warning** | `rr_count == 1` on `type == short` | Patch may have RR disabled, or short probe hit an identical sample. Verify in **Sanity Checks**. |
+| Articulation | `detector_warning` | **warning** | Non-empty `warnings` list from analysis | Review the specific note (e.g., multi-axis spread > 10 ms or low `n`). |
+
+### Step 3: Deliver a 1-Page Morning QA Briefing
+
+Present a concise, scannable briefing with these four sections:
+
+1. **Run Scorecard:** Total instruments, Done, Failed, Needs Prep, Skipped, Total Articulations, Flagged Instruments / Articulations, and total elapsed time.
+2. **Failed / Timed-Out Instruments:** Table of `id`, `instrument`, `last_error`, and the exact copyable retry command:
+   ```bash
+   vstdelayest-cli run-batch /path/to/batch_plan.yaml --retry-failed --timeout-min 45
+   ```
+3. **Flagged Articulations (Actionable Triage):** Group by **Errors** (`silent`) first, then **Warnings** (`low_valid_rate`, `wide_ci`, `high_iqr`, `up_down_spread`, `low_yin_confidence`, `single_rr`), showing:
+   - Instrument & Articulation name (`type`)
+   - Recommended track delay & key metric (e.g., `CI 22.4 ms`, `IQR 41.0 ms`, `YIN 0.58`)
+   - Specific recommended fix
+   - Copyable `<project_dir>` path so the user can open it directly in the GUI (**Analyze** → **View cells** or **Audition**) to ear-check.
+4. **Refresh Dashboard Command:** Remind the user that after any GUI adjustments or `--retry-failed` re-runs, they can regenerate `master_report.html` without re-measuring:
+   ```bash
+   vstdelayest-cli report /path/to/batch_plan.yaml --out /path/to/master_report.html
+   ```
