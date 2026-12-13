@@ -404,6 +404,306 @@ TEST (ExpressionMapIO, RejectsInvalidXml)
     EXPECT_FALSE (parseXml ("<InstrumentMap><broken").ok());
 }
 
+// ── Logic Pro Articulation Set (.plist) Tests ────────────────────────────────
+
+TEST (ExpressionMapIO, ParsesLogicProPlistSingleAndArrayOutputs)
+{
+    using namespace vstdelayest;
+
+    const juce::String plistXml = R"(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Name</key>
+  <string>Synthetic Solo Cello</string>
+  <key>Switches</key>
+  <array>
+    <dict>
+      <key>Status</key>
+      <string>Note On</string>
+      <key>MB1</key>
+      <integer>12</integer>
+    </dict>
+  </array>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>Name</key>
+      <string>---</string>
+      <key>ArticulationID</key>
+      <integer>0</integer>
+    </dict>
+    <dict>
+      <key>Name</key>
+      <string>Sustain</string>
+      <key>ArticulationID</key>
+      <integer>1</integer>
+      <key>Output</key>
+      <dict>
+        <key>Status</key>
+        <string>Note On</string>
+        <key>MB1</key>
+        <integer>24</integer>
+        <key>ValueLow</key>
+        <integer>64</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>Name</key>
+      <string>Spiccato</string>
+      <key>ArticulationID</key>
+      <integer>2</integer>
+      <key>Output</key>
+      <array>
+        <dict>
+          <key>Status</key>
+          <string>Note On</string>
+          <key>MB1</key>
+          <integer>26</integer>
+        </dict>
+        <dict>
+          <key>Status</key>
+          <string>Controller</string>
+          <key>MB1</key>
+          <integer>58</integer>
+          <key>ValueLow</key>
+          <integer>42</integer>
+        </dict>
+        <dict>
+          <key>Status</key>
+          <string>Note Off</string>
+          <key>MB1</key>
+          <integer>99</integer>
+        </dict>
+      </array>
+    </dict>
+    <dict>
+      <key>Name</key>
+      <string>Legato Expressive</string>
+      <key>ArticulationID</key>
+      <integer>3</integer>
+      <key>Output</key>
+      <array>
+        <dict>
+          <key>Status</key>
+          <string>Program</string>
+          <key>MB1</key>
+          <integer>5</integer>
+          <key>Channel</key>
+          <integer>3</integer>
+        </dict>
+        <dict>
+          <key>Status</key>
+          <string>Channel Pressure</string>
+          <key>MB1</key>
+          <integer>80</integer>
+        </dict>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>)";
+
+    const auto parsed = io::ExpressionMapIO::parseXml (plistXml);
+    ASSERT_TRUE (parsed.ok()) << parsed.errorMessage;
+    EXPECT_EQ (parsed.mapName, "Synthetic Solo Cello");
+    EXPECT_FALSE (parsed.hasMultiChannel);
+    ASSERT_EQ (parsed.slots.size(), 3u);
+
+    // Slot 0: Sustain — single <dict> Output (Note On 24 vel 64)
+    EXPECT_EQ (parsed.slots[0].name, "Sustain");
+    EXPECT_EQ (parsed.slots[0].suggestedType, schemas::ArticulationType::Sustain);
+    ASSERT_EQ (parsed.slots[0].prefix.events.size(), 1u);
+    {
+        const auto* ne = std::get_if<schemas::NoteEvent> (&parsed.slots[0].prefix.events[0]);
+        ASSERT_NE (ne, nullptr);
+        EXPECT_EQ (ne->channel, 1);
+        EXPECT_EQ (ne->note, 24);
+        EXPECT_EQ (ne->velocity, 64);
+    }
+
+    // Slot 1: Spiccato — <array> Output (Note On 26 default vel 100 + CC58=42; Note Off ignored)
+    EXPECT_EQ (parsed.slots[1].name, "Spiccato");
+    EXPECT_EQ (parsed.slots[1].suggestedType, schemas::ArticulationType::Short);
+    ASSERT_EQ (parsed.slots[1].prefix.events.size(), 2u);
+    {
+        const auto* ne = std::get_if<schemas::NoteEvent> (&parsed.slots[1].prefix.events[0]);
+        ASSERT_NE (ne, nullptr);
+        EXPECT_EQ (ne->note, 26);
+        EXPECT_EQ (ne->velocity, 100);
+
+        const auto* cc = std::get_if<schemas::CcEvent> (&parsed.slots[1].prefix.events[1]);
+        ASSERT_NE (cc, nullptr);
+        EXPECT_EQ (cc->controller, 58);
+        EXPECT_EQ (cc->value, 42);
+    }
+
+    // Slot 2: Legato Expressive — Program Change 5 on Channel 3 (0-based midiChannel 2)
+    EXPECT_EQ (parsed.slots[2].name, "Legato Expressive");
+    EXPECT_EQ (parsed.slots[2].suggestedType, schemas::ArticulationType::Legato);
+    EXPECT_EQ (parsed.slots[2].midiChannel, 2);
+    ASSERT_EQ (parsed.slots[2].prefix.events.size(), 1u);
+    {
+        const auto* pc = std::get_if<schemas::ProgramChangeEvent> (&parsed.slots[2].prefix.events[0]);
+        ASSERT_NE (pc, nullptr);
+        EXPECT_EQ (pc->channel, 3);
+        EXPECT_EQ (pc->program, 5);
+    }
+
+    // Keyswitch notes include top-level Switches (12) + Output Note Ons (24, 26), NOT Note Off (99)
+    const std::set<int> expectedKs { 12, 24, 26 };
+    EXPECT_EQ (parsed.keyswitchNotes, expectedKs);
+}
+
+TEST (ExpressionMapIO, LogicProPlistMultiChannelAndAutoDetectLoadFromDisk)
+{
+    using namespace vstdelayest;
+
+    const auto tmpDir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                            .getChildFile ("vde_plist_test_" + juce::Uuid().toString());
+    ASSERT_TRUE (tmpDir.createDirectory());
+
+    // Multi-channel plist without top-level Name (should fall back to filename)
+    const auto plistFile = tmpDir.getChildFile ("My_Strings_MC.plist");
+    const juce::String mcPlist = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>Name</key>
+      <string>Long</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key>
+        <string>Note On</string>
+        <key>MB1</key>
+        <integer>36</integer>
+        <key>Channel</key>
+        <integer>1</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>Name</key>
+      <string>Pizzicato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key>
+        <string>Note On</string>
+        <key>MB1</key>
+        <integer>38</integer>
+        <key>Channel</key>
+        <integer>2</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>)";
+    ASSERT_TRUE (plistFile.replaceWithText (mcPlist));
+
+    const auto parsedPlist = io::ExpressionMapIO::load (plistFile);
+    ASSERT_TRUE (parsedPlist.ok()) << parsedPlist.errorMessage;
+    EXPECT_EQ (parsedPlist.mapName, "My_Strings_MC");
+    EXPECT_TRUE (parsedPlist.hasMultiChannel);
+    ASSERT_EQ (parsedPlist.slots.size(), 2u);
+    EXPECT_EQ (parsedPlist.slots[0].midiChannel, 0);
+    EXPECT_EQ (parsedPlist.slots[1].midiChannel, 1);
+
+    // Cubase .expressionmap auto-detected via load() as well
+    const auto cubaseFile = tmpDir.getChildFile ("Sample.expressionmap");
+    ASSERT_TRUE (cubaseFile.replaceWithText (makeSampleExpressionMapXml (false)));
+    const auto parsedCubase = io::ExpressionMapIO::load (cubaseFile);
+    ASSERT_TRUE (parsedCubase.ok()) << parsedCubase.errorMessage;
+    EXPECT_EQ (parsedCubase.mapName, "CSS Violins I");
+    EXPECT_EQ (parsedCubase.slots.size(), 3u);
+
+    // Binary plist (bplist00) returns a clear plutil conversion hint
+    const auto bplistFile = tmpDir.getChildFile ("Binary.plist");
+    const char bplistBytes[] = { 'b', 'p', 'l', 'i', 's', 't', '0', '0', 0x00, 0x01, 0x02 };
+    ASSERT_TRUE (bplistFile.replaceWithData (bplistBytes, sizeof (bplistBytes)));
+    const auto parsedBinary = io::ExpressionMapIO::load (bplistFile);
+    EXPECT_FALSE (parsedBinary.ok());
+    EXPECT_TRUE (parsedBinary.errorMessage.containsIgnoreCase ("bplist00"));
+    EXPECT_TRUE (parsedBinary.errorMessage.containsIgnoreCase ("plutil"));
+
+    tmpDir.deleteRecursively();
+}
+
+TEST (ExpressionMapIO, LogicProPlistRejectsMalformedAndBinary)
+{
+    using namespace vstdelayest::io::ExpressionMapIO;
+
+    // Binary header passed directly to parseXml
+    const auto binRes = parseXml ("bplist00\x01\x02");
+    EXPECT_FALSE (binRes.ok());
+    EXPECT_TRUE (binRes.errorMessage.containsIgnoreCase ("plutil"));
+
+    // Missing top-level <dict>
+    EXPECT_FALSE (parseXml ("<plist version=\"1.0\"></plist>").ok());
+
+    // Missing Articulations array
+    EXPECT_FALSE (parseXml ("<plist version=\"1.0\"><dict><key>Name</key><string>X</string></dict></plist>").ok());
+
+    // Broken XML
+    EXPECT_FALSE (parseXml ("<plist version=\"1.0\"><dict><broken").ok());
+
+    // Malformed dict with consecutive <key> elements, plus <true/>/<false/> booleans,
+    // MB2 velocity fallback, and "Program Change" status variant.
+    const juce::String edgePlist = R"(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>OrphanKey</key>
+  <key>Enabled</key>
+  <true/>
+  <key>Disabled</key>
+  <false/>
+  <key>Name</key>
+  <string>Edge Case Set</string>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>MissingVal</key>
+      <key>Name</key>
+      <string>Marcato</string>
+      <key>Output</key>
+      <array>
+        <dict>
+          <key>Status</key>
+          <string>Note On</string>
+          <key>MB1</key>
+          <integer>28</integer>
+          <key>MB2</key>
+          <integer>77</integer>
+        </dict>
+        <dict>
+          <key>Status</key>
+          <string>Program Change</string>
+          <key>MB1</key>
+          <integer>9</integer>
+        </dict>
+      </array>
+    </dict>
+  </array>
+</dict>
+</plist>)";
+    const auto edge = parseXml (edgePlist);
+    ASSERT_TRUE (edge.ok()) << edge.errorMessage;
+    EXPECT_EQ (edge.mapName, "Edge Case Set");
+    ASSERT_EQ (edge.slots.size(), 1u);
+    EXPECT_EQ (edge.slots[0].name, "Marcato");
+    ASSERT_EQ (edge.slots[0].prefix.events.size(), 2u);
+    {
+        const auto* ne = std::get_if<vstdelayest::schemas::NoteEvent> (&edge.slots[0].prefix.events[0]);
+        ASSERT_NE (ne, nullptr);
+        EXPECT_EQ (ne->note, 28);
+        EXPECT_EQ (ne->velocity, 77);
+
+        const auto* pc = std::get_if<vstdelayest::schemas::ProgramChangeEvent> (&edge.slots[0].prefix.events[1]);
+        ASSERT_NE (pc, nullptr);
+        EXPECT_EQ (pc->program, 9);
+    }
+}
+
 // ── Auto-Classifier Tests ────────────────────────────────────────────────────
 
 TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)

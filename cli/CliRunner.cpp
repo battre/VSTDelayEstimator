@@ -41,6 +41,7 @@
 #include "../audio_plugin/analysis/Recommend.h"
 #include "../audio_plugin/check/RoundRobinCheck.h"
 #include "../audio_plugin/hosting/HostedPluginManager.h"
+#include "../audio_plugin/hosting/VstPresetLoader.h"
 #include "../audio_plugin/io/ExpressionMapIO.h"
 #include "../audio_plugin/io/YamlIO.h"
 #include "../audio_plugin/measure/Cell.h"
@@ -1014,12 +1015,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                     << "': loader is needs_manual_prep (manual patch capture required).\n";
                 return 0;
             case schemas::BatchLoaderType::VstPreset:
-            {
-                const std::string msg = "Loader 'vstpreset' is not yet implemented (planned for Phase 2).";
-                err << "[run-one] Error (" << batchInst->id << "): " << msg << "\n";
-                writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
-                return 2;
-            }
+                break;
             case schemas::BatchLoaderType::KontaktNkiDnd:
             {
                 const std::string msg = "Loader 'kontakt_nki_dnd' is not yet implemented (planned for Phase 3).";
@@ -1091,7 +1087,8 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
             proj->data().pluginYaml = "plugin.yaml";
             project::ProjectIO::save (*proj);
         }
-        if (! proj->hasPatch() && ! batchInst->patchPath.empty())
+        if (batchInst->loader == schemas::BatchLoaderType::SavedPatch
+            && ! proj->hasPatch() && ! batchInst->patchPath.empty())
         {
             const auto patchFile = resolveRelativePath (batchInst->patchPath, planDir);
             if (patchFile.existsAsFile())
@@ -1128,21 +1125,104 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
         return 1;
     }
 
-    // Load plugin & patch.
+    // Load plugin & patch (or VST3 preset).
     hosting::HostedPluginManager manager;
-    out << "[run-one] Loading plugin and patch...\n";
-    const auto restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
-    if (! restore.pluginLoaded || restore.pluginId == 0)
+    project::PluginLoader::RestoreResult restore;
+
+    if (batchInst != nullptr && batchInst->loader == schemas::BatchLoaderType::VstPreset)
     {
-        const std::string msg = "Plugin load failed: " + restore.errorMessage.toStdString();
-        err << "[run-one] Error: " << msg << "\n";
-        writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
-        return 1;
+        if (batchInst->patchPath.empty())
+        {
+            const std::string msg = "Loader 'vstpreset' requires patch_path pointing to a .vstpreset file.";
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        const auto presetFile = resolveRelativePath (batchInst->patchPath, planDir);
+        hosting::VstPresetData presetData;
+        std::string presetErr;
+        if (! hosting::loadVstPresetFile (presetFile, presetData, presetErr))
+        {
+            const std::string msg = "Failed to load .vstpreset: " + presetErr;
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        out << "[run-one] Loading plugin for VST3 preset '"
+            << presetFile.getFileName().toStdString() << "'...\n";
+
+        if (proj->hasPlugin())
+        {
+            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
+        }
+        else if (! batchInst->pluginPath.empty())
+        {
+            juce::PluginDescription desc;
+            desc.name             = juce::String (batchInst->pluginName.empty()
+                                                      ? batchInst->id
+                                                      : batchInst->pluginName);
+            desc.pluginFormatName = juce::String (batchInst->pluginFormat.empty()
+                                                      ? std::string ("VST3")
+                                                      : batchInst->pluginFormat);
+            desc.fileOrIdentifier = juce::String (batchInst->pluginPath);
+            restore.description   = desc;
+            restore.pluginId      = manager.loadPlugin (desc);
+            restore.pluginLoaded  = (restore.pluginId != 0);
+            if (! restore.pluginLoaded)
+                restore.errorMessage = "manager.loadPlugin returned 0 for " + desc.fileOrIdentifier;
+        }
+        else
+        {
+            restore.errorMessage =
+                "Loader 'vstpreset' requires plugin_path or an existing project plugin.yaml.";
+        }
+
+        if (! restore.pluginLoaded || restore.pluginId == 0)
+        {
+            const std::string msg = "Plugin load failed: " + restore.errorMessage.toStdString();
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        auto* instance = manager.getPluginInstance (restore.pluginId);
+        std::string applyErr;
+        if (instance == nullptr
+            || ! hosting::applyVstPresetToPlugin (*instance, presetData, applyErr))
+        {
+            manager.unloadPlugin (restore.pluginId);
+            const std::string msg = "Failed to apply .vstpreset state: "
+                                    + (applyErr.empty() ? std::string ("plugin instance unavailable") : applyErr);
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        restore.patchApplied = true;
+        out << "[run-one] Loaded plugin '" << restore.description.name.toStdString()
+            << "' and applied VST3 preset '" << presetFile.getFileName().toStdString()
+            << "' (Comp: " << presetData.componentState.size()
+            << " B, Cont: " << presetData.controllerState.size() << " B).\n";
+    }
+    else
+    {
+        out << "[run-one] Loading plugin and patch...\n";
+        restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
+        if (! restore.pluginLoaded || restore.pluginId == 0)
+        {
+            const std::string msg = "Plugin load failed: " + restore.errorMessage.toStdString();
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        out << "[run-one] Loaded plugin '" << restore.description.name.toStdString()
+            << "' (patch applied: " << (restore.patchApplied ? "yes" : "no") << ").\n";
     }
 
     const std::string pluginName = restore.description.name.toStdString();
-    out << "[run-one] Loaded plugin '" << pluginName
-        << "' (patch applied: " << (restore.patchApplied ? "yes" : "no") << ").\n";
 
     const int sampleRate = static_cast<int> (manager.getCurrentSampleRate());
     const int blockSize  = manager.getCurrentBlockSize();

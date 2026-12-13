@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <optional>
 #include <set>
 #include <string>
@@ -204,42 +205,267 @@ bool hasExactToken (const std::vector<std::string>& tokens, const char* exact)
     return false;
 }
 
-}  // namespace expression_map_detail
-}  // namespace
+// ── Apple XML plist helpers (Logic Pro Articulation Sets) ────────────────────
 
-ParsedExpressionMap parseXml (const juce::String& xmlText)
+constexpr const char* kBinaryPlistError =
+    "Binary property list (bplist00) is not directly supported. "
+    "Convert to XML first with: plutil -convert xml1 <file.plist>";
+
+/** Find the value XmlElement immediately following `<key>@a keyName</key>` in a `<dict>`. */
+const juce::XmlElement* findPlistDictValue (const juce::XmlElement& dict,
+                                            const juce::String&     keyName)
+{
+    for (const auto* child = dict.getFirstChildElement();
+         child != nullptr;
+         child = child->getNextElement())
+    {
+        if (! child->hasTagName ("key"))
+            continue;
+
+        const auto* valueEl = child->getNextElement();
+        if (valueEl == nullptr)
+            break;
+
+        // Malformed plist: consecutive <key> without an intervening value.
+        // Do not consume valueEl as a value; let the next iteration inspect it as a key.
+        if (valueEl->hasTagName ("key"))
+            continue;
+
+        if (child->getAllSubText().trim() == keyName)
+            return valueEl;
+
+        // Advance past the paired value element so it isn't re-evaluated as a key.
+        child = valueEl;
+    }
+    return nullptr;
+}
+
+juce::String readPlistString (const juce::XmlElement& dict, const juce::String& keyName)
+{
+    const auto* el = findPlistDictValue (dict, keyName);
+    if (el == nullptr || ! el->hasTagName ("string"))
+        return {};
+    return el->getAllSubText().trim();
+}
+
+std::optional<int> readPlistInt (const juce::XmlElement& dict, const juce::String& keyName)
+{
+    const auto* el = findPlistDictValue (dict, keyName);
+    if (el == nullptr || (! el->hasTagName ("integer") && ! el->hasTagName ("real")))
+        return std::nullopt;
+    const auto raw = el->getAllSubText().trim();
+    if (raw.isEmpty())
+        return std::nullopt;
+    return raw.getIntValue();
+}
+
+void parsePlistOutputDict (const juce::XmlElement& outDict,
+                           int&                    slotChannel,
+                           schemas::Prefix&        prefix,
+                           std::set<int>&          keyswitchNotes,
+                           std::set<int>&          explicitChannels)
+{
+    const auto status = readPlistString (outDict, "Status");
+    if (status.isEmpty())
+        return;
+
+    int eventChannel = (slotChannel >= 0) ? std::clamp (slotChannel + 1, 1, 16) : 1;
+    if (const auto chOpt = readPlistInt (outDict, "Channel"))
+    {
+        if (*chOpt >= 1 && *chOpt <= 16)
+        {
+            eventChannel = *chOpt;
+            const int zeroBased = eventChannel - 1;
+            explicitChannels.insert (zeroBased);
+            if (slotChannel < 0)
+                slotChannel = zeroBased;
+        }
+    }
+
+    if (status.equalsIgnoreCase ("Note On"))
+    {
+        const auto mb1Opt = readPlistInt (outDict, "MB1");
+        if (! mb1Opt.has_value())
+            return;
+
+        const int note = std::clamp (*mb1Opt, 0, 127);
+        int vel = 100;
+        if (const auto v = readPlistInt (outDict, "ValueLow"))
+            vel = *v;
+        else if (const auto v2 = readPlistInt (outDict, "MB2"))
+            vel = *v2;
+        else if (const auto v3 = readPlistInt (outDict, "ValueHigh"))
+            vel = *v3;
+        vel = std::clamp (vel, 1, 127);
+
+        schemas::NoteEvent ne;
+        ne.channel    = eventChannel;
+        ne.note       = note;
+        ne.velocity   = vel;
+        ne.durationMs = 50;
+        prefix.events.emplace_back (std::move (ne));
+        keyswitchNotes.insert (note);
+    }
+    else if (status.equalsIgnoreCase ("Note Off"))
+    {
+        // Note Off is not a switch trigger; ignore cleanly.
+    }
+    else if (status.equalsIgnoreCase ("Controller"))
+    {
+        const auto mb1Opt = readPlistInt (outDict, "MB1");
+        if (! mb1Opt.has_value())
+            return;
+
+        int val = 0;
+        if (const auto v = readPlistInt (outDict, "ValueLow"))
+            val = *v;
+        else if (const auto v2 = readPlistInt (outDict, "MB2"))
+            val = *v2;
+        else if (const auto v3 = readPlistInt (outDict, "ValueHigh"))
+            val = *v3;
+
+        schemas::CcEvent cc;
+        cc.channel    = eventChannel;
+        cc.controller = std::clamp (*mb1Opt, 0, 127);
+        cc.value      = std::clamp (val, 0, 127);
+        prefix.events.emplace_back (std::move (cc));
+    }
+    else if (status.equalsIgnoreCase ("Program")
+             || status.equalsIgnoreCase ("Program Change"))
+    {
+        const auto mb1Opt = readPlistInt (outDict, "MB1");
+        if (! mb1Opt.has_value())
+            return;
+
+        schemas::ProgramChangeEvent pc;
+        pc.channel = eventChannel;
+        pc.program = std::clamp (*mb1Opt, 0, 127);
+        prefix.events.emplace_back (std::move (pc));
+    }
+    else if (status.equalsIgnoreCase ("Channel Pressure")
+             || status.equalsIgnoreCase ("Poly Pressure"))
+    {
+        // Recognized Logic Pro status types; not represented in MidiPrefixEvent.
+    }
+}
+
+ParsedExpressionMap parseLogicPlistRoot (const juce::XmlElement& root)
 {
     ParsedExpressionMap result;
 
-    if (xmlText.trim().isEmpty())
+    const auto* topDict = root.getChildByName ("dict");
+    if (topDict == nullptr)
     {
-        result.errorMessage = "Expression map file is empty.";
+        result.errorMessage = "Logic Pro plist is missing top-level <dict> element.";
         return result;
     }
 
-    auto root = juce::XmlDocument::parse (xmlText);
-    if (root == nullptr)
+    result.mapName = readPlistString (*topDict, "Name");
+
+    // Collect any input trigger keyswitches from top-level Switches array.
+    if (const auto* switchesEl = findPlistDictValue (*topDict, "Switches"))
     {
-        result.errorMessage = "Failed to parse XML in expression map file.";
+        if (switchesEl->hasTagName ("array"))
+        {
+            for (const auto* swDict = switchesEl->getFirstChildElement();
+                 swDict != nullptr;
+                 swDict = swDict->getNextElement())
+            {
+                if (! swDict->hasTagName ("dict"))
+                    continue;
+                if (readPlistString (*swDict, "Status").equalsIgnoreCase ("Note On"))
+                {
+                    if (const auto mb1 = readPlistInt (*swDict, "MB1"))
+                        result.keyswitchNotes.insert (std::clamp (*mb1, 0, 127));
+                }
+            }
+        }
+    }
+
+    const auto* artsEl = findPlistDictValue (*topDict, "Articulations");
+    if (artsEl == nullptr || ! artsEl->hasTagName ("array"))
+    {
+        result.errorMessage = "Logic Pro plist contains no Articulations <array>.";
         return result;
     }
 
-    if (! root->hasTagName ("InstrumentMap"))
+    std::set<int> explicitChannels;
+
+    for (const auto* artDict = artsEl->getFirstChildElement();
+         artDict != nullptr;
+         artDict = artDict->getNextElement())
     {
-        result.errorMessage = "Not a Cubase Expression Map (expected <InstrumentMap> root element).";
-        return result;
+        if (! artDict->hasTagName ("dict"))
+            continue;
+
+        const auto slotName = readPlistString (*artDict, "Name").trim();
+        if (isSeparatorName (slotName))
+            continue;
+
+        int slotChannel = -1;
+        if (const auto chOpt = readPlistInt (*artDict, "Channel"))
+        {
+            if (*chOpt >= 1 && *chOpt <= 16)
+            {
+                slotChannel = *chOpt - 1;
+                explicitChannels.insert (slotChannel);
+            }
+        }
+
+        schemas::Prefix prefix;
+        prefix.settleMs = 150;
+
+        if (const auto* outputEl = findPlistDictValue (*artDict, "Output"))
+        {
+            if (outputEl->hasTagName ("dict"))
+            {
+                parsePlistOutputDict (*outputEl, slotChannel, prefix,
+                                      result.keyswitchNotes, explicitChannels);
+            }
+            else if (outputEl->hasTagName ("array"))
+            {
+                for (const auto* outDict = outputEl->getFirstChildElement();
+                     outDict != nullptr;
+                     outDict = outDict->getNextElement())
+                {
+                    if (outDict->hasTagName ("dict"))
+                    {
+                        parsePlistOutputDict (*outDict, slotChannel, prefix,
+                                              result.keyswitchNotes, explicitChannels);
+                    }
+                }
+            }
+        }
+
+        if (prefix.events.empty() && slotChannel < 0)
+            continue;
+
+        ExpressionMapSlot slot;
+        slot.name          = slotName;
+        slot.suggestedType = classifyArticulationName (slotName);
+        slot.prefix        = std::move (prefix);
+        slot.midiChannel   = slotChannel;
+        result.slots.push_back (std::move (slot));
     }
 
-    result.mapName = expression_map_detail::readStringChild (*root, "name");
+    result.hasMultiChannel = (explicitChannels.size() > 1);
+    return result;
+}
 
-    const auto* slotsMember = expression_map_detail::findNamedChild (*root, "member", "slots");
+ParsedExpressionMap parseCubaseInstrumentMapRoot (const juce::XmlElement& root)
+{
+    ParsedExpressionMap result;
+
+    result.mapName = readStringChild (root, "name");
+
+    const auto* slotsMember = findNamedChild (root, "member", "slots");
     if (slotsMember == nullptr)
     {
         result.errorMessage = "Expression map contains no <member name=\"slots\"> section.";
         return result;
     }
 
-    const auto* slotsList = expression_map_detail::findNamedChild (*slotsMember, "list", "obj");
+    const auto* slotsList = findNamedChild (*slotsMember, "list", "obj");
     if (slotsList == nullptr)
     {
         result.errorMessage = "Expression map slots list is missing or empty.";
@@ -258,22 +484,22 @@ ParsedExpressionMap parseXml (const juce::String& xmlText)
             continue;
         }
 
-        const auto slotName = expression_map_detail::extractSlotName (*slotObj).trim();
-        if (expression_map_detail::isSeparatorName (slotName))
+        const auto slotName = extractSlotName (*slotObj).trim();
+        if (isSeparatorName (slotName))
             continue;
 
         int slotChannel = -1;
         schemas::Prefix prefix;
         prefix.settleMs = 150;
 
-        if (const auto* actionObj = expression_map_detail::findNamedChild (*slotObj, "obj", "action"))
+        if (const auto* actionObj = findNamedChild (*slotObj, "obj", "action"))
         {
-            if (const auto ch = expression_map_detail::readIntChild (*actionObj, "channel"))
+            if (const auto ch = readIntChild (*actionObj, "channel"))
                 slotChannel = *ch;
 
-            if (const auto* midiMember = expression_map_detail::findNamedChild (*actionObj, "member", "midiMessages"))
+            if (const auto* midiMember = findNamedChild (*actionObj, "member", "midiMessages"))
             {
-                if (const auto* msgList = expression_map_detail::findNamedChild (*midiMember, "list", "obj"))
+                if (const auto* msgList = findNamedChild (*midiMember, "list", "obj"))
                 {
                     for (const auto* evObj = msgList->getFirstChildElement();
                          evObj != nullptr;
@@ -285,7 +511,7 @@ ParsedExpressionMap parseXml (const juce::String& xmlText)
                             continue;
                         }
 
-                        const auto statusOpt = expression_map_detail::readIntChild (*evObj, "status");
+                        const auto statusOpt = readIntChild (*evObj, "status");
                         if (! statusOpt.has_value())
                             continue;
 
@@ -296,8 +522,8 @@ ParsedExpressionMap parseXml (const juce::String& xmlText)
                                                  ? std::clamp (slotChannel + 1, 1, 16)
                                                  : std::clamp (lowNib + 1, 1, 16);
 
-                        const int data1 = expression_map_detail::readIntChild (*evObj, "data1").value_or (0);
-                        const int data2 = expression_map_detail::readIntChild (*evObj, "data2").value_or (0);
+                        const int data1 = readIntChild (*evObj, "data1").value_or (0);
+                        const int data2 = readIntChild (*evObj, "data2").value_or (0);
 
                         if (highNib == 0x90)
                         {
@@ -350,6 +576,43 @@ ParsedExpressionMap parseXml (const juce::String& xmlText)
     return result;
 }
 
+}  // namespace expression_map_detail
+}  // namespace
+
+ParsedExpressionMap parseXml (const juce::String& xmlText)
+{
+    ParsedExpressionMap result;
+
+    if (xmlText.trim().isEmpty())
+    {
+        result.errorMessage = "Expression map file is empty.";
+        return result;
+    }
+
+    if (xmlText.startsWith ("bplist"))
+    {
+        result.errorMessage = expression_map_detail::kBinaryPlistError;
+        return result;
+    }
+
+    auto root = juce::XmlDocument::parse (xmlText);
+    if (root == nullptr)
+    {
+        result.errorMessage = "Failed to parse XML in expression map file.";
+        return result;
+    }
+
+    if (root->hasTagName ("InstrumentMap"))
+        return expression_map_detail::parseCubaseInstrumentMapRoot (*root);
+
+    if (root->hasTagName ("plist"))
+        return expression_map_detail::parseLogicPlistRoot (*root);
+
+    result.errorMessage =
+        "Unrecognized expression map format (expected Cubase <InstrumentMap> or Logic Pro <plist> root element).";
+    return result;
+}
+
 ParsedExpressionMap load (const juce::File& file)
 {
     ParsedExpressionMap result;
@@ -359,13 +622,21 @@ ParsedExpressionMap load (const juce::File& file)
         return result;
     }
 
-    const auto text = file.loadFileAsString();
-    if (text.isEmpty())
+    juce::MemoryBlock raw;
+    if (! file.loadFileAsData (raw) || raw.isEmpty())
     {
         result.errorMessage = "Could not read expression map file: " + file.getFileName();
         return result;
     }
 
+    if (raw.getSize() >= 6 && std::memcmp (raw.getData(), "bplist", 6) == 0)
+    {
+        result.errorMessage = expression_map_detail::kBinaryPlistError;
+        return result;
+    }
+
+    const auto text = juce::String::fromUTF8 (static_cast<const char*> (raw.getData()),
+                                              static_cast<int> (raw.getSize()));
     result = parseXml (text);
     if (result.ok() && result.mapName.isEmpty())
         result.mapName = file.getFileNameWithoutExtension();

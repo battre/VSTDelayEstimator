@@ -95,7 +95,7 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     deleteAllButton    .setTooltip ("Delete all configured articulations from this project.");
     importExprMapButton.setButtonText (app::utf8 (u8"Import Expr. Map…"));
     importExprMapButton.setTooltip (
-        "Import articulations from a Cubase .expressionmap file (Attributes or Directions), "
+        "Import articulations from a Cubase .expressionmap or Logic Pro Articulation Set .plist file, "
         "with optional automatic playable-range and round-robin probing.");
     importExprMapButton.onClick = [this] { launchExpressionMapImportDialog(); };
     addAndMakeVisible (newButton);
@@ -1632,9 +1632,9 @@ void ArticulationsPage::launchFindRangesDialog()
 void ArticulationsPage::launchExpressionMapImportDialog()
 {
     importChooser = std::make_unique<juce::FileChooser> (
-        app::utf8 (u8"Choose a Cubase Expression Map (.expressionmap — A or D maps work identically)"),
+        app::utf8 (u8"Choose an Expression Map (.expressionmap) or Logic Pro Articulation Set (.plist)"),
         juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
-        "*.expressionmap;*.xml");
+        "*.expressionmap;*.plist;*.xml");
 
     juce::Component::SafePointer<ArticulationsPage> safeThis (this);
     importChooser->launchAsync (
@@ -1679,7 +1679,7 @@ void ArticulationsPage::launchExpressionMapImportDialog()
                 });
 
             juce::DialogWindow::LaunchOptions opts;
-            opts.dialogTitle                  = "Import Cubase Expression Map";
+            opts.dialogTitle                  = "Import Expression Map / Articulation Set";
             opts.content.setOwned (dialog);
             opts.componentToCentreAround       = safeThis.getComponent();
             opts.escapeKeyTriggersCloseButton = true;

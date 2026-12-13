@@ -26,7 +26,7 @@
 namespace vstdelayest::io
 {
 
-/** One parsed sound slot from a Cubase `.expressionmap` XML file. */
+/** One parsed articulation slot from a Cubase `.expressionmap` or Logic Pro `.plist` file. */
 struct ExpressionMapSlot
 {
     juce::String              name;
@@ -35,14 +35,14 @@ struct ExpressionMapSlot
     int                       midiChannel   { -1 };  ///< -1 = unchanged / ch 1; 0..15 = explicit 0-based channel
 };
 
-/** Result of parsing a Cubase `.expressionmap` file. */
+/** Result of parsing a Cubase `.expressionmap` or Logic Pro Articulation Set `.plist` file. */
 struct ParsedExpressionMap
 {
     juce::String                    mapName;
     std::vector<ExpressionMapSlot>  slots;
-    /** All MIDI note numbers used as keyswitches (`status 0x90`) anywhere in
-     *  the expression map.  Passed to RangeProber as excluded pitches so keyswitch
-     *  notes are never mistaken for playable notes. */
+    /** All MIDI note numbers used as keyswitches (`status 0x90` / `"Note On"`) anywhere in
+     *  the expression map or articulation set.  Passed to RangeProber as excluded pitches so
+     *  keyswitch notes are never mistaken for playable notes. */
     std::set<int>                   keyswitchNotes;
     /** True when the map targets more than one distinct explicit MIDI channel
      *  (`channel >= 0`), e.g. Babylon Waves `-MC` multi-channel maps. */
@@ -56,10 +56,10 @@ struct ParsedExpressionMap
 namespace ExpressionMapIO
 {
 
-/** Parse a Cubase `<InstrumentMap>` XML document from a string. */
+/** Auto-detect and parse a Cubase `<InstrumentMap>` or Logic Pro XML `<plist>` document. */
 [[nodiscard]] ParsedExpressionMap parseXml (const juce::String& xmlText);
 
-/** Read and parse a Cubase `.expressionmap` file from disk. */
+/** Read and parse a Cubase `.expressionmap` or Logic Pro `.plist` file from disk. */
 [[nodiscard]] ParsedExpressionMap load (const juce::File& file);
 
 /** Heuristically classify an articulation name into Short / Sustain / Legato.

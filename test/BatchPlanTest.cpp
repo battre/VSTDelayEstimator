@@ -397,12 +397,19 @@ TEST (CliRunner, ValidateAndLoaderStubs)
     EXPECT_EQ (runCli ({ "validate", planFile.getFullPathName().toStdString() }, out, err), 0);
     EXPECT_NE (out.str().find ("Status: VALID"), std::string::npos);
 
-    // vstpreset returns structured "not yet implemented" error
+    // vstpreset works in --dry-run (implemented in Phase 2) and reports a clear error
+    // when executed without articulations / preset file
+    out.str (""); err.str ("");
+    EXPECT_EQ (runCli ({ "run-one", tmp.dir.getChildFile ("proj_vst").getFullPathName().toStdString(),
+                         "--plan", planFile.getFullPathName().toStdString(),
+                         "--id", "vst_preset_item", "--dry-run" }, out, err), 0);
+    EXPECT_NE (out.str().find ("vstpreset"), std::string::npos);
+
     out.str (""); err.str ("");
     EXPECT_NE (runCli ({ "run-one", tmp.dir.getChildFile ("proj_vst").getFullPathName().toStdString(),
                          "--plan", planFile.getFullPathName().toStdString(),
                          "--id", "vst_preset_item" }, out, err), 0);
-    EXPECT_NE (err.str().find ("not yet implemented"), std::string::npos);
+    EXPECT_EQ (err.str().find ("not yet implemented"), std::string::npos);
 
     // kontakt_nki_dnd returns structured "not yet implemented" error
     out.str (""); err.str ("");

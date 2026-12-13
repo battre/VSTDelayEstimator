@@ -287,7 +287,7 @@ ExpressionMapImportDialog::ExpressionMapImportDialog (project::Project&         
 
     subtitleLabel.setColour (juce::Label::textColourId, theme::textDim());
     subtitleLabel.setFont (juce::FontOptions (12.0f));
-    subtitleLabel.setText ("Attributes (A) and Directions (D) maps work identically.",
+    subtitleLabel.setText ("Supports Cubase Expression Maps (.expressionmap) and Logic Pro Articulation Sets (.plist).",
                            juce::dontSendNotification);
     addAndMakeVisible (subtitleLabel);
 

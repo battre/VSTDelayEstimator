@@ -175,6 +175,7 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/hosting/PluginScanWorker.cpp
   audio_plugin/hosting/PreviewAudioPlayer.cpp
   audio_plugin/hosting/HostedPluginManager.cpp
+  audio_plugin/hosting/VstPresetLoader.cpp
   audio_plugin/measure/OfflineRenderer.cpp
   audio_plugin/measure/Features.cpp
   audio_plugin/measure/Cell.cpp
