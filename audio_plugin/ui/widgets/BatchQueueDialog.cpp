@@ -23,6 +23,7 @@
 #include "../../analysis/MasterReport.h"
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
+#include "../../schemas/BatchPlan.h"
 #include "../../schemas/InstrumentSummary.h"
 
 namespace vstdelayest::ui::widgets
@@ -281,9 +282,70 @@ BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
             {
                 const auto reportDir  = batch_dialog_detail::findCommonParentDirectory (projDirs);
                 const auto reportFile = reportDir.getChildFile ("master_report.html");
-                const auto reportData = analysis::loadMasterReportFromProjectDirs (
-                    projDirs, "Batch Measurement Report");
-                const auto reportRes  = analysis::writeMasterReport (reportData, reportFile);
+                const auto planFile   = reportDir.getChildFile ("batch_plan.yaml");
+
+                // If a batch_plan.yaml lives in reportDir, sync the statuses of the
+                // projects we just ran and build master_report.html from the full plan
+                // so previously measured instruments are never dropped from the report.
+                analysis::MasterReportData reportData;
+                if (planFile.existsAsFile())
+                {
+                    try
+                    {
+                        auto plan = schemas::loadBatchPlan (planFile);
+                        const auto planDir = planFile.getParentDirectory();
+                        const auto rootDir = plan.outputRoot.empty()
+                                                 ? planDir
+                                                 : (juce::File::isAbsolutePath (juce::String (plan.outputRoot))
+                                                        ? juce::File (juce::String (plan.outputRoot))
+                                                        : planDir.getChildFile (juce::String (plan.outputRoot)));
+                        bool planChanged = false;
+                        for (auto& inst : plan.instruments)
+                        {
+                            if (inst.projectDir.empty())
+                                continue;
+                            const auto instDir = juce::File::isAbsolutePath (juce::String (inst.projectDir))
+                                                     ? juce::File (juce::String (inst.projectDir))
+                                                     : rootDir.getChildFile (juce::String (inst.projectDir));
+                            for (const auto& p : sum.projects)
+                            {
+                                if (p.projectDir != instDir)
+                                    continue;
+                                if (p.status == measure::BatchProjectStatus::Done)
+                                {
+                                    inst.status = schemas::BatchItemStatus::Done;
+                                    inst.lastError.clear();
+                                    if (p.runDir.getFullPathName().isNotEmpty())
+                                        inst.lastRunDir = p.runDir.getFullPathName().toStdString();
+                                    inst.lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+                                    planChanged = true;
+                                }
+                                else if (p.status == measure::BatchProjectStatus::Failed)
+                                {
+                                    inst.status = schemas::BatchItemStatus::Failed;
+                                    inst.lastError = p.errorMessage;
+                                    inst.lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+                                    planChanged = true;
+                                }
+                            }
+                        }
+                        if (planChanged)
+                            schemas::saveBatchPlan (planFile, plan);
+                    }
+                    catch (...)
+                    {
+                        // Best-effort sync; still load master report from plan below.
+                    }
+
+                    reportData = analysis::loadMasterReportFromBatchPlan (planFile);
+                }
+                else
+                {
+                    reportData = analysis::loadMasterReportFromProjectDirs (
+                        projDirs, "Batch Measurement Report");
+                }
+
+                const auto reportRes = analysis::writeMasterReport (reportData, reportFile);
                 if (reportRes.ok)
                 {
                     safeSelf->masterReportFile = reportFile;
