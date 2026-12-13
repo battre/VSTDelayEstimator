@@ -225,10 +225,11 @@ std::string CaptureSprintSession::sanitiseStem (const std::string& raw,
 
 std::vector<juce::File> CaptureSprintSession::findExpressionMapFiles (const juce::File& exprMapFolder)
 {
-    std::vector<juce::File> found;
+    std::vector<juce::File> raw;
     if (! exprMapFolder.isDirectory())
-        return found;
+        return raw;
 
+    std::set<std::string> lowerNames;
     for (const auto& entry : juce::RangedDirectoryIterator (exprMapFolder,
                                                             /*isRecursive=*/false,
                                                             "*",
@@ -237,6 +238,44 @@ std::vector<juce::File> CaptureSprintSession::findExpressionMapFiles (const juce
         const auto f   = entry.getFile();
         const auto ext = f.getFileExtension().toLowerCase();
         if (ext == ".expressionmap" || ext == ".plist")
+        {
+            raw.push_back (f);
+            lowerNames.insert (f.getFileName().toLowerCase().toStdString());
+        }
+    }
+
+    const bool isArtConductorPath = exprMapFolder.getFullPathName().containsIgnoreCase ("Art Conductor");
+
+    auto isCubaseDirectionsDuplicate = [&] (const juce::File& f) -> bool
+    {
+        if (f.getFileExtension().toLowerCase() != ".expressionmap")
+            return false;
+
+        const juce::String stem = f.getFileNameWithoutExtension();
+        juce::String baseWithoutD;
+        juce::juce_wchar sep = 0;
+        if (stem.endsWithIgnoreCase (" D"))       { baseWithoutD = stem.dropLastCharacters (2); sep = ' '; }
+        else if (stem.endsWithIgnoreCase ("_D"))  { baseWithoutD = stem.dropLastCharacters (2); sep = '_'; }
+        else if (stem.endsWithIgnoreCase ("-D"))  { baseWithoutD = stem.dropLastCharacters (2); sep = '-'; }
+        else
+            return false;
+
+        if (isArtConductorPath)
+            return true;
+
+        // Outside an Art Conductor path, still skip a " D.expressionmap" if a
+        // matching " A.expressionmap" sibling is present in the same folder.
+        const auto siblingA = (baseWithoutD + juce::String::charToString (sep) + "A.expressionmap")
+                                  .toLowerCase()
+                                  .toStdString();
+        return lowerNames.count (siblingA) > 0;
+    };
+
+    std::vector<juce::File> found;
+    found.reserve (raw.size());
+    for (const auto& f : raw)
+    {
+        if (! isCubaseDirectionsDuplicate (f))
             found.push_back (f);
     }
 

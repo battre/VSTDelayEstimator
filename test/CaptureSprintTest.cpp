@@ -883,3 +883,36 @@ TEST (CaptureSprintDialog, ShortcutWorksWhenFilterEditorsAreOriginatingComponent
     EXPECT_TRUE (dialog.keyPressed (cmdS, editors[2]));
     EXPECT_EQ (dialog.getSession().needsPrepCount(), 1);
 }
+
+TEST (CaptureSprintSession, IgnoresCubaseDirectionsMapsInArtConductorAndPairedFolders)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    // 1. Inside an "Art Conductor" path: ignore all " D.expressionmap" / "_D" / "-D",
+    //    even without a sibling A, while keeping " A.expressionmap" and names merely ending in 'd'.
+    const auto acDir = tmp.child ("Art Conductor Cubase/Strings");
+    acDir.createDirectory();
+    acDir.getChildFile ("CSSS17 Violins 1 A.expressionmap").replaceWithText ("<InstrumentMap/>");
+    acDir.getChildFile ("CSSS17 Violins 1 D.expressionmap").replaceWithText ("<InstrumentMap/>");
+    acDir.getChildFile ("Solo Cello D.expressionmap").replaceWithText ("<InstrumentMap/>");
+    acDir.getChildFile ("Woodwind.expressionmap").replaceWithText ("<InstrumentMap/>");
+
+    const auto acFiles = project::CaptureSprintSession::findExpressionMapFiles (acDir);
+    ASSERT_EQ (acFiles.size(), 2u);
+    EXPECT_EQ (acFiles[0].getFileName(), "CSSS17 Violins 1 A.expressionmap");
+    EXPECT_EQ (acFiles[1].getFileName(), "Woodwind.expressionmap");
+
+    // 2. Outside an "Art Conductor" path: skip " D.expressionmap" when paired with " A.expressionmap",
+    //    but keep an unpaired "Horn D.expressionmap".
+    const auto genericDir = tmp.child ("OtherMaps");
+    genericDir.createDirectory();
+    genericDir.getChildFile ("Cellos A.expressionmap").replaceWithText ("<InstrumentMap/>");
+    genericDir.getChildFile ("Cellos D.expressionmap").replaceWithText ("<InstrumentMap/>");
+    genericDir.getChildFile ("Horn D.expressionmap").replaceWithText ("<InstrumentMap/>");
+
+    const auto genFiles = project::CaptureSprintSession::findExpressionMapFiles (genericDir);
+    ASSERT_EQ (genFiles.size(), 2u);
+    EXPECT_EQ (genFiles[0].getFileName(), "Cellos A.expressionmap");
+    EXPECT_EQ (genFiles[1].getFileName(), "Horn D.expressionmap");
+}

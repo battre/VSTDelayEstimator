@@ -32,7 +32,7 @@ Inspect those locations **read-only** to inventory instruments and match them to
 
 - **Kontakt / Native Instruments:** Inspect Native Access metadata, Kontakt's `komplete.db3` (read-only SQLite query), and library folders for `.nki`, `.nkm`, `.nksn`, and `.nksf` files.
 - **VST3 Presets:** Scan DAW/user preset folders for `.vstpreset` files (Cubase/Nuendo track or instrument presets).
-- **Expression Maps:** Parse filenames and directory structure of `.expressionmap` (Cubase XML) and `.plist` (Logic Pro articulation sets) to pair each instrument with its expression map.
+- **Expression Maps:** Parse filenames and directory structure of `.expressionmap` (Cubase XML) and `.plist` (Logic Pro articulation sets) to pair each instrument with its expression map. When Cubase expression-map folders contain paired Attributes (`… A.expressionmap`) and Directions (`… D.expressionmap`) variants for the same instrument (such as in Art Conductor folders), ignore the `D.expressionmap` duplicates and use only the `A.expressionmap` files.
 - **Local Vendor Manuals / Setup Notes:** If the user has local setup notes or vendor PDFs (e.g., required mic positions, legato speed settings, CC1/CC11 assignments, or keyswitch ranges), summarize only the actionable 1–2 line checklist into each instrument's `setup_notes` field in the user's local `batch_plan.yaml`.
 
 ### Step 2: 4-Tier Prioritization & Time-Budgeted Batches
