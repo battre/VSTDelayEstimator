@@ -850,7 +850,7 @@ void WelcomePage::launchCaptureSprintDialog()
                                                       theme::bg(),
                                                       closeWindowAsync);
     win->setContentOwned (content, true);
-    win->setResizeLimits (760, 520, 1600, 1200);
+    win->setResizeLimits (820, 560, 1600, 1200);
     win->centreAroundComponent (this, win->getWidth(), win->getHeight());
     win->setVisible (true);
     win->toFront (true);

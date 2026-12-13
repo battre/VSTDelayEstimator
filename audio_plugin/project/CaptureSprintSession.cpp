@@ -100,6 +100,19 @@ schemas::Plugin makePluginSchema (const juce::PluginDescription& desc,
     return p;
 }
 
+std::vector<std::string> cleanFilterList (const std::vector<std::string>& raw)
+{
+    std::vector<std::string> cleaned;
+    cleaned.reserve (raw.size());
+    for (const auto& entry : raw)
+    {
+        const auto trimmed = juce::String (entry).trim();
+        if (trimmed.isNotEmpty())
+            cleaned.push_back (trimmed.toStdString());
+    }
+    return cleaned;
+}
+
 }  // namespace
 
 // ── Static helpers ───────────────────────────────────────────────────────────
@@ -177,11 +190,12 @@ bool CaptureSprintSession::loadPlan (const juce::File& batchPlanFile, std::strin
     }
 }
 
-bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&  exprMapFolder,
-                                                           const juce::File&  outputRoot,
-                                                           const std::string& libraryName,
-                                                           const juce::File&  planOutputFile,
-                                                           std::string&       outError)
+bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&          exprMapFolder,
+                                                           const juce::File&          outputRoot,
+                                                           const std::string&         libraryName,
+                                                           const juce::File&          planOutputFile,
+                                                           std::string&               outError,
+                                                           const CreateSprintOptions& opts)
 {
     outError.clear();
 
@@ -256,9 +270,12 @@ bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&  ex
         inst.library           = effectiveLibrary;
         inst.instrument        = instName;
         inst.projectDir        = uniqueDir;
+        inst.priority          = 2;
         inst.status            = schemas::BatchItemStatus::NeedsPrep;
         inst.loader            = schemas::BatchLoaderType::NeedsManualPrep;
         inst.expressionMapPath = mapFile.getFullPathName().toStdString();
+        inst.samplingProfile   = opts.samplingProfile;
+        inst.cc1OffForShorts   = opts.cc1OffForShorts;
 
         newPlan.instruments.push_back (std::move (inst));
     }
@@ -356,6 +373,145 @@ void CaptureSprintSession::setCurrentSetupNotes (const std::string& notes)
 {
     if (auto* inst = currentInstrument())
         inst->setupNotes = notes;
+}
+
+bool CaptureSprintSession::setCurrentPriority (int priority, std::string& outError)
+{
+    outError.clear();
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+
+    const int clamped = std::clamp (priority, 1, 4);
+    if (inst->priority == clamped)
+        return true;
+
+    const auto previousInst = *inst;
+    inst->priority          = clamped;
+    inst->lastUpdatedUtc    = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+    if (loaded && planFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveBatchPlan (planFile, plan);
+        }
+        catch (const std::exception& e)
+        {
+            *inst    = previousInst;
+            outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CaptureSprintSession::setCurrentSamplingProfile (schemas::SamplingProfile profile,
+                                                      std::string&             outError)
+{
+    outError.clear();
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+
+    if (inst->samplingProfile == profile)
+        return true;
+
+    const auto previousInst = *inst;
+    inst->samplingProfile   = profile;
+    inst->lastUpdatedUtc    = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+    if (loaded && planFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveBatchPlan (planFile, plan);
+        }
+        catch (const std::exception& e)
+        {
+            *inst    = previousInst;
+            outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CaptureSprintSession::setCurrentCc1OffForShorts (bool enabled, std::string& outError)
+{
+    outError.clear();
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+
+    if (inst->cc1OffForShorts == enabled)
+        return true;
+
+    const auto previousInst = *inst;
+    inst->cc1OffForShorts   = enabled;
+    inst->lastUpdatedUtc    = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+    if (loaded && planFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveBatchPlan (planFile, plan);
+        }
+        catch (const std::exception& e)
+        {
+            *inst    = previousInst;
+            outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CaptureSprintSession::setCurrentArticulationFilters (std::vector<std::string> include,
+                                                          std::vector<std::string> exclude,
+                                                          std::string&             outError)
+{
+    outError.clear();
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+
+    auto cleanInc = cleanFilterList (include);
+    auto cleanExc = cleanFilterList (exclude);
+    if (inst->articulationInclude == cleanInc && inst->articulationExclude == cleanExc)
+        return true;
+
+    const auto previousInst   = *inst;
+    inst->articulationInclude = std::move (cleanInc);
+    inst->articulationExclude = std::move (cleanExc);
+    inst->lastUpdatedUtc      = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+    if (loaded && planFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveBatchPlan (planFile, plan);
+        }
+        catch (const std::exception& e)
+        {
+            *inst    = previousInst;
+            outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+            return false;
+        }
+    }
+    return true;
 }
 
 // ── Capture ──────────────────────────────────────────────────────────────────
@@ -686,6 +842,19 @@ void CaptureSprintSession::rebuildVisibleIndices (std::size_t preferredPlanIdx,
     }
 
     currentVisibleIdx = 0;
+}
+
+std::vector<std::string> cleanFilterList (const std::vector<std::string>& raw)
+{
+    std::vector<std::string> cleaned;
+    cleaned.reserve (raw.size());
+    for (const auto& entry : raw)
+    {
+        const auto trimmed = juce::String (entry).trim();
+        if (trimmed.isNotEmpty())
+            cleaned.push_back (trimmed.toStdString());
+    }
+    return cleaned;
 }
 
 }  // namespace vstdelayest::project

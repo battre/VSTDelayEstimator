@@ -87,6 +87,10 @@ private:
     void unloadHostedPlugin (bool updateUi = true);
 
     void handleShowAllToggled();
+    void handlePriorityChanged();
+    void handleSamplingProfileChanged();
+    void handleCc1OffForShortsToggled();
+    void commitArticulationFilters();
     void handlePreviousClicked();
     void handleSkipClicked();
     void handleMarkSkippedClicked();
@@ -108,8 +112,9 @@ private:
     std::unique_ptr<PluginEditorWindow>     editorWindow;
     StateProvider                           testStateProvider;
 
-    bool                                    syncingListSelection { false };
-    bool                                    syncingNotesEditor   { false };
+    bool                                    syncingListSelection      { false };
+    bool                                    syncingNotesEditor        { false };
+    bool                                    syncingInstrumentControls { false };
 
     // ── Top plan bar ─────────────────────────────────────────────────────────
     juce::TextButton                        loadPlanButton;
@@ -137,6 +142,18 @@ private:
     juce::Label                             instrumentTitleLabel;
     juce::Label                             libraryDetailLabel;
     juce::Label                             projectDirLabel;
+
+    juce::Label                             priorityLabel;
+    juce::ComboBox                          priorityCombo;
+    juce::Label                             profileLabel;
+    juce::ComboBox                          profileCombo;
+    juce::ToggleButton                      cc1OffShortsToggle { "Disable CC1 on Shorts" };
+
+    juce::Label                             includeFilterLabel;
+    juce::TextEditor                        includeFilterEditor;
+    juce::Label                             excludeFilterLabel;
+    juce::TextEditor                        excludeFilterEditor;
+
     juce::Label                             setupNotesHeaderLabel;
     juce::TextEditor                        setupNotesEditor;
 

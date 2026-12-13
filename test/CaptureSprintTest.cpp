@@ -686,3 +686,200 @@ TEST (CaptureSprintSession, CaptureCurrentImportsExpressionMapArticulations)
     EXPECT_TRUE (proj.hasArticulations());
     EXPECT_EQ (proj.articulationFiles().size(), 2u);
 }
+
+TEST (CaptureSprintSession, CreateFromExpressionMapsAppliesSprintOptions)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir    = tmp.child ("maps_opts");
+    const auto outputRoot = tmp.child ("out_opts");
+    const auto planFile   = outputRoot.getChildFile ("batch_plan.yaml");
+    mapsDir.createDirectory();
+    mapsDir.getChildFile ("Violins.expressionmap").replaceWithText ("<InstrumentMap/>");
+    mapsDir.getChildFile ("Cellos.plist").replaceWithText ("<plist/>");
+
+    project::CaptureSprintSession session;
+    std::string err;
+    const project::CreateSprintOptions opts { schemas::SamplingProfile::Survey, false };
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (
+        mapsDir, outputRoot, "CSS", planFile, err, opts)) << err;
+
+    const auto reloaded = schemas::loadBatchPlan (planFile);
+    ASSERT_EQ (reloaded.instruments.size(), 2u);
+    for (const auto& inst : reloaded.instruments)
+    {
+        EXPECT_EQ (inst.priority,        2);
+        EXPECT_EQ (inst.samplingProfile, schemas::SamplingProfile::Survey);
+        EXPECT_FALSE (inst.cc1OffForShorts);
+    }
+}
+
+TEST (CaptureSprintSession, PerInstrumentSettersPersistAndTakeEffectInCapture)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir = tmp.child ("maps_setters");
+    mapsDir.createDirectory();
+
+    const char* kThreeArtPlist = R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Name</key><string>Strings</string>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>Name</key><string>Spiccato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>24</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>Name</key><string>Legato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>26</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>Name</key><string>Tremolo FX</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>28</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>)xml";
+
+    mapsDir.getChildFile ("Alpha_Violins.plist").replaceWithText (kThreeArtPlist);
+    mapsDir.getChildFile ("Beta_Cellos.plist").replaceWithText (kThreeArtPlist);
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (
+        mapsDir, outRoot, "Test Strings", planFile, err)) << err;
+
+    // 1. Mutate Alpha_Violins: priority (clamped), Survey profile, cc1OffForShorts = false,
+    //    and include only spiccato + legato (excluding fx).
+    ASSERT_TRUE (session.setCurrentPriority (0, err)) << err;  // clamps to 1
+    EXPECT_EQ (session.currentInstrument()->priority, 1);
+    ASSERT_TRUE (session.setCurrentPriority (99, err)) << err; // clamps to 4
+    EXPECT_EQ (session.currentInstrument()->priority, 4);
+    ASSERT_TRUE (session.setCurrentPriority (1, err)) << err;
+
+    ASSERT_TRUE (session.setCurrentSamplingProfile (schemas::SamplingProfile::Survey, err)) << err;
+    ASSERT_TRUE (session.setCurrentCc1OffForShorts (false, err)) << err;
+    ASSERT_TRUE (session.setCurrentArticulationFilters (
+        { " spiccato ", "legato", "" }, { "fx" }, err)) << err;
+
+    // Verify atomic persistence to batch_plan.yaml before capture
+    {
+        const auto reloaded = schemas::loadBatchPlan (planFile);
+        ASSERT_EQ (reloaded.instruments.size(), 2u);
+        const auto& v = reloaded.instruments[0];
+        EXPECT_EQ (v.priority, 1);
+        EXPECT_EQ (v.samplingProfile, schemas::SamplingProfile::Survey);
+        EXPECT_FALSE (v.cc1OffForShorts);
+        EXPECT_EQ (v.articulationInclude, (std::vector<std::string> { "spiccato", "legato" }));
+        EXPECT_EQ (v.articulationExclude, (std::vector<std::string> { "fx" }));
+    }
+
+    const std::string payload = "FAKE_STATE_BYTES";
+    juce::MemoryBlock state (payload.data(), payload.size());
+    ASSERT_TRUE (session.captureCurrent (makeSyntheticPluginDesc(), state, 48000, 512, err)) << err;
+
+    // Verify Alpha_Violins imported ONLY Spiccato & Legato (Tremolo FX filtered out),
+    // and Spiccato does NOT have cc1Override == {-1} because cc1OffForShorts == false,
+    // and Survey sampling profile downsampled the grid.
+    {
+        const auto projDir = outRoot.getChildFile ("alpha_violins");
+        const auto proj    = project::ProjectIO::load (projDir);
+        ASSERT_EQ (proj.articulationFiles().size(), 2u);
+
+        const auto spicFile = projDir.getChildFile ("articulations/spiccato.yaml");
+        const auto legFile  = projDir.getChildFile ("articulations/legato.yaml");
+        const auto fxFile   = projDir.getChildFile ("articulations/tremolo_fx.yaml");
+        ASSERT_TRUE (spicFile.existsAsFile());
+        ASSERT_TRUE (legFile.existsAsFile());
+        EXPECT_FALSE (fxFile.existsAsFile());
+
+        const auto spic = io::YamlIO::load (spicFile).as<schemas::Articulation>();
+        EXPECT_FALSE (spic.cc1Override.has_value());
+        EXPECT_GT (spic.range.step, 3);  // Survey downsamples range.step from default 3
+    }
+
+    // 2. Now on Beta_Cellos (cc1OffForShorts == true by default, Full profile):
+    //    set include filter to "spiccato" only, capture, and verify cc1Override == {-1}.
+    ASSERT_NE (session.currentInstrument(), nullptr);
+    EXPECT_EQ (session.currentInstrument()->instrument, "Beta_Cellos");
+    EXPECT_TRUE (session.currentInstrument()->cc1OffForShorts);
+    ASSERT_TRUE (session.setCurrentArticulationFilters ({ "spiccato" }, {}, err)) << err;
+
+    ASSERT_TRUE (session.captureCurrent (makeSyntheticPluginDesc(), state, 48000, 512, err)) << err;
+
+    {
+        const auto projDir  = outRoot.getChildFile ("beta_cellos");
+        const auto proj     = project::ProjectIO::load (projDir);
+        ASSERT_EQ (proj.articulationFiles().size(), 1u);
+
+        const auto spicFile = projDir.getChildFile ("articulations/spiccato.yaml");
+        ASSERT_TRUE (spicFile.existsAsFile());
+        const auto spic = io::YamlIO::load (spicFile).as<schemas::Articulation>();
+        ASSERT_TRUE (spic.cc1Override.has_value());
+        EXPECT_EQ (*spic.cc1Override, (std::vector<int> { -1 }));
+        EXPECT_EQ (spic.range.step, 3);  // Full profile keeps default range.step
+    }
+}
+
+TEST (CaptureSprintDialog, ShortcutWorksWhenFilterEditorsAreOriginatingComponent)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    schemas::saveBatchPlan (planFile, makeMixedPlan (outRoot));
+
+    hosting::HostedPluginManager manager;
+    ui::widgets::CaptureSprintDialog dialog (manager);
+    dialog.setBounds (0, 0, 860, 620);
+    dialog.resized();
+
+    ASSERT_TRUE (dialog.loadPlanFile (planFile));
+
+    const std::string payload = "FILTER_FOCUSED_SHORTCUT_STATE";
+    dialog.setTestStateProvider (
+        makeSyntheticPluginDesc(),
+        [payload]
+        {
+            return juce::MemoryBlock (payload.data(), payload.size());
+        });
+
+    std::vector<juce::TextEditor*> editors;
+    for (int i = 0; i < dialog.getNumChildComponents(); ++i)
+    {
+        if (auto* te = dynamic_cast<juce::TextEditor*> (dialog.getChildComponent (i)))
+            editors.push_back (te);
+    }
+    // Expect setupNotesEditor + includeFilterEditor + excludeFilterEditor
+    ASSERT_EQ (editors.size(), 3u);
+
+    const juce::KeyPress cmdS ('s', juce::ModifierKeys::commandModifier, 's');
+    EXPECT_TRUE (dialog.keyPressed (cmdS, editors[1]));
+    EXPECT_EQ (dialog.getSession().needsPrepCount(), 2);
+
+    EXPECT_TRUE (dialog.keyPressed (cmdS, editors[2]));
+    EXPECT_EQ (dialog.getSession().needsPrepCount(), 1);
+}

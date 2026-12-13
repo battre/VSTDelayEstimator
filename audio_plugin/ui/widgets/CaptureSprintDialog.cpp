@@ -74,15 +74,52 @@ juce::String statusBadgeText (schemas::BatchItemStatus status)
     return {};
 }
 
+juce::Colour priorityBadgeColour (int priority)
+{
+    switch (std::clamp (priority, 1, 4))
+    {
+        case 1:  return theme::accent();
+        case 2:  return theme::textDim();
+        default: return theme::textDim().withAlpha (0.65f);
+    }
+}
+
+juce::String formatFilterList (const std::vector<std::string>& items)
+{
+    juce::StringArray parts;
+    for (const auto& s : items)
+    {
+        const auto trimmed = juce::String (s).trim();
+        if (trimmed.isNotEmpty())
+            parts.add (trimmed);
+    }
+    return parts.joinIntoString (", ");
+}
+
+std::vector<std::string> parseFilterList (const juce::String& text)
+{
+    std::vector<std::string> out;
+    juce::StringArray tokens;
+    tokens.addTokens (text, ",", "");
+    for (const auto& tok : tokens)
+    {
+        const auto trimmed = tok.trim();
+        if (trimmed.isNotEmpty())
+            out.push_back (trimmed.toStdString());
+    }
+    return out;
+}
+
 /** Compact modal dialog for "New from Expression Maps…": lets the user choose
  *  a folder of `.expressionmap` / `.plist` files, an output root folder, and a
  *  library name to generate a fresh `batch_plan.yaml`. */
 class CreateSprintFromMapsDialog final : public juce::Component
 {
 public:
-    using ConfirmCallback = std::function<void (juce::File exprMapFolder,
-                                                juce::File outputRoot,
-                                                std::string libraryName)>;
+    using ConfirmCallback = std::function<void (juce::File                   exprMapFolder,
+                                                juce::File                   outputRoot,
+                                                std::string                  libraryName,
+                                                project::CreateSprintOptions options)>;
 
     explicit CreateSprintFromMapsDialog (ConfirmCallback onConfirmCb)
         : onConfirm (std::move (onConfirmCb))
@@ -161,6 +198,22 @@ public:
         };
         addAndMakeVisible (libraryEditor);
 
+        profileLabel.setColour (juce::Label::textColourId, theme::text());
+        profileLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        profileLabel.setText ("Profile", juce::dontSendNotification);
+        addAndMakeVisible (profileLabel);
+
+        profileCombo.addItem ("Full", 1);
+        profileCombo.addItem ("Survey (fast)", 2);
+        profileCombo.setSelectedId (1, juce::dontSendNotification);
+        addAndMakeVisible (profileCombo);
+
+        cc1OffShortsToggle.setColour (juce::ToggleButton::textColourId, theme::text());
+        cc1OffShortsToggle.setToggleState (true, juce::dontSendNotification);
+        cc1OffShortsToggle.setTooltip (
+            app::utf8 (u8"Prevents sweeping CC1 on Short articulations — required when CC1 selects short sub-articulations (e.g. CSS)"));
+        addAndMakeVisible (cc1OffShortsToggle);
+
         previewLabel.setFont (juce::FontOptions (12.0f));
         previewLabel.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (previewLabel);
@@ -179,7 +232,7 @@ public:
         addAndMakeVisible (createButton);
 
         updateValidation();
-        setSize (540, 340);
+        setSize (560, 386);
     }
 
     void paint (juce::Graphics& g) override
@@ -213,6 +266,14 @@ public:
         libraryHeaderLabel.setBounds (b.removeFromTop (18));
         b.removeFromTop (4);
         libraryEditor.setBounds (b.removeFromTop (28));
+        b.removeFromTop (10);
+
+        auto optionsRow = b.removeFromTop (28);
+        profileLabel.setBounds (optionsRow.removeFromLeft (50));
+        optionsRow.removeFromLeft (6);
+        profileCombo.setBounds (optionsRow.removeFromLeft (140));
+        optionsRow.removeFromLeft (14);
+        cc1OffShortsToggle.setBounds (optionsRow);
         b.removeFromTop (10);
 
         auto buttons = b.removeFromBottom (32);
@@ -332,9 +393,14 @@ private:
         const auto mDir = mapsDir;
         const auto oDir = outputDir;
         const auto lib  = libraryEditor.getText().trim().toStdString();
+        project::CreateSprintOptions opts;
+        opts.samplingProfile = (profileCombo.getSelectedId() == 2)
+                                   ? schemas::SamplingProfile::Survey
+                                   : schemas::SamplingProfile::Full;
+        opts.cc1OffForShorts = cc1OffShortsToggle.getToggleState();
         closeModal (1);
         if (cb)
-            cb (mDir, oDir, lib);
+            cb (mDir, oDir, lib, opts);
     }
 
     void closeModal (int result)
@@ -354,9 +420,12 @@ private:
     juce::Label      outputHeaderLabel;
     juce::Label      outputPathLabel;
     juce::TextButton browseOutputButton;
-    juce::Label      libraryHeaderLabel;
-    juce::TextEditor libraryEditor;
-    juce::Label      previewLabel;
+    juce::Label        libraryHeaderLabel;
+    juce::TextEditor   libraryEditor;
+    juce::Label        profileLabel;
+    juce::ComboBox     profileCombo;
+    juce::ToggleButton cc1OffShortsToggle { "Disable CC1 sweep on Shorts" };
+    juce::Label        previewLabel;
     juce::TextButton createButton { "Create Plan" };
     juce::TextButton cancelButton { "Cancel" };
     std::unique_ptr<juce::FileChooser> folderChooser;
@@ -482,6 +551,52 @@ CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
     projectDirLabel.setMinimumHorizontalScale (0.65f);
     addAndMakeVisible (projectDirLabel);
 
+    // Per-instrument measurement settings row
+    priorityLabel.setColour (juce::Label::textColourId, theme::text());
+    priorityLabel.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+    priorityLabel.setText ("Priority", juce::dontSendNotification);
+    addAndMakeVisible (priorityLabel);
+
+    priorityCombo.addItem ("P1 (Highest)",   1);
+    priorityCombo.addItem ("P2 (Core)",      2);
+    priorityCombo.addItem ("P3 (Secondary)", 3);
+    priorityCombo.addItem ("P4 (Backlog)",   4);
+    priorityCombo.setSelectedId (2, juce::dontSendNotification);
+    priorityCombo.setTooltip ("Batch scheduling priority for this instrument (P1 = highest, P4 = backlog)");
+    priorityCombo.onChange = [safeSelf]
+    {
+        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+            safeSelf->handlePriorityChanged();
+    };
+    addAndMakeVisible (priorityCombo);
+
+    profileLabel.setColour (juce::Label::textColourId, theme::text());
+    profileLabel.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+    profileLabel.setText ("Profile", juce::dontSendNotification);
+    addAndMakeVisible (profileLabel);
+
+    profileCombo.addItem ("Full",          1);
+    profileCombo.addItem ("Survey (fast)", 2);
+    profileCombo.setSelectedId (1, juce::dontSendNotification);
+    profileCombo.setTooltip ("Sampling grid density: Full = complete grid, Survey (fast) = downsampled quick pass");
+    profileCombo.onChange = [safeSelf]
+    {
+        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+            safeSelf->handleSamplingProfileChanged();
+    };
+    addAndMakeVisible (profileCombo);
+
+    cc1OffShortsToggle.setColour (juce::ToggleButton::textColourId, theme::text());
+    cc1OffShortsToggle.setToggleState (true, juce::dontSendNotification);
+    cc1OffShortsToggle.setTooltip (
+        app::utf8 (u8"Prevents sweeping CC1 on Short articulations — required when CC1 selects short sub-articulations (e.g. CSS)"));
+    cc1OffShortsToggle.onClick = [safeSelf]
+    {
+        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+            safeSelf->handleCc1OffForShortsToggled();
+    };
+    addAndMakeVisible (cc1OffShortsToggle);
+
     setupNotesHeaderLabel.setColour (juce::Label::textColourId, theme::text());
     setupNotesHeaderLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
     setupNotesHeaderLabel.setText ("Setup Notes", juce::dontSendNotification);
@@ -504,6 +619,59 @@ CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
     };
     setupNotesEditor.addKeyListener (this);
     addAndMakeVisible (setupNotesEditor);
+
+    // Per-instrument articulation include / exclude filter row
+    includeFilterLabel.setColour (juce::Label::textColourId, theme::text());
+    includeFilterLabel.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+    includeFilterLabel.setText ("Include:", juce::dontSendNotification);
+    addAndMakeVisible (includeFilterLabel);
+
+    includeFilterEditor.setMultiLine (false);
+    includeFilterEditor.setColour (juce::TextEditor::backgroundColourId, theme::surface());
+    includeFilterEditor.setColour (juce::TextEditor::textColourId,       theme::text());
+    includeFilterEditor.setColour (juce::TextEditor::outlineColourId,    theme::border());
+    includeFilterEditor.setFont (juce::FontOptions (12.5f));
+    includeFilterEditor.setTextToShowWhenEmpty (
+        "All articulations (comma-separated, e.g. legato, spiccato)",
+        theme::textDim());
+    includeFilterEditor.setTooltip ("Optional comma-separated substring/glob patterns to include when importing articulations");
+    includeFilterEditor.onFocusLost = [safeSelf]
+    {
+        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+            safeSelf->commitArticulationFilters();
+    };
+    includeFilterEditor.onReturnKey = [safeSelf]
+    {
+        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+            safeSelf->commitArticulationFilters();
+    };
+    includeFilterEditor.addKeyListener (this);
+    addAndMakeVisible (includeFilterEditor);
+
+    excludeFilterLabel.setColour (juce::Label::textColourId, theme::text());
+    excludeFilterLabel.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+    excludeFilterLabel.setText ("Exclude:", juce::dontSendNotification);
+    addAndMakeVisible (excludeFilterLabel);
+
+    excludeFilterEditor.setMultiLine (false);
+    excludeFilterEditor.setColour (juce::TextEditor::backgroundColourId, theme::surface());
+    excludeFilterEditor.setColour (juce::TextEditor::textColourId,       theme::text());
+    excludeFilterEditor.setColour (juce::TextEditor::outlineColourId,    theme::border());
+    excludeFilterEditor.setFont (juce::FontOptions (12.5f));
+    excludeFilterEditor.setTextToShowWhenEmpty ("e.g. fx, tremolo", theme::textDim());
+    excludeFilterEditor.setTooltip ("Optional comma-separated substring/glob patterns to exclude when importing articulations");
+    excludeFilterEditor.onFocusLost = [safeSelf]
+    {
+        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+            safeSelf->commitArticulationFilters();
+    };
+    excludeFilterEditor.onReturnKey = [safeSelf]
+    {
+        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+            safeSelf->commitArticulationFilters();
+    };
+    excludeFilterEditor.addKeyListener (this);
+    addAndMakeVisible (excludeFilterEditor);
 
     previousButton.setTooltip ("Go back to the previous instrument in the list");
     previousButton.onClick = [safeSelf]
@@ -581,6 +749,8 @@ CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
 
 CaptureSprintDialog::~CaptureSprintDialog()
 {
+    includeFilterEditor.removeKeyListener (this);
+    excludeFilterEditor.removeKeyListener (this);
     setupNotesEditor.removeKeyListener (this);
     unloadHostedPlugin (/*updateUi=*/false);
 }
@@ -669,7 +839,35 @@ void CaptureSprintDialog::resized()
     libraryDetailLabel  .setBounds (right.removeFromTop (20));
     right.removeFromTop (2);
     projectDirLabel     .setBounds (right.removeFromTop (18));
-    right.removeFromTop (12);
+    right.removeFromTop (10);
+
+    // Settings row: Priority, Profile, Disable CC1 on Shorts
+    auto settingsRow = right.removeFromTop (26);
+    priorityLabel.setBounds (settingsRow.removeFromLeft (48));
+    settingsRow.removeFromLeft (4);
+    priorityCombo.setBounds (settingsRow.removeFromLeft (116));
+    settingsRow.removeFromLeft (10);
+    profileLabel.setBounds (settingsRow.removeFromLeft (42));
+    settingsRow.removeFromLeft (4);
+    profileCombo.setBounds (settingsRow.removeFromLeft (112));
+    settingsRow.removeFromLeft (10);
+    cc1OffShortsToggle.setBounds (settingsRow);
+    right.removeFromTop (8);
+
+    // Filter row: Include + Exclude
+    auto filterRow = right.removeFromTop (26);
+    const int labelW  = 54;
+    const int gapW    = 10;
+    const int editTot = juce::jmax (80, filterRow.getWidth() - (labelW * 2) - 8 - gapW);
+    const int incW    = (editTot * 56) / 100;
+    includeFilterLabel .setBounds (filterRow.removeFromLeft (labelW));
+    filterRow.removeFromLeft (4);
+    includeFilterEditor.setBounds (filterRow.removeFromLeft (incW));
+    filterRow.removeFromLeft (gapW);
+    excludeFilterLabel .setBounds (filterRow.removeFromLeft (labelW));
+    filterRow.removeFromLeft (4);
+    excludeFilterEditor.setBounds (filterRow);
+    right.removeFromTop (10);
 
     // Bottom of right panel: feedback + action buttons
     feedbackLabel.setBounds (right.removeFromBottom (22));
@@ -684,7 +882,7 @@ void CaptureSprintDialog::resized()
     skipButton       .setBounds (actionRow.removeFromLeft (64));
     actionRow.removeFromLeft (6);
     markSkippedButton.setBounds (actionRow.removeFromLeft (104));
-    right.removeFromBottom (12);
+    right.removeFromBottom (10);
 
     setupNotesHeaderLabel.setBounds (right.removeFromTop (20));
     right.removeFromTop (4);
@@ -733,6 +931,23 @@ void CaptureSprintDialog::paintListBoxItem (int rowNumber, juce::Graphics& g,
     g.setColour (statusColour (inst.status));
     g.drawText (statusIcon (inst.status), 8, 0, 18, height, juce::Justification::centred, false);
 
+    // Subtle priority badge (P1..P4) on the right
+    const int clampedPriority = std::clamp (inst.priority, 1, 4);
+    const int badgeW = 26;
+    const int badgeH = 18;
+    const auto badgeRect = juce::Rectangle<int> (width - badgeW - 6,
+                                                 (height - badgeH) / 2,
+                                                 badgeW,
+                                                 badgeH);
+    g.setColour (theme::border().withAlpha (0.45f));
+    g.fillRoundedRectangle (badgeRect.toFloat(), 4.0f);
+    g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+    g.setColour (priorityBadgeColour (clampedPriority));
+    g.drawText ("P" + juce::String (clampedPriority),
+                badgeRect,
+                juce::Justification::centred,
+                false);
+
     // Instrument Name (Library)
     juce::String label (inst.instrument.empty() ? inst.id : inst.instrument);
     if (! inst.library.empty())
@@ -740,11 +955,12 @@ void CaptureSprintDialog::paintListBoxItem (int rowNumber, juce::Graphics& g,
 
     g.setFont (juce::FontOptions (12.5f, rowIsSelected ? juce::Font::bold : juce::Font::plain));
     g.setColour (inst.status == schemas::BatchItemStatus::Skipped ? theme::textDim() : theme::text());
-    g.drawText (label, 30, 0, width - 36, height, juce::Justification::centredLeft, true);
+    g.drawText (label, 30, 0, width - badgeW - 42, height, juce::Justification::centredLeft, true);
 }
 
 void CaptureSprintDialog::listBoxItemClicked (int row, const juce::MouseEvent&)
 {
+    commitArticulationFilters();
     if (session.selectIndex (row))
         syncUIFromSession();
 }
@@ -753,6 +969,7 @@ void CaptureSprintDialog::selectedRowsChanged (int lastRowSelected)
 {
     if (syncingListSelection)
         return;
+    commitArticulationFilters();
     if (session.selectIndex (lastRowSelected))
         syncUIFromSession();
 }
@@ -896,16 +1113,19 @@ void CaptureSprintDialog::launchCreateFromMapsDialog()
 {
     juce::Component::SafePointer<CaptureSprintDialog> safeSelf (this);
     auto* content = new CreateSprintFromMapsDialog (
-        [safeSelf] (juce::File mapsDir, juce::File outputRoot, std::string libraryName)
+        [safeSelf] (juce::File                   mapsDir,
+                    juce::File                   outputRoot,
+                    std::string                  libraryName,
+                    project::CreateSprintOptions sprintOpts)
         {
-            juce::MessageManager::callAsync ([safeSelf, mapsDir, outputRoot, libraryName]
+            juce::MessageManager::callAsync ([safeSelf, mapsDir, outputRoot, libraryName, sprintOpts]
             {
                 if (safeSelf == nullptr)
                     return;
                 const auto planOut = outputRoot.getChildFile ("batch_plan.yaml");
                 std::string err;
                 if (! safeSelf->session.createFromExpressionMapsFolder (
-                        mapsDir, outputRoot, libraryName, planOut, err))
+                        mapsDir, outputRoot, libraryName, planOut, err, sprintOpts))
                 {
                     safeSelf->setFeedback ("Could not create plan: " + juce::String (err),
                                            /*isError=*/true);
@@ -931,18 +1151,76 @@ void CaptureSprintDialog::launchCreateFromMapsDialog()
 
 void CaptureSprintDialog::handleShowAllToggled()
 {
+    commitArticulationFilters();
     session.setShowAll (showAllToggle.getToggleState());
     syncUIFromSession();
 }
 
+void CaptureSprintDialog::handlePriorityChanged()
+{
+    const int selectedId = priorityCombo.getSelectedId();
+    if (selectedId < 1 || selectedId > 4)
+        return;
+
+    std::string err;
+    if (! session.setCurrentPriority (selectedId, err))
+    {
+        setFeedback ("Failed to update priority: " + juce::String (err), /*isError=*/true);
+        syncUIFromSession();
+        return;
+    }
+    instrumentList.repaint();
+}
+
+void CaptureSprintDialog::handleSamplingProfileChanged()
+{
+    const auto profile = (profileCombo.getSelectedId() == 2)
+                             ? schemas::SamplingProfile::Survey
+                             : schemas::SamplingProfile::Full;
+    std::string err;
+    if (! session.setCurrentSamplingProfile (profile, err))
+    {
+        setFeedback ("Failed to update sampling profile: " + juce::String (err), /*isError=*/true);
+        syncUIFromSession();
+    }
+}
+
+void CaptureSprintDialog::handleCc1OffForShortsToggled()
+{
+    std::string err;
+    if (! session.setCurrentCc1OffForShorts (cc1OffShortsToggle.getToggleState(), err))
+    {
+        setFeedback ("Failed to update CC1 Shorts setting: " + juce::String (err), /*isError=*/true);
+        syncUIFromSession();
+    }
+}
+
+void CaptureSprintDialog::commitArticulationFilters()
+{
+    if (session.currentInstrument() == nullptr)
+        return;
+
+    std::string err;
+    if (! session.setCurrentArticulationFilters (
+            parseFilterList (includeFilterEditor.getText()),
+            parseFilterList (excludeFilterEditor.getText()),
+            err))
+    {
+        setFeedback ("Failed to update articulation filters: " + juce::String (err), /*isError=*/true);
+        syncUIFromSession();
+    }
+}
+
 void CaptureSprintDialog::handlePreviousClicked()
 {
+    commitArticulationFilters();
     if (session.previous())
         syncUIFromSession();
 }
 
 void CaptureSprintDialog::handleSkipClicked()
 {
+    commitArticulationFilters();
     if (session.skipCurrent())
     {
         setFeedback ("Skipped to next instrument (previous item kept as needs_prep).");
@@ -952,6 +1230,7 @@ void CaptureSprintDialog::handleSkipClicked()
 
 void CaptureSprintDialog::handleMarkSkippedClicked()
 {
+    commitArticulationFilters();
     const auto* inst = session.currentInstrument();
     const juce::String name = inst != nullptr ? juce::String (inst->instrument) : juce::String();
     std::string err;
@@ -980,8 +1259,9 @@ void CaptureSprintDialog::handleCaptureAndNext()
                                           ? juce::String (inst->id)
                                           : juce::String (inst->instrument);
 
-    // Ensure any edited setup notes are synced into the session before saving.
+    // Ensure any edited setup notes & articulation filters are synced into the session before saving.
     session.setCurrentSetupNotes (setupNotesEditor.getText().toStdString());
+    commitArticulationFilters();
 
     const juce::MemoryBlock state = testStateProvider
                                         ? testStateProvider()
@@ -1111,6 +1391,21 @@ void CaptureSprintDialog::syncUIFromSession()
             "Project: " + projDir.getFullPathName(),
             juce::dontSendNotification);
 
+        syncingInstrumentControls = true;
+        priorityCombo.setSelectedId (std::clamp (inst->priority, 1, 4), juce::dontSendNotification);
+        priorityCombo.setEnabled (true);
+        profileCombo.setSelectedId (
+            inst->samplingProfile == schemas::SamplingProfile::Survey ? 2 : 1,
+            juce::dontSendNotification);
+        profileCombo.setEnabled (true);
+        cc1OffShortsToggle.setToggleState (inst->cc1OffForShorts, juce::dontSendNotification);
+        cc1OffShortsToggle.setEnabled (true);
+        includeFilterEditor.setText (formatFilterList (inst->articulationInclude), false);
+        includeFilterEditor.setEnabled (true);
+        excludeFilterEditor.setText (formatFilterList (inst->articulationExclude), false);
+        excludeFilterEditor.setEnabled (true);
+        syncingInstrumentControls = false;
+
         syncingNotesEditor = true;
         setupNotesEditor.setText (juce::String (inst->setupNotes), false);
         setupNotesEditor.setEnabled (true);
@@ -1131,6 +1426,19 @@ void CaptureSprintDialog::syncUIFromSession()
                     : "Use 'Load batch_plan.yaml' or 'New from Expression Maps' above.",
             juce::dontSendNotification);
         projectDirLabel.setText ({}, juce::dontSendNotification);
+
+        syncingInstrumentControls = true;
+        priorityCombo.setSelectedId (2, juce::dontSendNotification);
+        priorityCombo.setEnabled (false);
+        profileCombo.setSelectedId (1, juce::dontSendNotification);
+        profileCombo.setEnabled (false);
+        cc1OffShortsToggle.setToggleState (true, juce::dontSendNotification);
+        cc1OffShortsToggle.setEnabled (false);
+        includeFilterEditor.clear();
+        includeFilterEditor.setEnabled (false);
+        excludeFilterEditor.clear();
+        excludeFilterEditor.setEnabled (false);
+        syncingInstrumentControls = false;
 
         syncingNotesEditor = true;
         setupNotesEditor.clear();
