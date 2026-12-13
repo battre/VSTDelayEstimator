@@ -23,6 +23,7 @@ add_executable(VSTDelayEstimatorTest
   measure/OnsetDetectorTest.cpp
   measure/SustainOnsetDetectorTest.cpp
   measure/LegatoOnsetDetectorTest.cpp
+  measure/VelocityZoneProberTest.cpp
   analysis/PitchTest.cpp
   analysis/RecommendTest.cpp
   analysis/HtmlReportTest.cpp

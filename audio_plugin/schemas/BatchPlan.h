@@ -144,9 +144,10 @@ struct BatchInstrument
     std::vector<int> cc11;
     int              stepOverride    { 0 };  ///< 0 = auto
     std::string      samplingProfile { "full" };
-    bool             probeRange       { true };
-    bool             probeRoundRobins { true };
-    bool             probeDynamics    { true };
+    bool             probeRange         { true };
+    bool             probeRoundRobins   { true };
+    bool             probeDynamics      { true };
+    bool             probeVelocityZones { true };
 
     /** Human-readable setup checklist (e.g. from Art Conductor / vendor manuals). */
     std::string setupNotes;

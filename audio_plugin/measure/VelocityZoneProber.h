@@ -1,0 +1,148 @@
+/*
+ *  Copyright (C) 2026 Dominic Battré
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <juce_core/juce_core.h>
+
+#include "../hosting/HostedPluginManager.h"
+#include "../io/YamlInclude.h"
+#include "../schemas/Articulation.h"
+
+namespace vstdelayest::measure
+{
+
+/** Single probed (velocity, onset delay) measurement point. */
+struct VelocityZonePoint
+{
+    int    velocity { 0 };
+    double delayMs  { 0.0 };
+    bool   valid    { false };
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+    friend bool operator== (const VelocityZonePoint&, const VelocityZonePoint&) = default;
+#pragma clang diagnostic pop
+};
+
+/** A contiguous MIDI velocity zone with a consistent median onset delay. */
+struct VelocityZoneBand
+{
+    int    minVelocity   { 1 };
+    int    maxVelocity   { 127 };
+    double medianDelayMs { 0.0 };
+    int    sampleCount   { 0 };
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+    friend bool operator== (const VelocityZoneBand&, const VelocityZoneBand&) = default;
+#pragma clang diagnostic pop
+};
+
+/** Complete velocity-zone discovery profile for one articulation, persisted to
+ *  `<run_dir>/velocity_zones.yaml` and rendered as a step-chart in `report.html`. */
+struct VelocityZoneProfile
+{
+    std::string                    articulationKey;
+    std::string                    articulationName;
+    int                            probeNote { 60 };
+    int                            startNote { 58 };
+    std::vector<VelocityZonePoint> points;
+    std::vector<VelocityZoneBand>  zones;
+
+    friend bool operator== (const VelocityZoneProfile&, const VelocityZoneProfile&) = default;
+};
+
+/** Detect discrete velocity-switched zones from probed `(velocity, delayMs)` points.
+ *  Invalid or non-finite points are ignored.  Valid points are sorted by velocity
+ *  and split whenever adjacent points or the running zone median shift by at least
+ *  @a stepThresholdMs.  Boundaries between adjacent zones are placed at the
+ *  integer midpoint between their neighbouring probed velocities, with outer
+ *  bounds extended to `1` and `127`. */
+[[nodiscard]] std::vector<VelocityZoneBand> detectVelocityZones (
+    const std::vector<VelocityZonePoint>& points,
+    double                                stepThresholdMs = 30.0);
+
+/** Atomically persist velocity-zone profiles to @a file via `io::YamlIO::saveAtomic`. */
+void saveVelocityZonesFile (const juce::File&                       file,
+                            const std::vector<VelocityZoneProfile>& profiles);
+
+/** Load velocity-zone profiles from @a file.  Returns an empty vector if the file
+ *  does not exist or cannot be parsed. */
+[[nodiscard]] std::vector<VelocityZoneProfile> loadVelocityZonesFile (const juce::File& file);
+
+namespace VelocityZoneProber
+{
+
+struct Options
+{
+    int              sampleRate { 48'000 };
+    int              blockSize  { 512 };
+    std::vector<int> velocities { 10, 20, 30, 45, 60, 65, 75, 85, 95, 101, 115, 127 };
+    int              fixedCc1   { 80 };
+    int              fixedCc11  { 127 };
+    double           stepThresholdMs { 30.0 };
+
+    /** MIDI notes to avoid (e.g. expression-map keyswitches). */
+    std::set<int> excludedNotes;
+
+    /** Optional cancellation flag polled between renders. */
+    std::atomic<bool>* cancelFlag { nullptr };
+};
+
+/** Probe one safe mid-range note across `opts.velocities` on @a pluginId using
+ *  the articulation's strategy and primary onset detector to discover discrete
+ *  velocity-switched delay zones (e.g. Portamento / Slow / Medium / Fast legato). */
+[[nodiscard]] VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
+                                         std::uint32_t                 pluginId,
+                                         const schemas::Articulation&  art,
+                                         const Options&                opts = {});
+
+}  // namespace VelocityZoneProber
+
+}  // namespace vstdelayest::measure
+
+namespace YAML
+{
+
+template<>
+struct convert<vstdelayest::measure::VelocityZonePoint>
+{
+    static Node encode (const vstdelayest::measure::VelocityZonePoint& rhs);
+    static bool decode (const Node& node, vstdelayest::measure::VelocityZonePoint& rhs);
+};
+
+template<>
+struct convert<vstdelayest::measure::VelocityZoneBand>
+{
+    static Node encode (const vstdelayest::measure::VelocityZoneBand& rhs);
+    static bool decode (const Node& node, vstdelayest::measure::VelocityZoneBand& rhs);
+};
+
+template<>
+struct convert<vstdelayest::measure::VelocityZoneProfile>
+{
+    static Node encode (const vstdelayest::measure::VelocityZoneProfile& rhs);
+    static bool decode (const Node& node, vstdelayest::measure::VelocityZoneProfile& rhs);
+};
+
+}  // namespace YAML

@@ -192,6 +192,7 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/measure/BatchRunner.cpp
   audio_plugin/measure/RangeProber.cpp
   audio_plugin/measure/DynamicsProber.cpp
+  audio_plugin/measure/VelocityZoneProber.cpp
   audio_plugin/analysis/YinPitchDetector.cpp
   audio_plugin/analysis/ArrivalDetector.cpp
   audio_plugin/analysis/Thresholds.cpp

@@ -52,6 +52,7 @@
 #include "../audio_plugin/measure/MidiBuilders.h"
 #include "../audio_plugin/measure/Pipeline.h"
 #include "../audio_plugin/measure/RangeProber.h"
+#include "../audio_plugin/measure/VelocityZoneProber.h"
 #include "../audio_plugin/project/PluginLoader.h"
 #include "../audio_plugin/project/ProjectIO.h"
 #include "../audio_plugin/project/ProjectScaffold.h"
@@ -1391,12 +1392,14 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
     const int sampleRate = static_cast<int> (manager.getCurrentSampleRate());
     const int blockSize  = manager.getCurrentBlockSize();
 
-    // Load articulations and run probes (Range, RR, Dynamics) when enabled.
-    const bool doRangeProbe    = ! args.noProbe && (batchInst == nullptr || batchInst->probeRange);
-    const bool doRrProbe       = ! args.noProbe && (batchInst == nullptr || batchInst->probeRoundRobins);
-    const bool doDynamicsProbe = ! args.noProbe && (batchInst == nullptr || batchInst->probeDynamics);
+    // Load articulations and run probes (Range, RR, Dynamics, Velocity Zones) when enabled.
+    const bool doRangeProbe        = ! args.noProbe && (batchInst == nullptr || batchInst->probeRange);
+    const bool doRrProbe           = ! args.noProbe && (batchInst == nullptr || batchInst->probeRoundRobins);
+    const bool doDynamicsProbe     = ! args.noProbe && (batchInst == nullptr || batchInst->probeDynamics);
+    const bool doVelocityZoneProbe = ! args.noProbe && (batchInst == nullptr || batchInst->probeVelocityZones);
 
-    std::vector<schemas::Articulation> articulations;
+    std::vector<schemas::Articulation>        articulations;
+    std::vector<measure::VelocityZoneProfile> velocityZoneProfiles;
     const auto runDir = makeUniqueRunDir (*proj);
     try
     {
@@ -1571,6 +1574,46 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                 }
             }
 
+            if (doVelocityZoneProbe && art.type == schemas::ArticulationType::Legato && rangeFound)
+            {
+                out << "[run-one] Probing velocity zones for '" << art.name << "'...\n";
+                try
+                {
+                    measure::VelocityZoneProber::Options vzOpts;
+                    vzOpts.sampleRate    = sampleRate;
+                    vzOpts.blockSize     = std::max (64, blockSize);
+                    vzOpts.excludedNotes = keyswitchNotes;
+
+                    auto vzProfile = measure::VelocityZoneProber::probe (
+                        manager, restore.pluginId, art, vzOpts);
+
+                    if (! vzProfile.zones.empty())
+                    {
+                        out << "  velocity zones: ";
+                        for (std::size_t zi = 0; zi < vzProfile.zones.size(); ++zi)
+                        {
+                            const auto& z = vzProfile.zones[zi];
+                            if (zi > 0)
+                                out << ", ";
+                            out << z.minVelocity << "-" << z.maxVelocity
+                                << " (~" << static_cast<int> (std::lround (z.medianDelayMs)) << " ms)";
+                        }
+                        out << "\n";
+                    }
+                    else
+                    {
+                        out << "  velocity zones: no valid points detected\n";
+                    }
+
+                    if (! vzProfile.points.empty())
+                        velocityZoneProfiles.push_back (std::move (vzProfile));
+                }
+                catch (const std::exception& e)
+                {
+                    out << "  velocity zone probe warning: " << e.what() << "\n";
+                }
+            }
+
             if (modified)
                 io::YamlIO::saveAtomic (artFile, YAML::Node (art));
 
@@ -1629,6 +1672,9 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
     // Analyze, generate HTML report, and emit summary.yaml + latest_summary.yaml.
     try
     {
+        if (! velocityZoneProfiles.empty())
+            measure::saveVelocityZonesFile (runDir.getChildFile ("velocity_zones.yaml"), velocityZoneProfiles);
+
         const auto reportFile = runDir.getChildFile ("report.html");
         const auto htmlRes = analysis::writeHtmlReport (*proj, runDir, reportFile);
         if (! htmlRes.ok)

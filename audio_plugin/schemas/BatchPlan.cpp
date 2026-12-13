@@ -871,9 +871,10 @@ Node convert<BatchInstrument>::encode (const BatchInstrument& rhs)
     node["sampling_profile"]   = rhs.samplingProfile.empty()
                                      ? std::string ("full")
                                      : rhs.samplingProfile;
-    node["probe_range"]        = rhs.probeRange;
-    node["probe_round_robins"] = rhs.probeRoundRobins;
-    node["probe_dynamics"]     = rhs.probeDynamics;
+    node["probe_range"]          = rhs.probeRange;
+    node["probe_round_robins"]   = rhs.probeRoundRobins;
+    node["probe_dynamics"]       = rhs.probeDynamics;
+    node["probe_velocity_zones"] = rhs.probeVelocityZones;
 
     if (! rhs.setupNotes.empty())     node["setup_notes"]       = rhs.setupNotes;
     if (! rhs.lastRunDir.empty())     node["last_run_dir"]      = rhs.lastRunDir;
@@ -975,9 +976,10 @@ bool convert<BatchInstrument>::decode (const Node& node, BatchInstrument& rhs)
     if (const auto n = present ("sampling_profile"))
         rhs.samplingProfile = vstdelayest::schemas::normalizeSamplingProfileName (n.as<std::string>());
 
-    if (const auto n = present ("probe_range"))        rhs.probeRange       = n.as<bool>();
-    if (const auto n = present ("probe_round_robins")) rhs.probeRoundRobins = n.as<bool>();
-    if (const auto n = present ("probe_dynamics"))     rhs.probeDynamics    = n.as<bool>();
+    if (const auto n = present ("probe_range"))          rhs.probeRange         = n.as<bool>();
+    if (const auto n = present ("probe_round_robins"))   rhs.probeRoundRobins   = n.as<bool>();
+    if (const auto n = present ("probe_dynamics"))       rhs.probeDynamics      = n.as<bool>();
+    if (const auto n = present ("probe_velocity_zones")) rhs.probeVelocityZones = n.as<bool>();
 
     if (const auto n = present ("setup_notes"))       rhs.setupNotes      = n.as<std::string>();
     if (const auto n = present ("last_run_dir"))      rhs.lastRunDir      = n.as<std::string>();

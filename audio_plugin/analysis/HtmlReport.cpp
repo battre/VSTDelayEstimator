@@ -34,6 +34,7 @@
 #include "Recommend.h"
 #include "../io/YamlIO.h"
 #include "../measure/Cell.h"
+#include "../measure/VelocityZoneProber.h"
 #include "../schemas/Articulation.h"
 #include "../schemas/Manifest.h"
 #include "../schemas/Plugin.h"
@@ -694,6 +695,144 @@ juce::String renderGroupedSvg (const std::vector<std::pair<juce::String, BasicSt
     return svg;
 }
 
+/** Render an inline SVG velocity-zone step chart (Velocity 1..127 vs Delay ms). */
+juce::String renderVelocityZoneStepSvg (const measure::VelocityZoneProfile& prof)
+{
+    std::vector<measure::VelocityZonePoint> validPts;
+    validPts.reserve (prof.points.size());
+    for (const auto& p : prof.points)
+    {
+        if (p.valid && std::isfinite (p.delayMs) && p.velocity >= 1 && p.velocity <= 127)
+            validPts.push_back (p);
+    }
+    if (validPts.empty() && prof.zones.empty())
+        return {};
+
+    double minY = 1.0e9;
+    double maxY = -1.0e9;
+    for (const auto& p : validPts)
+    {
+        minY = std::min (minY, p.delayMs);
+        maxY = std::max (maxY, p.delayMs);
+    }
+    for (const auto& z : prof.zones)
+    {
+        minY = std::min (minY, z.medianDelayMs);
+        maxY = std::max (maxY, z.medianDelayMs);
+    }
+
+    const double pad = std::max (10.0, (maxY - minY) * 0.15);
+    minY = std::max (0.0, std::floor ((minY - pad) / 10.0) * 10.0);
+    maxY = std::ceil ((maxY + pad) / 10.0) * 10.0;
+    if (maxY - minY < 20.0)
+        maxY = minY + 20.0;
+
+    const int width    = 560;
+    const int height   = 205;
+    const int leftPad  = 56;
+    const int rightPad = 18;
+    const int topPad   = 24;
+    const int botPad   = 30;
+    const int plotW    = width - leftPad - rightPad;
+    const int plotH    = height - topPad - botPad;
+
+    auto xForVel = [&] (double vel)
+    {
+        const double clamped = juce::jlimit (1.0, 127.0, vel);
+        return static_cast<double> (leftPad)
+               + ((clamped - 1.0) / 126.0) * static_cast<double> (plotW);
+    };
+    auto yForMs = [&] (double ms)
+    {
+        const double norm = (ms - minY) / (maxY - minY);
+        return static_cast<double> (topPad + plotH) - norm * static_cast<double> (plotH);
+    };
+
+    juce::String svg;
+    svg << "<svg class=\"mini-svg velocity-zone-svg\" viewBox=\"0 0 " << width << " " << height
+        << "\" width=\"100%\" role=\"img\" aria-label=\"Velocity-zone delay step chart\">\n";
+
+    // Shaded zone bands
+    for (std::size_t i = 0; i < prof.zones.size(); ++i)
+    {
+        const auto& z = prof.zones[i];
+        const double v0 = (i == 0) ? 1.0 : (static_cast<double> (z.minVelocity) - 0.5);
+        const double v1 = (i + 1 == prof.zones.size()) ? 127.0 : (static_cast<double> (z.maxVelocity) + 0.5);
+        const double x0 = xForVel (v0);
+        const double x1 = xForVel (v1);
+        const double w  = std::max (1.0, x1 - x0);
+        svg << "  <rect x=\"" << fmt1 (x0) << "\" y=\"" << topPad
+            << "\" width=\"" << fmt1 (w) << "\" height=\"" << plotH
+            << "\" class=\"" << ((i % 2 == 0) ? "vz-band" : "vz-band-alt") << "\"/>\n";
+    }
+
+    // Horizontal gridlines (3 levels: min, mid, max)
+    for (int gi = 0; gi <= 2; ++gi)
+    {
+        const double v = minY + (maxY - minY) * (static_cast<double> (gi) / 2.0);
+        const double y = yForMs (v);
+        svg << "  <line x1=\"" << leftPad << "\" y1=\"" << fmt1 (y)
+            << "\" x2=\"" << (width - rightPad) << "\" y2=\"" << fmt1 (y)
+            << "\" class=\"grid-line\"/>\n";
+        svg << "  <text x=\"" << (leftPad - 6) << "\" y=\"" << fmt1 (y + 3.5)
+            << "\" text-anchor=\"end\" class=\"axis-text\">"
+            << static_cast<int> (std::round (v)) << " ms</text>\n";
+    }
+
+    // X-axis velocity ticks
+    for (const int tick : { 1, 32, 64, 96, 127 })
+    {
+        const double x = xForVel (static_cast<double> (tick));
+        svg << "  <text x=\"" << fmt1 (x) << "\" y=\"" << (height - 8)
+            << "\" text-anchor=\"middle\" class=\"axis-text\">v" << tick << "</text>\n";
+    }
+
+    // Vertical dashed boundary lines + transition velocity labels
+    for (std::size_t i = 0; i + 1 < prof.zones.size(); ++i)
+    {
+        const auto& z = prof.zones[i];
+        const double x = xForVel (static_cast<double> (z.maxVelocity) + 0.5);
+        svg << "  <line x1=\"" << fmt1 (x) << "\" y1=\"" << topPad
+            << "\" x2=\"" << fmt1 (x) << "\" y2=\"" << (topPad + plotH)
+            << "\" class=\"vz-boundary\"/>\n";
+        svg << "  <text x=\"" << fmt1 (x) << "\" y=\"" << (topPad - 6)
+            << "\" text-anchor=\"middle\" class=\"vz-boundary-label\">v"
+            << z.maxVelocity << "</text>\n";
+    }
+
+    // Stepped zone median polyline
+    if (! prof.zones.empty())
+    {
+        juce::String stepPoints;
+        for (std::size_t i = 0; i < prof.zones.size(); ++i)
+        {
+            const auto& z = prof.zones[i];
+            const double v0 = (i == 0) ? 1.0 : (static_cast<double> (z.minVelocity) - 0.5);
+            const double v1 = (i + 1 == prof.zones.size()) ? 127.0 : (static_cast<double> (z.maxVelocity) + 0.5);
+            const double x0 = xForVel (v0);
+            const double x1 = xForVel (v1);
+            const double y  = yForMs (z.medianDelayMs);
+            if (i > 0)
+                stepPoints << " ";
+            stepPoints << fmt1 (x0) << "," << fmt1 (y) << " " << fmt1 (x1) << "," << fmt1 (y);
+        }
+        svg << "  <polyline fill=\"none\" points=\"" << stepPoints << "\" class=\"vz-step-line\"/>\n";
+    }
+
+    // Individual probed points
+    for (const auto& p : validPts)
+    {
+        const double x = xForVel (static_cast<double> (p.velocity));
+        const double y = yForMs (p.delayMs);
+        svg << "  <circle cx=\"" << fmt1 (x) << "\" cy=\"" << fmt1 (y)
+            << "\" r=\"3.5\" class=\"vz-point\"><title>v" << p.velocity
+            << ": " << fmt1 (p.delayMs) << " ms</title></circle>\n";
+    }
+
+    svg << "</svg>\n";
+    return svg;
+}
+
 juce::String consistencyBadge (double iqrMs, bool velocityTiered = false, double withinVelocityIqrMs = 0.0)
 {
     if (velocityTiered)
@@ -969,6 +1108,12 @@ details.nested-table > table { border-top: 1px solid var(--border); }
 .trend-line { stroke: var(--accent); stroke-width: 2; }
 .median-dot { fill: var(--accent); }
 .chosen-diamond { fill: var(--gold); stroke: #12151c; stroke-width: 1; }
+.vz-band { fill: rgba(90, 169, 255, 0.06); }
+.vz-band-alt { fill: rgba(245, 185, 66, 0.06); }
+.vz-step-line { stroke: var(--gold); stroke-width: 2.25; stroke-linejoin: miter; }
+.vz-boundary { stroke: var(--text-dim); stroke-width: 1.25; stroke-dasharray: 4 3; }
+.vz-boundary-label { fill: var(--gold); font-size: 10px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.vz-point { fill: var(--accent); stroke: var(--surface); stroke-width: 1.2; }
 @media print {
   :root {
     --bg: #ffffff;
@@ -1595,6 +1740,31 @@ juce::String buildReportHtml (const project::Project&  project,
         }
         catch (...) {}
     }
+
+    const auto velocityZoneProfiles = measure::loadVelocityZonesFile (
+        runDir.getChildFile ("velocity_zones.yaml"));
+    std::map<std::string, const measure::VelocityZoneProfile*> vzByKey;
+    std::map<std::string, const measure::VelocityZoneProfile*> vzByName;
+    for (const auto& prof : velocityZoneProfiles)
+    {
+        if (! prof.articulationKey.empty())
+            vzByKey[prof.articulationKey] = &prof;
+        if (! prof.articulationName.empty())
+            vzByName[prof.articulationName] = &prof;
+    }
+
+    auto findVelocityZoneProfile = [&] (const ArticulationReportRow& r)
+        -> const measure::VelocityZoneProfile*
+    {
+        if (r.isLegatoAttack)
+            return nullptr;
+        const auto key = measure::sanitiseArticulationKey (r.name);
+        if (const auto it = vzByKey.find (key); it != vzByKey.end())
+            return it->second;
+        if (const auto it = vzByName.find (r.name); it != vzByName.end())
+            return it->second;
+        return nullptr;
+    };
 
     // Load articulation definitions indexed by sanitised key.
     std::vector<schemas::Articulation> artOrder;
@@ -2310,6 +2480,47 @@ juce::String buildReportHtml (const project::Project&  project,
                      << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
             }
             html << "</tbody></table>\n</div>\n";
+        }
+
+        // 2b. Velocity-Zone Boundary Probe step-chart (when velocity_zones.yaml has a profile)
+        if (const auto* vzProf = findVelocityZoneProfile (r);
+            vzProf != nullptr && (! vzProf->zones.empty() || ! vzProf->points.empty()))
+        {
+            const auto stepSvg = renderVelocityZoneStepSvg (*vzProf);
+            if (stepSvg.isNotEmpty())
+            {
+                html << "<div>\n<h3>Velocity-Zone Boundary Probe</h3>\n";
+                juce::String probeMeta;
+                if (vzProf->startNote != vzProf->probeNote)
+                    probeMeta << "Probed " << escapeHtml (noteName (vzProf->startNote))
+                              << "&#8594;" << escapeHtml (noteName (vzProf->probeNote));
+                else
+                    probeMeta << "Probed " << escapeHtml (noteName (vzProf->probeNote));
+                if (! vzProf->zones.empty())
+                    probeMeta << " &#8226; " << static_cast<int> (vzProf->zones.size())
+                              << (vzProf->zones.size() == 1 ? " zone detected" : " zones detected");
+                html << "<p class=\"sub\" style=\"margin:0 0 6px\">" << probeMeta << "</p>\n"
+                     << stepSvg;
+                if (! vzProf->zones.empty())
+                {
+                    html << "<table><thead><tr><th>Velocity Zone</th><th class=\"num\">Probed</th>"
+                         << "<th class=\"num\">Median Delay</th><th class=\"num\">Rec. Delay</th>"
+                         << "</tr></thead><tbody>\n";
+                    for (const auto& z : vzProf->zones)
+                    {
+                        const int rec = -static_cast<int> (std::lround (z.medianDelayMs));
+                        html << "<tr><td>v" << z.minVelocity;
+                        if (z.maxVelocity != z.minVelocity)
+                            html << "&#8211;" << z.maxVelocity;
+                        html << "</td>"
+                             << "<td class=\"num\">" << z.sampleCount << "</td>"
+                             << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms</td>"
+                             << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                    }
+                    html << "</tbody></table>\n";
+                }
+                html << "</div>\n";
+            }
         }
 
         // 3. Legato Transition breakdown (Direction & Interval, velocity-stratified when velocityTiered)

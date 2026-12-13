@@ -19,6 +19,7 @@
 #include <audio_plugin/analysis/HtmlReport.h>
 #include <audio_plugin/io/YamlIO.h>
 #include <audio_plugin/measure/Cell.h>
+#include <audio_plugin/measure/VelocityZoneProber.h>
 #include <audio_plugin/project/Project.h>
 #include <audio_plugin/schemas/Articulation.h>
 #include <audio_plugin/schemas/Manifest.h>
@@ -354,4 +355,97 @@ TEST (HtmlReport, CheatsheetLegatoSummaryVelocityTieredStratificationAndEscaping
     EXPECT_EQ (html.indexOf (firstScriptClose + 9, "</script>"), -1);
     EXPECT_FALSE (html.contains ("<img src=x>"));
     EXPECT_TRUE (html.contains ("'=Legato"));
+}
+
+TEST (HtmlReport, RendersVelocityZoneStepChartWhenYamlPresent)
+{
+    TempReportProject tmp;
+
+    schemas::Articulation leg;
+    leg.name  = "Legato & Portamento <CSS>";
+    leg.type  = schemas::ArticulationType::Legato;
+    leg.range = schemas::PlayableRange { 55, 79, 6 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legato.yaml"), YAML::Node (leg));
+
+    schemas::Project ps;
+    ps.name          = "CSS Violins 1";
+    ps.articulations = { "articulations/legato.yaml" };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "Kontakt 7";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    const auto legKey = measure::sanitiseArticulationKey (leg.name);
+    auto addLegato = [&] (const std::string& id, double atkMs, double transMs)
+    {
+        schemas::ManifestCell mc;
+        mc.cellId       = id;
+        mc.featuresPath = "cells/" + id + ".yaml";
+        mc.status       = schemas::CellStatus::Done;
+        manifest.cells.push_back (mc);
+
+        YAML::Node root;
+        root["metrics"]["sustain_onset_ms"]["perceptual_attack_time"] = atkMs;
+        root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"]  = transMs;
+        root["metrics"]["peak_dbfs"]                                  = -14.0;
+        tmp.writeFeatures (mc.featuresPath, root);
+    };
+
+    addLegato (legKey + "__n62from60_up__v40__r0",  65.0, 310.0);
+    addLegato (legKey + "__n62from60_up__v80__r0",  65.0, 235.0);
+    addLegato (legKey + "__n62from60_up__v110__r0", 65.0, 150.0);
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    // Persist velocity_zones.yaml into runDir
+    measure::VelocityZoneProfile vz;
+    vz.articulationKey  = legKey;
+    vz.articulationName = leg.name;
+    vz.startNote        = 60;
+    vz.probeNote        = 62;
+    vz.points = {
+        { 10,  410.0, true },
+        { 20,  410.0, true },
+        { 30,  310.0, true },
+        { 45,  310.0, true },
+        { 60,  310.0, true },
+        { 65,  235.0, true },
+        { 75,  235.0, true },
+        { 85,  235.0, true },
+        { 95,  235.0, true },
+        { 101, 150.0, true },
+        { 115, 150.0, true },
+        { 127, 150.0, true },
+    };
+    vz.zones = measure::detectVelocityZones (vz.points, 30.0);
+    measure::saveVelocityZonesFile (tmp.runDir.getChildFile ("velocity_zones.yaml"), { vz });
+
+    const auto outFile = tmp.root.getChildFile ("report_vz.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+    EXPECT_FALSE (html.contains ("http://"));
+    EXPECT_FALSE (html.contains ("https://"));
+    EXPECT_TRUE (html.contains ("Legato &amp; Portamento &lt;CSS&gt;"));
+    EXPECT_FALSE (html.contains ("Legato & Portamento <CSS>"));
+
+    // Velocity-Zone Step Chart SVG & elements
+    EXPECT_TRUE (html.contains ("Velocity-Zone Boundary Probe"));
+    EXPECT_TRUE (html.contains ("4 zones detected"));
+    EXPECT_TRUE (html.contains ("class=\"mini-svg velocity-zone-svg\""));
+    EXPECT_TRUE (html.contains ("class=\"vz-step-line\""));
+    EXPECT_TRUE (html.contains ("class=\"vz-boundary\""));
+    EXPECT_TRUE (html.contains ("class=\"vz-point\""));
+
+    // Summary table zones & recommended delays
+    EXPECT_TRUE (html.contains ("v1&#8211;25"));
+    EXPECT_TRUE (html.contains ("v26&#8211;62"));
+    EXPECT_TRUE (html.contains ("v63&#8211;98"));
+    EXPECT_TRUE (html.contains ("v99&#8211;127"));
+    EXPECT_TRUE (html.contains ("-410 ms"));
+    EXPECT_TRUE (html.contains ("-310 ms"));
+    EXPECT_TRUE (html.contains ("-235 ms"));
+    EXPECT_TRUE (html.contains ("-150 ms"));
 }
