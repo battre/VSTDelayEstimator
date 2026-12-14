@@ -294,7 +294,7 @@ std::string buildReportJson (const MasterReportData& data, const juce::File& out
     js << "  \"title\": " << escapeJsonString (data.title) << ",\n";
     js << "  \"generatedUtc\": " << escapeJsonString (data.generatedUtc) << ",\n";
     js << "  \"planPath\": " << escapeJsonString (data.planPath) << ",\n";
-    js << "  \"defaultTab\": " << escapeJsonString (data.flaggedInstruments > 0 ? "triage" : "all") << ",\n";
+    js << "  \"defaultTab\": \"all\",\n";
     js << "  \"counts\": {"
        << "\"totalInstruments\":" << data.totalInstruments
        << ",\"doneCount\":" << data.doneCount
@@ -1437,12 +1437,12 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
 
     // Tab bar
     html << "  <div class=\"tabs\" role=\"tablist\">\n"
-         << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"triage\" role=\"tab\">"
-         << "Needs Attention <span class=\"tab-count" << triageBadgeClass << "\">"
-         << data.flaggedInstruments << "</span></button>\n"
          << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"all\" role=\"tab\">"
          << "All Measurements <span class=\"tab-count\">"
          << data.totalArticulations << "</span></button>\n"
+         << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"triage\" role=\"tab\">"
+         << "Needs Attention <span class=\"tab-count" << triageBadgeClass << "\">"
+         << data.flaggedInstruments << "</span></button>\n"
          << "  </div>\n";
 
     // Tab 1: Needs Attention
