@@ -912,7 +912,7 @@ body {
   line-height: 1.5;
   font-size: 14px;
 }
-.container { max-width: 1120px; margin: 0 auto; }
+.container { max-width: 1320px; margin: 0 auto; }
 h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; }
 h2 { margin: 28px 0 12px; font-size: 18px; font-weight: 600; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
 h3 { margin: 16px 0 8px; font-size: 14px; font-weight: 600; color: var(--accent); }
@@ -940,7 +940,7 @@ h3 { margin: 16px 0 8px; font-size: 14px; font-weight: 600; color: var(--accent)
   overflow-x: auto;
 }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+th, td { padding: 8px 8px; text-align: left; border-bottom: 1px solid var(--border); }
 th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); white-space: nowrap; }
 td.num, th.num { text-align: right; white-space: nowrap; }
 tr:last-child td { border-bottom: none; }
@@ -1117,7 +1117,8 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
   border-color: var(--accent);
 }
 .filter-count { margin-left: auto; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-.vel-inline { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.vel-inline { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: normal; line-height: 1.35; }
+td.num .vel-inline { max-width: 145px; margin-left: auto; }
 /* Collapsible per-note table */
 details.nested-table {
   margin-top: 8px;
