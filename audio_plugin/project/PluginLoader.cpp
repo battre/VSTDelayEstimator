@@ -17,6 +17,7 @@
 #include "PluginLoader.h"
 
 #include "PatchIO.h"
+#include "../hosting/PluginScanner.h"
 #include "../io/YamlIO.h"
 #include "../schemas/Plugin.h"
 #include "../schemas/Patch.h"
@@ -32,7 +33,9 @@ namespace
  *  falls back to a hand-built description using the path + name when the
  *  XML wasn't captured (e.g. projects authored before that field
  *  existed). */
-bool buildDescription (const schemas::Plugin& p, juce::PluginDescription& outDesc)
+bool buildDescription (const schemas::Plugin&        p,
+                       hosting::HostedPluginManager& manager,
+                       juce::PluginDescription&      outDesc)
 {
     if (! p.descriptionXml.empty())
     {
@@ -41,14 +44,75 @@ bool buildDescription (const schemas::Plugin& p, juce::PluginDescription& outDes
                 return true;
     }
 
-    // Fallback: minimal description.  Will work for VST3 instantiation since
-    // JUCE keys off `fileOrIdentifier`; the format manager re-discovers the
-    // rest when it actually loads the binary.
+    const juce::String targetPath (p.path);
+    const juce::String targetName (p.name);
+
+    // 1. Check the persisted plugin scan cache first (< 1 ms, avoids rescanning
+    //    bundles and provides the exact uniqueId/deprecatedUid required by JUCE's
+    //    VST3PluginFormat::createPluginInstance).
+    if (targetPath.isNotEmpty() || targetName.isNotEmpty())
+    {
+        juce::KnownPluginList cached;
+        hosting::PluginScanner::loadCacheFromDiskInto (cached);
+        const auto types = cached.getTypes();
+        const juce::PluginDescription* best = nullptr;
+        for (const auto& t : types)
+        {
+            const bool pathMatch = targetPath.isNotEmpty() && t.fileOrIdentifier == targetPath;
+            const bool nameMatch = targetName.isNotEmpty() && t.name.equalsIgnoreCase (targetName);
+            if (pathMatch && nameMatch)
+            {
+                outDesc = t;
+                return true;
+            }
+            if (pathMatch && best == nullptr)
+                best = &t;
+        }
+        if (best != nullptr)
+        {
+            outDesc = *best;
+            return true;
+        }
+    }
+
+    // 2. Scan the single plugin bundle directly via the format manager so
+    //    VST3/AU class UIDs are populated even on a fresh machine with no cache.
+    if (targetPath.isNotEmpty())
+    {
+        auto& fm = manager.getFormatManager();
+        for (int i = 0; i < fm.getNumFormats(); ++i)
+        {
+            auto* fmt = fm.getFormat (i);
+            if (fmt == nullptr || ! fmt->fileMightContainThisPluginType (targetPath))
+                continue;
+
+            juce::OwnedArray<juce::PluginDescription> found;
+            fmt->findAllTypesForFile (found, targetPath);
+            if (! found.isEmpty())
+            {
+                const juce::PluginDescription* chosen = found.getFirst();
+                for (const auto* d : found)
+                {
+                    if (targetName.isNotEmpty() && d->name.equalsIgnoreCase (targetName))
+                    {
+                        chosen = d;
+                        break;
+                    }
+                    if (d->isInstrument && ! chosen->isInstrument)
+                        chosen = d;
+                }
+                outDesc = *chosen;
+                return true;
+            }
+        }
+    }
+
+    // 3. Final fallback: minimal description.
     outDesc                   = {};
-    outDesc.name              = juce::String (p.name);
-    outDesc.fileOrIdentifier  = juce::String (p.path);
+    outDesc.name              = targetName;
+    outDesc.fileOrIdentifier  = targetPath;
     outDesc.pluginFormatName  = "VST3";  // best guess; AU paths usually end in .component
-    if (juce::File (juce::String (p.path)).hasFileExtension ("component"))
+    if (juce::File (targetPath).hasFileExtension ("component"))
         outDesc.pluginFormatName = "AudioUnit";
     return ! outDesc.fileOrIdentifier.isEmpty();
 }
@@ -78,7 +142,7 @@ RestoreResult restorePluginAndPatch (Project&                      project,
         return r;
     }
 
-    if (! buildDescription (pluginSchema, r.description))
+    if (! buildDescription (pluginSchema, manager, r.description))
     {
         r.errorMessage = "plugin.yaml is missing both description_xml and a usable path.";
         return r;
