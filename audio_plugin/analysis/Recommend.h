@@ -19,6 +19,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <juce_core/juce_core.h>
@@ -73,10 +74,18 @@ struct Recommendation
  *  An empty aggregate (zero cells) returns a Recommendation with zero
  *  delay and no per-velocity table — the caller is expected to skip
  *  write-back in that case. */
+/** Returns true when @a detectorId uses YIN pitch tracking (`pitch_transition`,
+ *  `pitch_lock`, or empty/unspecified for backwards compatibility).  Non-YIN
+ *  detectors (`perceptual_attack_time`, `targeted_spectral_flux`,
+ *  `rms_derivative`, etc.) return false so they don't emit spurious "Low YIN
+ *  pitch confidence — try PerceptualAttackTime" warnings. */
+[[nodiscard]] bool detectorUsesYin (std::string_view detectorId) noexcept;
+
 [[nodiscard]] Recommendation computeRecommendation (
     const ArticulationAggregate&             agg,
     const Thresholds&                        t = {},
-    std::optional<schemas::ArticulationType> articulationType = std::nullopt);
+    std::optional<schemas::ArticulationType> articulationType = std::nullopt,
+    std::string_view                         activeDetector   = {});
 
 /** Write @a rec back into the articulation YAML at @a path.
  *

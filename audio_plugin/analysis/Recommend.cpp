@@ -35,9 +35,44 @@ int negateAndRoundToMs (double ms) noexcept
 
 }  // namespace
 
+bool detectorUsesYin (std::string_view detectorId) noexcept
+{
+    if (detectorId.empty())
+        return true;
+
+    auto containsIgnoreCase = [] (std::string_view hay, std::string_view needle) noexcept -> bool
+    {
+        if (needle.size() > hay.size())
+            return false;
+        for (std::size_t i = 0; i + needle.size() <= hay.size(); ++i)
+        {
+            bool match = true;
+            for (std::size_t j = 0; j < needle.size(); ++j)
+            {
+                const char a = hay[i + j];
+                const char b = needle[j];
+                const char la = (a >= 'A' && a <= 'Z') ? static_cast<char> (a - 'A' + 'a') : a;
+                const char lb = (b >= 'A' && b <= 'Z') ? static_cast<char> (b - 'A' + 'a') : b;
+                if (la != lb)
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match)
+                return true;
+        }
+        return false;
+    };
+
+    return containsIgnoreCase (detectorId, "pitch")
+           || containsIgnoreCase (detectorId, "yin");
+}
+
 Recommendation computeRecommendation (const ArticulationAggregate&             agg,
                                         const Thresholds&                        t,
-                                        std::optional<schemas::ArticulationType> articulationType)
+                                        std::optional<schemas::ArticulationType> articulationType,
+                                        std::string_view                         activeDetector)
 {
     Recommendation rec;
     if (agg.totalN == 0)
@@ -81,7 +116,8 @@ Recommendation computeRecommendation (const ArticulationAggregate&             a
             + (agg.overallOutlierCount == 1 ? " outlier filtered" : " outliers filtered"));
     }
 
-    if (agg.lowPitchConfidence && agg.medianPitchConfidence.has_value())
+    if (agg.lowPitchConfidence && agg.medianPitchConfidence.has_value()
+        && detectorUsesYin (activeDetector))
     {
         std::ostringstream os;
         os << std::fixed << std::setprecision (2) << *agg.medianPitchConfidence;

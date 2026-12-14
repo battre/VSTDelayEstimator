@@ -220,9 +220,10 @@ TEST (MasterReportTriage, EveryArticulationFlagTriggersAboveThreshold)
         a.upDownSpreadMs = 20.1;
         inst.articulations.push_back (a);
     }
-    // 5: low_yin_confidence (0.69 < 0.70)
+    // 5: low_yin_confidence (0.69 < 0.70 on a YIN-based detector)
     {
         auto a = makeCleanArt ("LowYinArt", "legato");
+        a.detector          = "pitch_transition";
         a.meanYinConfidence = 0.69;
         inst.articulations.push_back (a);
     }

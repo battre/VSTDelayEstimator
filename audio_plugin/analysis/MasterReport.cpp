@@ -15,6 +15,7 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "MasterReport.h"
+#include "Recommend.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1166,7 +1167,8 @@ void evaluateMasterReport (MasterReportData&       data,
                 });
             }
 
-            if (std::isfinite (art.meanYinConfidence)
+            if (detectorUsesYin (art.detector)
+                && std::isfinite (art.meanYinConfidence)
                 && art.meanYinConfidence > 0.0
                 && art.meanYinConfidence < thresholds.minYinConfidence)
             {

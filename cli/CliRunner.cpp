@@ -908,7 +908,7 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
         if (it != samplesByKey.end() && ! it->second.empty())
         {
             const auto agg = analysis::aggregateArticulationSamples (it->second);
-            const auto rec = analysis::computeRecommendation (agg, {}, entry.art.type);
+            const auto rec = analysis::computeRecommendation (agg, {}, entry.art.type, as.detector);
 
             as.medianMs                = agg.overallMedianMs;
             as.recommendedTrackDelayMs = rec.recommendedTrackDelayMs;

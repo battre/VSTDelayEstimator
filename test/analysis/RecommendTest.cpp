@@ -634,6 +634,23 @@ TEST (AggregateAndRecommend, PitchConfidenceHealthCheckWarnsBelowThreshold)
                 && w.find ("SpectralFluxPeak") != std::string::npos)
                 foundSustainHint = true;
         EXPECT_TRUE (foundSustainHint);
+
+        // Non-YIN active detectors must NOT emit a "Low YIN — try PerceptualAttackTime" warning:
+        const auto recPat = computeRecommendation (agg, {}, AT::Sustain, "perceptual_attack_time");
+        for (const auto& w : recPat.warnings)
+            EXPECT_EQ (w.find ("Low YIN pitch confidence"), std::string::npos);
+
+        const auto recTsf = computeRecommendation (agg, {}, AT::Legato, "targeted_spectral_flux");
+        for (const auto& w : recTsf.warnings)
+            EXPECT_EQ (w.find ("Low YIN pitch confidence"), std::string::npos);
+
+        // YIN-based active detector still emits the warning:
+        const auto recPitch = computeRecommendation (agg, {}, AT::Legato, "pitch_transition");
+        bool foundPitchWarn = false;
+        for (const auto& w : recPitch.warnings)
+            if (w.find ("Low YIN pitch confidence") != std::string::npos)
+                foundPitchWarn = true;
+        EXPECT_TRUE (foundPitchWarn);
     }
 }
 

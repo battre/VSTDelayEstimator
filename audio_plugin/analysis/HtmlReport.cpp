@@ -451,7 +451,7 @@ void finalizeRow (ArticulationReportRow& row)
         row.manualAnchorMeanMs = manualSum / static_cast<double> (row.manualAnchorCount);
 
     row.aggregate      = aggregateArticulationSamples (samples);
-    row.recommendation = computeRecommendation (row.aggregate, Thresholds {}, row.type);
+    row.recommendation = computeRecommendation (row.aggregate, Thresholds {}, row.type, row.detectorLabel);
 
     // Mark observations whose ms matches an outlier value from aggregate.
     std::vector<double> remainingOutliers = row.aggregate.overallOutlierValues;
