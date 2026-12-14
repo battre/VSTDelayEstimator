@@ -439,12 +439,16 @@ TEST (HtmlReport, RendersVelocityZoneStepChartWhenYamlPresent)
     EXPECT_TRUE (html.contains ("class=\"vz-boundary\""));
     EXPECT_TRUE (html.contains ("class=\"vz-point\""));
 
-    // Summary table zones & recommended delays
+    // Summary table zones: Probe Delay* for all zones, and full-scale Rec. Delay
+    // for zones covered by full-scale measured velocities (v40, v80, v110; v1-25 has no full-scale cells).
+    EXPECT_TRUE (html.contains ("Probe Delay*"));
+    EXPECT_TRUE (html.contains ("Full-Scale Median"));
     EXPECT_TRUE (html.contains ("v1&#8211;25"));
     EXPECT_TRUE (html.contains ("v26&#8211;62"));
     EXPECT_TRUE (html.contains ("v63&#8211;98"));
     EXPECT_TRUE (html.contains ("v99&#8211;127"));
-    EXPECT_TRUE (html.contains ("-410 ms"));
+    EXPECT_TRUE (html.contains ("410.0 ms"));
+    EXPECT_FALSE (html.contains ("-410 ms"));
     EXPECT_TRUE (html.contains ("-310 ms"));
     EXPECT_TRUE (html.contains ("-235 ms"));
     EXPECT_TRUE (html.contains ("-150 ms"));
@@ -516,6 +520,12 @@ TEST (HtmlReport, FallsBackToProjectRootVelocityZonesWhenRunDirHasNone)
     EXPECT_TRUE (html.contains ("2 zones detected"));
     EXPECT_TRUE (html.contains ("v1&#8211;65"));
     EXPECT_TRUE (html.contains ("v66&#8211;127"));
+    // Single-transition probe values differ from full-scale observations:
+    // Probe Delay* shows the single-pitch probe value with a footnote, while
+    // Rec. Delay uses the full-scale measured observations inside each zone.
+    EXPECT_TRUE (html.contains ("Probe Delay*"));
+    EXPECT_TRUE (html.contains ("Full-Scale Median"));
+    EXPECT_TRUE (html.contains ("not representative of the full pitch/interval range"));
     EXPECT_TRUE (html.contains ("-300 ms"));
     EXPECT_TRUE (html.contains ("-140 ms"));
 }

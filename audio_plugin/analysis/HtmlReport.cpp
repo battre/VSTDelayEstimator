@@ -2531,21 +2531,56 @@ juce::String buildReportHtml (const project::Project&  project,
                      << stepSvg;
                 if (! vzProf->zones.empty())
                 {
-                    html << "<table><thead><tr><th>Velocity Zone</th><th class=\"num\">Probed</th>"
-                         << "<th class=\"num\">Median Delay</th><th class=\"num\">Rec. Delay</th>"
+                    html << "<table><thead><tr><th>Velocity Zone</th>"
+                         << "<th class=\"num\">Probe Delay*</th>"
+                         << "<th class=\"num\">Full-Scale Median</th>"
+                         << "<th class=\"num\">Rec. Delay</th>"
                          << "</tr></thead><tbody>\n";
                     for (const auto& z : vzProf->zones)
                     {
-                        const int rec = -static_cast<int> (std::lround (z.medianDelayMs));
+                        std::vector<double> zoneVals;
+                        for (const auto& obs : r.observations)
+                        {
+                            if (! obs.isOutlier
+                                && obs.velocity >= z.minVelocity
+                                && obs.velocity <= z.maxVelocity)
+                            {
+                                zoneVals.push_back (obs.ms);
+                            }
+                        }
+
                         html << "<tr><td>v" << z.minVelocity;
                         if (z.maxVelocity != z.minVelocity)
                             html << "&#8211;" << z.maxVelocity;
                         html << "</td>"
-                             << "<td class=\"num\">" << z.sampleCount << "</td>"
-                             << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms</td>"
-                             << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                             << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms"
+                             << "<span class=\"sub\">(" << z.sampleCount << " probed)</span></td>";
+
+                        if (! zoneVals.empty())
+                        {
+                            const auto zStats = computeBasicStats (zoneVals);
+                            const int  rec    = -static_cast<int> (std::lround (zStats.median));
+                            html << "<td class=\"num\">" << fmt1 (zStats.median) << " ms"
+                                 << "<span class=\"sub\">(N=" << zStats.n << ")</span></td>"
+                                 << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                        }
+                        else
+                        {
+                            html << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>"
+                                 << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td></tr>\n";
+                        }
                     }
                     html << "</tbody></table>\n";
+                    juce::String probePairStr;
+                    if (vzProf->startNote != vzProf->probeNote)
+                        probePairStr << escapeHtml (noteName (vzProf->startNote))
+                                     << "&#8594;" << escapeHtml (noteName (vzProf->probeNote));
+                    else
+                        probePairStr << escapeHtml (noteName (vzProf->probeNote));
+                    html << "<p class=\"sub\" style=\"margin:6px 0 0\">"
+                         << "* Probe Delay is measured on a single transition (" << probePairStr
+                         << ") to locate velocity-zone boundaries and is not representative of the full pitch/interval range. "
+                         << "Rec. Delay is computed from all full-scale measured cells within each velocity zone.</p>\n";
                 }
                 html << "</div>\n";
             }
