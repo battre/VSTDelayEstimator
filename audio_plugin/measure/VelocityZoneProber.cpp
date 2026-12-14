@@ -500,6 +500,26 @@ std::vector<VelocityZoneBand> refineVelocityZoneBoundaries (
     return detectVelocityZones (points, stepThresholdMs);
 }
 
+std::vector<int> representativeVelocitiesForZones (
+    const std::vector<VelocityZoneBand>& zones,
+    std::size_t                          maxZones)
+{
+    if (zones.empty() || zones.size() > maxZones)
+        return {};
+
+    std::vector<int> vels;
+    vels.reserve (zones.size());
+    for (const auto& z : zones)
+    {
+        const int lo  = std::clamp (z.minVelocity, 1, 127);
+        const int hi  = std::clamp (z.maxVelocity, lo, 127);
+        const int mid = std::clamp ((lo + hi) / 2, 1, 127);
+        if (vels.empty() || mid > vels.back())
+            vels.push_back (mid);
+    }
+    return vels;
+}
+
 void saveVelocityZonesFile (const juce::File&                       file,
                             const std::vector<VelocityZoneProfile>& profiles)
 {

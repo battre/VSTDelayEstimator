@@ -1607,6 +1607,30 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                                 << " (~" << static_cast<int> (std::lround (z.medianDelayMs)) << " ms)";
                         }
                         out << "\n";
+
+                        // Adapt measurement velocities to 1 representative midpoint per
+                        // detected zone (only when the profile/project has > 1 velocity,
+                        // so 1-velocity survey profiles are never expanded).
+                        const auto& effVels = art.velocitiesOverride.has_value()
+                                                  ? *art.velocitiesOverride
+                                                  : proj->data().measurementDefaults.velocities;
+                        if (effVels.size() > 1)
+                        {
+                            const auto repVels = measure::representativeVelocitiesForZones (vzProfile.zones);
+                            if (! repVels.empty())
+                            {
+                                art.velocitiesOverride = repVels;
+                                modified = true;
+                                out << "  adapted velocities to zones: ";
+                                for (std::size_t vi = 0; vi < repVels.size(); ++vi)
+                                {
+                                    if (vi > 0)
+                                        out << ", ";
+                                    out << repVels[vi];
+                                }
+                                out << "\n";
+                            }
+                        }
                     }
                     else
                     {

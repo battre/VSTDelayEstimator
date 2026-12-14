@@ -318,6 +318,33 @@ TEST (VelocityZoneProber, BinarySearchRefinesExactIntegerBoundaries)
     EXPECT_EQ (probeCallsFlat, 0);
 }
 
+TEST (VelocityZoneProber, RepresentativeVelocitiesMatchDetectedZones)
+{
+    // Empty & over-cap (> 5 zones) return empty so caller keeps defaults:
+    EXPECT_TRUE (representativeVelocitiesForZones ({}).empty());
+    EXPECT_TRUE (representativeVelocitiesForZones (std::vector<VelocityZoneBand> (6)).empty());
+
+    // 1 zone (1..127) -> single midpoint [64]:
+    const auto v1 = representativeVelocitiesForZones ({ { 1, 127, 46.7, 12 } });
+    EXPECT_EQ (v1, (std::vector<int> { 64 }));
+
+    // 2 zones (1..64, 65..127) -> [32, 96]:
+    const auto v2 = representativeVelocitiesForZones ({
+        {  1,  64, 73.3, 5 },
+        { 65, 127, 62.7, 7 },
+    });
+    EXPECT_EQ (v2, (std::vector<int> { 32, 96 }));
+
+    // 4 zones (1..20, 21..64, 65..100, 101..127) -> [10, 42, 82, 114]:
+    const auto v4 = representativeVelocitiesForZones ({
+        {   1,  20, 410.0, 2 },
+        {  21,  64, 297.3, 4 },
+        {  65, 100, 222.7, 4 },
+        { 101, 127, 132.0, 3 },
+    });
+    EXPECT_EQ (v4, (std::vector<int> { 10, 42, 82, 114 }));
+}
+
 TEST (VelocityZoneProber, EmptyOrAllInvalidReturnsEmpty)
 {
     EXPECT_TRUE (detectVelocityZones ({}).empty());

@@ -1350,6 +1350,21 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
                 statusParts.add ("1 zone");
             }
 
+            if (row.velChoice == AxisChoice::Auto && effectiveVels.size() > 1)
+            {
+                const auto repVels = measure::representativeVelocitiesForZones (vzProfile.zones);
+                if (! repVels.empty())
+                {
+                    art.velocitiesOverride = repVels;
+                    if (repVels.size() == 1)
+                        row.velChoice = AxisChoice::One;
+                    juce::StringArray vParts;
+                    for (const int v : repVels)
+                        vParts.add (juce::String (v));
+                    statusParts.add ("Vel=" + vParts.joinIntoString (","));
+                }
+            }
+
             if (! vzProfile.points.empty() || ! vzProfile.zones.empty())
                 row.stagedVelocityZones = std::move (vzProfile);
         }

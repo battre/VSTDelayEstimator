@@ -94,6 +94,13 @@ struct VelocityZoneProfile
     double                                            stepThresholdMs = 30.0,
     std::atomic<bool>*                                cancelFlag      = nullptr);
 
+/** Pick one representative midpoint MIDI velocity per detected zone (clamped
+ *  to [1, 127], strictly ascending and deduplicated).  Returns an empty vector
+ *  when @a zones is empty or exceeds @a maxZones (guard against noisy probes). */
+[[nodiscard]] std::vector<int> representativeVelocitiesForZones (
+    const std::vector<VelocityZoneBand>& zones,
+    std::size_t                          maxZones = 5);
+
 /** Atomically persist velocity-zone profiles to @a file via `io::YamlIO::saveAtomic`. */
 void saveVelocityZonesFile (const juce::File&                       file,
                             const std::vector<VelocityZoneProfile>& profiles);
