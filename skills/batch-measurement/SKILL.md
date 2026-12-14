@@ -33,7 +33,13 @@ Inspect those locations **read-only** to inventory instruments and match them to
 - **Kontakt / Native Instruments:** Inspect Native Access metadata, Kontakt's `komplete.db3` (read-only SQLite query), and library folders for `.nki`, `.nkm`, `.nksn`, and `.nksf` files.
 - **VST3 Presets:** Scan DAW/user preset folders for `.vstpreset` files (Cubase/Nuendo track or instrument presets).
 - **Expression Maps:** Parse filenames and directory structure of `.expressionmap` (Cubase XML) and `.plist` (Logic Pro articulation sets) to pair each instrument with its expression map. When Cubase expression-map folders contain paired Attributes (`… A.expressionmap`) and Directions (`… D.expressionmap`) variants for the same instrument (such as in Art Conductor folders), ignore the `D.expressionmap` duplicates and use only the `A.expressionmap` files.
-- **Local Vendor Manuals / Setup Notes:** If the user has local setup notes or vendor PDFs (e.g., required mic positions, legato speed settings, CC1/CC11 assignments, or keyswitch ranges), summarize only the actionable 1–2 line checklist into each instrument's `setup_notes` field in the user's local `batch_plan.yaml`.
+- **Local Vendor Manuals / Setup Notes:** If the user has local setup notes or vendor PDFs, extract **both**:
+  1. **In-player setup steps** (required mic positions, legato mode, reverb off, purging, CC1/CC11 assignments) → concise 1–2 line checklist in each instrument's `setup_notes`.
+  2. **Measurement-strategy parameters** → translate directly into `batch_plan.yaml`:
+     - **Velocity-switched legato / portamento / accent zones:** Define a named profile under `profiles:` whose `velocities:` land cleanly inside each documented zone (avoiding zone boundaries).
+     - **CC1 on Shorts:** Confirm `cc1_off_for_shorts: true` when CC1 selects short sub-articulations (or set `false` if shorts use CC1 for dynamics).
+     - **2-note trills:** Note that `vstdelayest-cli` automatically retries silent single-note articulations as 2-note trills during range probing, so no manual workaround is needed.
+     - **Published delay benchmarks:** Note any documented timing figures in `setup_notes` so Mode B (Morning QA) can cross-check measured delays against the manual.
 
 ### Step 2: 4-Tier Prioritization & Time-Budgeted Batches
 
@@ -59,12 +65,12 @@ Group discovered instruments into four tiers so the user gets immediate value fr
 
 Choose `sampling_profile: survey` for broad first-pass coverage (~3 notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: balanced` for solid everyday accuracy (~5 notes, 3 velocities, max 4 RR repeats, 1 warmup, 2 legato intervals), `sampling_profile: full` for Tier 1 / flagship instruments requiring dense grids (default legato intervals `{ 2, 5, 7 }`), or define custom named profiles under top-level `profiles:` (including custom `cc1` and `cc11` sweeps) or in user-global `profiles.yaml` (via Capture Sprint's **Edit…** Manage Profiles dialog).
 
-| Batch Size | Manual-Prep Capture Sprint (~25 s/patch) | Overnight Run (`survey`, ~2–4 min/inst) | Overnight Run (`full`, ~6–12 min/inst) |
-| :--- | :--- | :--- | :--- |
-| **10 instruments** | ~4 min (if all manual) | ~20–40 min | ~1–2 hrs |
-| **25 instruments** | ~10 min | ~1–1.5 hrs | ~2.5–5 hrs |
-| **50 instruments** | ~20 min | ~2–3.5 hrs | ~5–10 hrs |
-| **100 instruments** | ~40 min (split into 2 sprints) | ~4–7 hrs | ~10–20 hrs (split by priority) |
+| Batch Size | Manual-Prep Capture Sprint (~25 s/patch) | Overnight Run (`survey`, ~2–4 min/inst) | Overnight Run (`balanced`, ~4–7 min/inst) | Overnight Run (`full`, ~8–20 min/inst) |
+| :--- | :--- | :--- | :--- | :--- |
+| **10 instruments** | ~4 min (if all manual) | ~20–40 min | ~45–70 min | ~1.5–3 hrs |
+| **25 instruments** | ~10 min | ~1–1.5 hrs | ~1.5–3 hrs | ~3.5–8 hrs |
+| **50 instruments** | ~20 min | ~2–3.5 hrs | ~3.5–6 hrs | ~7–16 hrs |
+| **100 instruments** | ~40 min (split into 2 sprints) | ~4–7 hrs | ~7–12 hrs | ~14–30 hrs (split by priority) |
 
 *Tip:* Always start with a small Tier 1 smoke test (`--max-priority 1`) before queuing a 50+ instrument overnight run.
 
@@ -119,6 +125,16 @@ schema_version: 1
 name: Studio Template Delay Sweep
 output_root: /path/to/DelayMeasurements/projects
 default_timeout_min: 30
+profiles:
+  three_tier_legato:
+    target_notes: 5
+    velocities: [35, 80, 115]
+    cc1: [80]
+    cc11: [127]
+    max_repetitions: 4
+    warmup_repetitions: 1
+    legato_intervals: [2, 5, 7]
+    legato_directions: [up, down]
 instruments:
   - id: lib_strings_vln1
     library: Symphonic Strings
@@ -134,7 +150,7 @@ instruments:
     expression_map: /path/to/ExpressionMaps/Symphonic Strings - Violins 1.expressionmap
     articulation_exclude: ["*FX*", "*Effects*"]
     cc1_off_for_shorts: true
-    sampling_profile: full
+    sampling_profile: three_tier_legato
     probe_range: true
     probe_round_robins: true
     probe_dynamics: true
@@ -230,16 +246,17 @@ Flag instruments and articulations using the exact thresholds from `audio_plugin
 Present a concise, scannable briefing with these four sections:
 
 1. **Run Scorecard:** Total instruments, Done, Failed, Needs Prep, Skipped, Total Articulations, Flagged Instruments / Articulations, and total elapsed time.
-2. **Failed / Timed-Out Instruments:** Table of `id`, `instrument`, `last_error`, and the exact copyable retry command:
+2. **Velocity-Tiered & Discovered Zones Highlights:** Summarize any `velocity_tiered: true` articulations using their per-velocity track delays (`velocity_track_delays_ms`) and discovered zone boundaries from `<run_dir>/velocity_zones.yaml` (cross-checking against any vendor-manual expectations noted in `setup_notes`). Do not treat clean velocity-tiered legatos as noisy outliers.
+3. **Failed / Timed-Out Instruments:** Table of `id`, `instrument`, `last_error`, and the exact copyable retry command:
    ```bash
    vstdelayest-cli run-batch /path/to/batch_plan.yaml --retry-failed --timeout-min 45
    ```
-3. **Flagged Articulations (Actionable Triage):** Group by **Errors** (`silent`) first, then **Warnings** (`low_valid_rate`, `wide_ci`, `high_iqr`, `up_down_spread`, `low_yin_confidence`, `single_rr`), showing:
+4. **Flagged Articulations (Actionable Triage):** Group by **Errors** (`silent`) first, then **Warnings** (`low_valid_rate`, `wide_ci`, `high_iqr`, `up_down_spread`, `low_yin_confidence`, `single_rr`), showing:
    - Instrument & Articulation name (`type`)
    - Recommended track delay & key metric (e.g., `CI 22.4 ms`, `IQR 41.0 ms`, `YIN 0.58`)
-   - Specific recommended fix
+   - Specific recommended fix (e.g., upgrading an instrument from `survey` to `balanced`/`full` in Capture Sprint or via `--only <id> --force`; if re-importing expression maps fresh after changing filters/defaults, remove `<project_dir>/articulations/` first)
    - Copyable `<project_dir>` path so the user can open it directly in the GUI (**Analyze** → **View cells** or **Audition**) to ear-check.
-4. **Refresh Dashboard Command:** Remind the user that after any GUI adjustments or `--retry-failed` re-runs, they can regenerate `master_report.html` without re-measuring:
+5. **Refresh Dashboard Command:** Remind the user that after any GUI adjustments or `--retry-failed` re-runs, they can regenerate `master_report.html` (and backfill any missing per-instrument `report.html`) without re-measuring:
    ```bash
    vstdelayest-cli report /path/to/batch_plan.yaml --out /path/to/master_report.html
    ```
