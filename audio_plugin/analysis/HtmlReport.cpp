@@ -265,6 +265,44 @@ std::string formatInlineVelocityDelays (const ArticulationReportRow& r)
     return out;
 }
 
+std::string formatInlineVelocityZoneDelays (const ArticulationReportRow&          r,
+                                            const measure::VelocityZoneProfile*   vzProf)
+{
+    if (vzProf == nullptr || vzProf->zones.size() < 2)
+        return {};
+
+    std::string out;
+    int shown = 0;
+    for (const auto& z : vzProf->zones)
+    {
+        std::vector<double> zoneVals;
+        for (const auto& obs : r.observations)
+        {
+            if (! obs.isOutlier
+                && obs.velocity >= z.minVelocity
+                && obs.velocity <= z.maxVelocity)
+            {
+                zoneVals.push_back (obs.ms);
+            }
+        }
+        if (zoneVals.empty())
+            continue;
+
+        const int rec = -static_cast<int> (std::lround (computeBasicStats (zoneVals).median));
+        if (shown > 0)
+            out += " \xc2\xb7 ";  // middle dot
+        out += "v" + std::to_string (z.minVelocity);
+        if (z.maxVelocity != z.minVelocity)
+            out += "\xe2\x80\x93" + std::to_string (z.maxVelocity);  // en-dash
+        out += ": " + fmtDelayNoUnit (rec);
+        ++shown;
+    }
+    if (shown < 2)
+        return {};
+    out += " ms";
+    return out;
+}
+
 juce::String noteName (int midiNote)
 {
     return juce::MidiMessage::getMidiNoteName (
@@ -2115,7 +2153,14 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</td>\n  <td>";
             if (tr.stats.n > 0)
             {
-                if (tr.recommendation.velocityTiered)
+                const auto vzLine = formatInlineVelocityZoneDelays (tr, findVelocityZoneProfile (tr));
+                if (! vzLine.empty())
+                {
+                    html << "<span class=\"delay-val\">" << escapeHtmlStd (vzLine) << "</span>";
+                    if (tr.chosenDelayMs.has_value())
+                        html << "<span class=\"sub\">chosen: " << escapeHtml (fmtDelay (*tr.chosenDelayMs)) << "</span>";
+                }
+                else if (tr.recommendation.velocityTiered)
                 {
                     const auto velLine = formatInlineVelocityDelays (tr);
                     html << "<span class=\"delay-val\">"
@@ -2212,7 +2257,12 @@ juce::String buildReportHtml (const project::Project&  project,
         {
             html << "  <td class=\"num delay-val\">"
                  << escapeHtml (fmtDelay (r.recommendation.recommendedTrackDelayMs));
-            if (r.recommendation.velocityTiered)
+            const auto vzLine = formatInlineVelocityZoneDelays (r, findVelocityZoneProfile (r));
+            if (! vzLine.empty())
+            {
+                html << "<span class=\"sub vel-inline\">" << escapeHtmlStd (vzLine) << "</span>";
+            }
+            else if (r.recommendation.velocityTiered)
             {
                 const auto velLine = formatInlineVelocityDelays (r);
                 if (! velLine.empty())

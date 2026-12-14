@@ -526,6 +526,8 @@ TEST (HtmlReport, FallsBackToProjectRootVelocityZonesWhenRunDirHasNone)
     EXPECT_TRUE (html.contains ("Probe Delay*"));
     EXPECT_TRUE (html.contains ("Full-Scale Median"));
     EXPECT_TRUE (html.contains ("not representative of the full pitch/interval range"));
+    // Legato Summary & Delay Overview show exact velocity-zone ranges with full-scale delays:
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("v1\xe2\x80\x93" "65: -300 \xc2\xb7 v66\xe2\x80\x93" "127: -140 ms")));
     EXPECT_TRUE (html.contains ("-300 ms"));
     EXPECT_TRUE (html.contains ("-140 ms"));
 }
