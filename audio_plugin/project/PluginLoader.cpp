@@ -171,7 +171,7 @@ RestoreResult restorePluginAndPatch (Project&                      project,
     r.pluginId = manager.loadPlugin (r.description, state);
     if (r.pluginId == 0)
     {
-        r.errorMessage = "manager.loadPlugin returned 0 — see log for the underlying reason.";
+        r.errorMessage = "manager.loadPlugin returned 0 (see log for the underlying reason).";
         return r;
     }
     r.pluginLoaded = true;

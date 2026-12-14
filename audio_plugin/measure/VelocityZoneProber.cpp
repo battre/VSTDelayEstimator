@@ -413,6 +413,93 @@ std::vector<VelocityZoneBand> detectVelocityZones (
     return bands;
 }
 
+std::vector<VelocityZoneBand> refineVelocityZoneBoundaries (
+    std::vector<VelocityZonePoint>&                   points,
+    const std::function<VelocityZonePoint (int vel)>& probeFn,
+    double                                            stepThresholdMs,
+    std::atomic<bool>*                                cancelFlag)
+{
+    auto zones = detectVelocityZones (points, stepThresholdMs);
+    if (zones.size() < 2 || ! probeFn)
+        return zones;
+
+    auto isCancelled = [&] () -> bool
+    {
+        return cancelFlag != nullptr && cancelFlag->load (std::memory_order_acquire);
+    };
+
+    std::set<int> probedVelocities;
+    std::vector<int> validVelocities;
+    for (const auto& p : points)
+    {
+        if (p.velocity >= 1 && p.velocity <= 127)
+            probedVelocities.insert (p.velocity);
+        if (p.valid && std::isfinite (p.delayMs) && p.velocity >= 1 && p.velocity <= 127)
+            validVelocities.push_back (p.velocity);
+    }
+    std::sort (validVelocities.begin(), validVelocities.end());
+
+    bool addedAny = false;
+    for (std::size_t b = 0; b + 1 < zones.size(); ++b)
+    {
+        if (isCancelled())
+            break;
+
+        const auto& leftZone  = zones[b];
+        const auto& rightZone = zones[b + 1];
+
+        // Find the outermost valid coarse points bracketing this boundary.
+        int loVel = -1;
+        int hiVel = -1;
+        for (const int v : validVelocities)
+        {
+            if (v <= leftZone.maxVelocity)
+                loVel = v;
+            if (v >= rightZone.minVelocity && hiVel < 0)
+                hiVel = v;
+        }
+        if (loVel < 1 || hiVel <= loVel)
+            continue;
+
+        const double leftMed  = leftZone.medianDelayMs;
+        const double rightMed = rightZone.medianDelayMs;
+
+        while (hiVel - loVel > 1)
+        {
+            if (isCancelled())
+                break;
+
+            const int midVel = loVel + (hiVel - loVel) / 2;
+            if (probedVelocities.count (midVel) > 0)
+                break;
+
+            const auto pt = probeFn (midVel);
+            probedVelocities.insert (midVel);
+            points.push_back (pt);
+            addedAny = true;
+
+            if (! pt.valid || ! std::isfinite (pt.delayMs))
+                break;
+
+            if (std::abs (pt.delayMs - leftMed) <= std::abs (pt.delayMs - rightMed))
+                loVel = midVel;
+            else
+                hiVel = midVel;
+        }
+    }
+
+    if (! addedAny)
+        return zones;
+
+    std::sort (points.begin(), points.end(),
+               [] (const VelocityZonePoint& a, const VelocityZonePoint& b)
+               {
+                   return a.velocity < b.velocity;
+               });
+
+    return detectVelocityZones (points, stepThresholdMs);
+}
+
 void saveVelocityZonesFile (const juce::File&                       file,
                             const std::vector<VelocityZoneProfile>& profiles)
 {
@@ -512,11 +599,8 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
 
     const int repsPerVel = std::clamp (opts.repetitionsPerVelocity, 1, 5);
 
-    for (const int rawVel : velocities)
+    auto probeSingleVelocity = [&] (int rawVel) -> VelocityZonePoint
     {
-        if (isCancelled())
-            break;
-
         const int vel = std::clamp (rawVel, 1, 127);
         std::vector<double> repDelays;
         repDelays.reserve (static_cast<std::size_t> (repsPerVel));
@@ -627,10 +711,26 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
             pt.delayMs = velocity_zone_detail::computeMedian (repDelays);
             pt.valid   = true;
         }
-        profile.points.push_back (pt);
+        return pt;
+    };
+
+    for (const int rawVel : velocities)
+    {
+        if (isCancelled())
+            break;
+
+        profile.points.push_back (probeSingleVelocity (rawVel));
     }
 
-    profile.zones = detectVelocityZones (profile.points, opts.stepThresholdMs);
+    if (opts.refineBoundaries && ! isCancelled())
+    {
+        profile.zones = refineVelocityZoneBoundaries (
+            profile.points, probeSingleVelocity, opts.stepThresholdMs, opts.cancelFlag);
+    }
+    else
+    {
+        profile.zones = detectVelocityZones (profile.points, opts.stepThresholdMs);
+    }
     return profile;
 }
 

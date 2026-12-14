@@ -243,6 +243,81 @@ TEST (VelocityZoneProber, DetectsCleanSub30MsPlateausWithoutOverfitting)
     EXPECT_EQ (zRamp.size(), 1u);
 }
 
+TEST (VelocityZoneProber, BinarySearchRefinesExactIntegerBoundaries)
+{
+    const std::vector<int> coarseVels { 10, 20, 30, 45, 60, 65, 75, 85, 95, 101, 115, 127 };
+
+    // 1. 4-zone curve with exact boundaries at 20|21, 64|65, 100|101:
+    auto evalFourZone = [] (int v) -> VelocityZonePoint
+    {
+        if (v <= 20)  return { v, 410.0, true };
+        if (v <= 64)  return { v, 297.33, true };
+        if (v <= 100) return { v, 222.67, true };
+        return { v, 132.0, true };
+    };
+
+    std::vector<VelocityZonePoint> pts4;
+    for (const int v : coarseVels)
+        pts4.push_back (evalFourZone (v));
+
+    int probeCalls4 = 0;
+    const auto refined4 = refineVelocityZoneBoundaries (
+        pts4,
+        [&] (int v) { ++probeCalls4; return evalFourZone (v); },
+        30.0);
+
+    ASSERT_EQ (refined4.size(), 4u);
+    EXPECT_EQ (refined4[0].minVelocity, 1);
+    EXPECT_EQ (refined4[0].maxVelocity, 20);
+    EXPECT_EQ (refined4[1].minVelocity, 21);
+    EXPECT_EQ (refined4[1].maxVelocity, 64);
+    EXPECT_EQ (refined4[2].minVelocity, 65);
+    EXPECT_EQ (refined4[2].maxVelocity, 100);
+    EXPECT_EQ (refined4[3].minVelocity, 101);
+    EXPECT_EQ (refined4[3].maxVelocity, 127);
+    // 3 boundaries with gaps 10, 5, 6 -> <= 12 extra probes total
+    EXPECT_GT (probeCalls4, 0);
+    EXPECT_LE (probeCalls4, 12);
+    // Points remain strictly sorted by velocity
+    for (std::size_t i = 1; i < pts4.size(); ++i)
+        EXPECT_LT (pts4[i - 1].velocity, pts4[i].velocity);
+
+    // 2. Low-latency 2-zone sub-30ms plateau with exact boundary at 64|65:
+    auto evalTwoZone = [] (int v) -> VelocityZonePoint
+    {
+        return { v, (v <= 64) ? 73.33 : 62.67, true };
+    };
+    std::vector<VelocityZonePoint> pts2;
+    for (const int v : coarseVels)
+        pts2.push_back (evalTwoZone (v));
+
+    int probeCalls2 = 0;
+    const auto refined2 = refineVelocityZoneBoundaries (
+        pts2,
+        [&] (int v) { ++probeCalls2; return evalTwoZone (v); },
+        30.0);
+
+    ASSERT_EQ (refined2.size(), 2u);
+    EXPECT_EQ (refined2[0].minVelocity, 1);
+    EXPECT_EQ (refined2[0].maxVelocity, 64);
+    EXPECT_EQ (refined2[1].minVelocity, 65);
+    EXPECT_EQ (refined2[1].maxVelocity, 127);
+    EXPECT_LE (probeCalls2, 4);
+
+    // 3. Flat 1-zone curve triggers ZERO extra probes:
+    std::vector<VelocityZonePoint> ptsFlat;
+    for (const int v : coarseVels)
+        ptsFlat.push_back ({ v, 100.0, true });
+
+    int probeCallsFlat = 0;
+    const auto refinedFlat = refineVelocityZoneBoundaries (
+        ptsFlat,
+        [&] (int v) { ++probeCallsFlat; return VelocityZonePoint { v, 100.0, true }; },
+        30.0);
+    ASSERT_EQ (refinedFlat.size(), 1u);
+    EXPECT_EQ (probeCallsFlat, 0);
+}
+
 TEST (VelocityZoneProber, EmptyOrAllInvalidReturnsEmpty)
 {
     EXPECT_TRUE (detectVelocityZones ({}).empty());

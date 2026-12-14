@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <string>
 #include <vector>
@@ -82,6 +83,17 @@ struct VelocityZoneProfile
     const std::vector<VelocityZonePoint>& points,
     double                                stepThresholdMs = 30.0);
 
+/** Refine detected velocity-zone boundaries to exact integer MIDI velocities
+ *  via binary search using @a probeFn (which measures a single MIDI velocity
+ *  and returns a @c VelocityZonePoint).  When fewer than 2 zones are present,
+ *  no extra probes are issued.  Newly probed points are appended to @a points
+ *  (kept sorted by velocity) and the re-detected zones are returned. */
+[[nodiscard]] std::vector<VelocityZoneBand> refineVelocityZoneBoundaries (
+    std::vector<VelocityZonePoint>&                   points,
+    const std::function<VelocityZonePoint (int vel)>& probeFn,
+    double                                            stepThresholdMs = 30.0,
+    std::atomic<bool>*                                cancelFlag      = nullptr);
+
 /** Atomically persist velocity-zone profiles to @a file via `io::YamlIO::saveAtomic`. */
 void saveVelocityZonesFile (const juce::File&                       file,
                             const std::vector<VelocityZoneProfile>& profiles);
@@ -104,6 +116,9 @@ struct Options
     /** Number of hits rendered per velocity (median taken) to average out
      *  cyclic round-robin onset differences (e.g. 2 for RR=2, up to 3). */
     int              repetitionsPerVelocity { 1 };
+    /** When true and >= 2 zones are detected in the coarse scan, binary-search
+     *  each boundary to find the exact integer MIDI velocity threshold. */
+    bool             refineBoundaries       { true };
 
     /** MIDI notes to avoid (e.g. expression-map keyswitches). */
     std::set<int> excludedNotes;
