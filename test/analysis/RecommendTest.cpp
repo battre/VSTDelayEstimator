@@ -283,7 +283,7 @@ TEST (Aggregate, TukeyAndZeroIqrFallbackHandleZeroMadWithoutOverFiltering)
         EXPECT_NEAR (agg.overallMedianMs,     38.0, 1e-9);
     }
 
-    // MAD == 0 and IQR == 0 with a tiny 3 ms jitter (<= 5 ms): zero points flagged.
+    // MAD == 0 and IQR == 0 with a tiny 3 ms jitter (<= 6 ms): zero points flagged.
     {
         const std::vector<std::pair<int, double>> samples {
             { 80, 38.0 }, { 80, 38.0 }, { 80, 38.0 },
@@ -292,6 +292,21 @@ TEST (Aggregate, TukeyAndZeroIqrFallbackHandleZeroMadWithoutOverFiltering)
         const auto agg = aggregateArticulation (samples);
         EXPECT_EQ (agg.overallOutlierCount, 0);
         EXPECT_EQ (agg.overallInlierCount,  6);
+    }
+
+    // MAD == 0 and IQR == 0 with STFT-quantized neighboring bins (5.33 ms / 10.67 ms):
+    // neighboring quantization bins must NOT be discarded, while a >15 ms glitch is filtered.
+    {
+        const std::vector<std::pair<int, double>> quantized {
+            { 64, 41.333 }, { 64, 41.333 }, { 64, 41.333 }, { 64, 41.333 },
+            { 64, 41.333 }, { 64, 41.333 }, { 64, 41.333 }, { 64, 41.333 },
+            { 64, 41.333 }, { 64, 41.333 }, { 64, 41.333 }, { 64, 41.333 },
+            { 64, 46.667 }, { 64, 36.000 }, { 64, 30.667 }, { 64, 25.333 }
+        };
+        const auto agg = aggregateArticulation (quantized);
+        // 46.667 (+5.33), 36.0 (-5.33), 30.667 (-10.67) stay inliers; 25.333 (-16.0 > 15.0) is flagged.
+        EXPECT_EQ (agg.overallOutlierCount, 1);
+        EXPECT_EQ (agg.overallInlierCount,  15);
     }
 }
 

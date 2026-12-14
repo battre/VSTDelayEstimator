@@ -29,10 +29,15 @@ namespace
 namespace aggregate_detail
 {
 
-constexpr int    kMinOutlierSampleCount   = 4;
-constexpr double kModifiedZScale          = 0.6745;
-constexpr double kModifiedZThreshold      = 3.5;
-constexpr double kMinOutlierDeviationMs   = 5.0;
+constexpr int    kMinOutlierSampleCount    = 4;
+constexpr double kModifiedZScale           = 0.6745;
+constexpr double kModifiedZThreshold       = 3.5;
+/** Floor strictly above 1 STFT hop (256 smp / 48 kHz = 5.333 ms) so single-hop
+ *  quantization jitter is never flagged as an outlier. */
+constexpr double kMinOutlierDeviationMs    = 6.0;
+/** Zero-dispersion fallback (MAD == 0 && IQR == 0): only flag genuine glitches
+ *  (>= ~3 STFT hops away) so quantized distributions preserve their true SD/IQR. */
+constexpr double kZeroDispersionOutlierMs  = 15.0;
 constexpr int    kLowSampleCountThreshold = 5;
 constexpr double kWideCiThresholdMs       = 15.0;
 constexpr int    kExactBinomialMaxN              = 60;
@@ -182,7 +187,7 @@ RobustStats computeRobustStats (std::vector<double> values)
                 }
                 else
                 {
-                    isOutlier = true;
+                    isOutlier = (dev > kZeroDispersionOutlierMs);
                 }
             }
 

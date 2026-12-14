@@ -1004,6 +1004,8 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
   gap: 16px;
   margin-top: 8px;
 }
+.drill-grid > div { min-width: 0; overflow-x: auto; }
+.drill-grid td:first-child { overflow-wrap: anywhere; }
 .warn-list { margin: 8px 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
 .group-card {
   background: var(--surface-alt);
