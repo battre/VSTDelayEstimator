@@ -1538,7 +1538,12 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                                           ? *art.cc1Override
                                           : proj->data().measurementDefaults.cc1Values;
 
-                const bool canProbeVel = effVels.size() > 1;
+                // Never prune velocities on Legato articulations: orchestral libraries
+                // commonly control sustain/legato loudness via CC1 while velocity
+                // selects legato transition speed / portamento, which a single-note
+                // dynamics probe cannot observe.
+                const bool canProbeVel = effVels.size() > 1
+                                         && art.type != schemas::ArticulationType::Legato;
                 const bool canProbeCc1 = effCc1.size() > 1
                                          && std::none_of (effCc1.begin(), effCc1.end(),
                                                           [] (int v) { return v < 0; });

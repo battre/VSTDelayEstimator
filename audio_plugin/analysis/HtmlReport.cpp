@@ -1503,11 +1503,12 @@ juce::String renderReportScript (
 
     // Build JSON array of CSV rows (header + data rows, expanding velocity-tiered rows).
     juce::String csvRowsJson = "[";
-    csvRowsJson << "[\"Articulation\",\"Type\",\"VelocityTier\",\"RecommendedDelayMs\","
+    csvRowsJson << "[\"Articulation\",\"Type\",\"RoundRobins\",\"VelocityTier\",\"RecommendedDelayMs\","
                    "\"ChosenDelayMs\",\"MedianMs\",\"IqrMs\",\"WithinVelIqrMs\",\"SdMs\",\"N\",\"Spread\",\"Detector\"]";
 
     auto appendCsvRow = [&] (const std::string& artName,
                              const std::string& typeLbl,
+                             std::optional<int> rrCount,
                              const std::string& velTier,
                              int recDelay,
                              std::optional<int> chosenDelay,
@@ -1522,6 +1523,7 @@ juce::String renderReportScript (
         csvRowsJson << ",["
                     << escapeJsonString (sanitizeCsvText (artName)) << ","
                     << escapeJsonString (sanitizeCsvText (typeLbl)) << ","
+                    << (rrCount.has_value() ? juce::String (*rrCount) : juce::String ("\"\"")) << ","
                     << escapeJsonString (sanitizeCsvText (velTier)) << ","
                     << recDelay << ","
                     << (chosenDelay.has_value() ? juce::String (*chosenDelay) : juce::String ("\"\"")) << ","
@@ -1539,6 +1541,9 @@ juce::String renderReportScript (
     {
         if (r.stats.n <= 0)
             continue;
+        const std::optional<int> rrOpt = (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
+                                             ? std::optional<int> (r.art.roundRobin->count)
+                                             : std::nullopt;
         const std::string spreadLabel = r.recommendation.velocityTiered
                                             ? "Velocity-tiered"
                                             : (r.stats.iqr() <= 15.0 ? "Tight"
@@ -1560,7 +1565,7 @@ juce::String renderReportScript (
                 {
                     velRec = it->second;
                 }
-                appendCsvRow (r.name, r.typeLabel, "v" + std::to_string (b.velocity),
+                appendCsvRow (r.name, r.typeLabel, rrOpt, "v" + std::to_string (b.velocity),
                               velRec, r.chosenDelayMs,
                               b.medianMs, b.iqrMs(), r.recommendation.withinVelocityIqrMs,
                               st.sd, b.inlierCount, spreadLabel, r.detectorLabel);
@@ -1568,7 +1573,7 @@ juce::String renderReportScript (
         }
         else
         {
-            appendCsvRow (r.name, r.typeLabel, "All",
+            appendCsvRow (r.name, r.typeLabel, rrOpt, "All",
                           r.recommendation.recommendedTrackDelayMs, r.chosenDelayMs,
                           r.stats.median, r.stats.iqr(), std::nullopt,
                           r.stats.sd, r.stats.n, spreadLabel, r.detectorLabel);
@@ -2181,9 +2186,15 @@ juce::String buildReportHtml (const project::Project&  project,
     {
         const auto& r = rows[i];
         const juce::String rangeStr = noteName (r.art.range.low) + "&#8211;" + noteName (r.art.range.high);
-        const juce::String rrStr    = (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
-                                          ? ("RR " + juce::String (r.art.roundRobin->count))
-                                          : juce::String();
+        juce::String rrStr;
+        if (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
+        {
+            rrStr = "RR " + juce::String (r.art.roundRobin->count)
+                    + (r.art.roundRobin->hitMaxWithoutStrike ? "+" : "");
+            const auto& ord = r.art.roundRobin->ordering;
+            if (! ord.empty() && ord != "inconclusive")
+                rrStr << " (" << escapeHtmlStd (ord) << ")";
+        }
         const juce::String dataName = (juce::String::fromUTF8 (r.name.c_str()) + " "
                                        + juce::String::fromUTF8 (r.typeLabel.c_str())).toLowerCase();
 
@@ -2335,6 +2346,10 @@ juce::String buildReportHtml (const project::Project&  project,
              << "<summary>"
              << "<span>" << escapeHtmlStd (r.name) << "</span>"
              << "<span class=\"badge badge-type\">" << escapeHtmlStd (r.typeLabel) << "</span>";
+        if (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
+        {
+            html << "<span class=\"badge badge-type\">RR " << r.art.roundRobin->count << "x</span>";
+        }
         if (r.stats.n > 0)
         {
             html << "<span class=\"delay-val\">"
@@ -2360,8 +2375,18 @@ juce::String buildReportHtml (const project::Project&  project,
         }
 
         // Stats strip
-        html << "<div class=\"stats-strip\">\n"
-             << "  <span>Median: <strong>" << fmt1 (r.stats.median) << " ms</strong></span>\n"
+        html << "<div class=\"stats-strip\">\n";
+        if (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
+        {
+            const auto& ord = r.art.roundRobin->ordering;
+            html << "  <span>Round Robins: <strong>" << r.art.roundRobin->count
+                 << (r.art.roundRobin->hitMaxWithoutStrike ? "+" : "") << "x"
+                 << ((! ord.empty() && ord != "inconclusive")
+                         ? (" (" + escapeHtmlStd (ord).toStdString() + ")")
+                         : "")
+                 << "</strong></span>\n";
+        }
+        html << "  <span>Median: <strong>" << fmt1 (r.stats.median) << " ms</strong></span>\n"
              << "  <span>Mean: <strong>" << fmt1 (r.stats.mean) << " ms</strong></span>\n"
              << "  <span>SD: <strong>&#177;" << fmt1 (r.stats.sd) << " ms</strong></span>\n"
              << "  <span>IQR: <strong>" << fmt1 (r.stats.iqr()) << " ms</strong> ("

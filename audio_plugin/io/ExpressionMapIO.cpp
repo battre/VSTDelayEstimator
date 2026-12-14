@@ -708,6 +708,17 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
             return schemas::ArticulationType::Short;
     }
 
+    // Single-hit short repetitions ("Repetitions", "Repetition") are Short,
+    // while tempo-synced loops ("Repetitions Measured", "Measured Repetitions")
+    // remain Sustain.
+    if ((hasTokenPrefix (tokens, "repetit") || hasExactToken (tokens, "reps"))
+        && ! hasTokenPrefix (tokens, "measur")
+        && ! hasExactToken (tokens, "msrd")
+        && ! hasTokenPrefix (tokens, "loop"))
+    {
+        return schemas::ArticulationType::Short;
+    }
+
     // 3. Sustain — default fallback (covers Long, Sustain, Tremolo, Trill,
     //    Harmonics, Flautando, Sul Tasto, Sul Pont, Con Sord, Vibrato, etc.).
     return schemas::ArticulationType::Sustain;

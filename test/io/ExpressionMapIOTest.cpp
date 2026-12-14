@@ -742,9 +742,15 @@ TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)
     EXPECT_EQ (classifyArticulationName ("Ricochet"),          ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Detache"),           ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Double Tongue"),     ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Repetitions"),       ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Repetition"),        ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Legato Repetitions"), ArticulationType::Legato);
 
     // Sustain (default + explicit long/sustain articulations)
-    EXPECT_EQ (classifyArticulationName ("Long"),              ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Long"),                 ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Repetitions Measured"), ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Measured Repetitions"), ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Tremolo Measured"),     ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Sustain Con Sord"),  ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Harmonics"),         ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Tremolo"),           ArticulationType::Sustain);

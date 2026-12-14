@@ -814,6 +814,7 @@ const char* renderScript()
           reportHref: inst.reportHref || '',
           articulation: a.name || '',
           type: a.type || '',
+          rrCount: (a.rrCount != null && a.rrCount > 0) ? a.rrCount : null,
           detector: a.detector || '',
           recommendedTrackDelayMs: a.nValid > 0 ? a.recommendedTrackDelayMs : null,
           medianMs: a.nValid > 0 ? a.medianMs : null,
@@ -846,6 +847,7 @@ const char* renderScript()
         reportHref: inst.reportHref || '',
         articulation: '—',
         type: '',
+        rrCount: null,
         detector: '',
         recommendedTrackDelayMs: null,
         medianMs: null,
@@ -936,7 +938,7 @@ const char* renderScript()
 
     const tbody = document.getElementById('all-tbody');
     if (currentFiltered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="12" class="empty-row">No rows match the current filter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="13" class="empty-row">No rows match the current filter.</td></tr>';
       return;
     }
 
@@ -968,6 +970,7 @@ const char* renderScript()
           + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
           + (r.detector ? '<span class="sub">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
         '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
+        '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
         '<td class="num mono">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
           + (velDelaysStr ? '<span class="sub">' + escHtml(velDelaysStr) + '</span>' : '') + '</td>' +
         '<td class="num">' + (r.medianMs != null ? fmtNum(r.medianMs, 1) + ' ms' : '—') + '</td>' +
@@ -1014,7 +1017,7 @@ const char* renderScript()
   }
   document.getElementById('export-csv-btn').addEventListener('click', function() {
     const headers = [
-      'library', 'instrument', 'plugin', 'status', 'articulation', 'type',
+      'library', 'instrument', 'plugin', 'status', 'articulation', 'type', 'round_robins',
       'detector', 'recommended_track_delay_ms', 'median_ms', 'ci_low_ms',
       'ci_high_ms', 'iqr_ms', 'n_valid', 'n_total', 'flags'
     ];
@@ -1027,6 +1030,7 @@ const char* renderScript()
         r.status,
         r.articulation === '—' ? '' : r.articulation,
         r.type,
+        r.rrCount != null ? r.rrCount : '',
         r.detector,
         r.recommendedTrackDelayMs != null ? r.recommendedTrackDelayMs : '',
         r.medianMs != null ? fmtNum(r.medianMs, 2) : '',
@@ -1478,6 +1482,7 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << "          <th class=\"sortable\" data-sort=\"status\">Status</th>\n"
          << "          <th class=\"sortable\" data-sort=\"articulation\">Articulation</th>\n"
          << "          <th class=\"sortable\" data-sort=\"type\">Type</th>\n"
+         << "          <th class=\"sortable num\" data-sort=\"rrCount\">RR</th>\n"
          << "          <th class=\"sortable num\" data-sort=\"recommendedTrackDelayMs\">Track Delay</th>\n"
          << "          <th class=\"sortable num\" data-sort=\"medianMs\">Median</th>\n"
          << "          <th class=\"sortable num\" data-sort=\"ciWidthMs\">95% CI</th>\n"

@@ -287,6 +287,102 @@ std::vector<VelocityZoneBand> detectVelocityZones (
         }
     }
 
+    // 4. Plateau-aware refinement for clean low-latency velocity zones:
+    //    Some legato modes have tightly quantized multi-point plateaus separated
+    //    by 10..29 ms (below the 30 ms general threshold).  Within any cluster of
+    //    >= 4 points, partition into contiguous tight runs (within-run range <=
+    //    5.5 ms, i.e. <= 1 STFT hop at 48 kHz / 256 smp) and split ONLY at
+    //    boundaries between two adjacent multi-point plateaus (size >= 2 on both
+    //    sides) separated by >= min(threshold, 10.0) ms (>= 2 STFT hops).
+    //    This recovers clean 10..29 ms step zones while ignoring single-point
+    //    edge jitter, 1-hop (5.33 ms) quantization shifts, smooth ramps, and
+    //    oscillating round-robin noise.
+    constexpr double kMaxPlateauSpreadMs  = 5.5;
+    const double     plateauStepThreshold = std::min (threshold, 10.0);
+
+    std::vector<Cluster> refined;
+    refined.reserve (clusters.size());
+    for (auto& c : clusters)
+    {
+        if (c.delays.size() < 4 || plateauStepThreshold >= threshold)
+        {
+            refined.push_back (std::move (c));
+            continue;
+        }
+
+        // Partition c into contiguous tight runs with max - min <= kMaxPlateauSpreadMs.
+        std::vector<Cluster> runs;
+        double runMin = 0.0;
+        double runMax = 0.0;
+        for (std::size_t k = 0; k < c.delays.size(); ++k)
+        {
+            const double d = c.delays[k];
+            const int    v = c.velocities[k];
+            if (runs.empty())
+            {
+                runs.push_back (Cluster { { v }, { d } });
+                runMin = runMax = d;
+                continue;
+            }
+
+            const double candMin = std::min (runMin, d);
+            const double candMax = std::max (runMax, d);
+            if (candMax - candMin <= kMaxPlateauSpreadMs)
+            {
+                runs.back().velocities.push_back (v);
+                runs.back().delays.push_back (d);
+                runMin = candMin;
+                runMax = candMax;
+            }
+            else
+            {
+                runs.push_back (Cluster { { v }, { d } });
+                runMin = runMax = d;
+            }
+        }
+
+        if (runs.size() < 2)
+        {
+            refined.push_back (std::move (c));
+            continue;
+        }
+
+        // Only split at boundaries where BOTH adjacent runs are multi-point
+        // plateaus (size >= 2) AND both the direct boundary jump and the
+        // run-to-run median shift are >= plateauStepThreshold.
+        std::vector<Cluster> subClusters;
+        subClusters.push_back (runs[0]);
+        for (std::size_t r = 1; r < runs.size(); ++r)
+        {
+            const auto&       prevRun      = runs[r - 1];
+            const auto&       curRun       = runs[r];
+            const double      prevRunMed   = velocity_zone_detail::computeMedian (prevRun.delays);
+            const double      curRunMed    = velocity_zone_detail::computeMedian (curRun.delays);
+            const double      boundaryStep = std::abs (curRun.delays.front() - prevRun.delays.back());
+
+            if (prevRun.delays.size() >= 2 && curRun.delays.size() >= 2
+                && boundaryStep >= plateauStepThreshold
+                && std::abs (curRunMed - prevRunMed) >= plateauStepThreshold)
+            {
+                subClusters.push_back (curRun);
+            }
+            else
+            {
+                auto& dst = subClusters.back();
+                dst.velocities.insert (dst.velocities.end(),
+                                       curRun.velocities.begin(),
+                                       curRun.velocities.end());
+                dst.delays.insert (dst.delays.end(),
+                                   curRun.delays.begin(),
+                                   curRun.delays.end());
+            }
+        }
+
+        for (auto& sc : subClusters)
+            refined.push_back (std::move (sc));
+    }
+    clusters = std::move (refined);
+
     std::vector<VelocityZoneBand> bands;
     bands.reserve (clusters.size());
     for (std::size_t i = 0; i < clusters.size(); ++i)

@@ -171,6 +171,78 @@ TEST (VelocityZoneProber, SuppressesCyclicRoundRobinSawtoothWhilePreservingRealE
     EXPECT_NEAR (preserved[2].medianDelayMs, 235.0, 0.5);
 }
 
+TEST (VelocityZoneProber, DetectsCleanSub30MsPlateausWithoutOverfitting)
+{
+    // 1. Clean 2-zone low-latency legato curve (~10.7 ms step right at 60 | 65):
+    const std::vector<VelocityZonePoint> twoZoneLowLatency {
+        {  10, 73.33, true }, {  20, 73.33, true }, {  30, 73.33, true },
+        {  45, 73.33, true }, {  60, 73.33, true },
+        {  65, 62.67, true }, {  75, 62.67, true }, {  85, 62.67, true },
+        {  95, 62.67, true }, { 101, 62.67, true }, { 115, 62.67, true },
+        { 127, 62.67, true },
+    };
+    const auto zLow = detectVelocityZones (twoZoneLowLatency, 30.0);
+    ASSERT_EQ (zLow.size(), 2u);
+    EXPECT_EQ (zLow[0].minVelocity, 1);
+    EXPECT_EQ (zLow[0].maxVelocity, 62);
+    EXPECT_NEAR (zLow[0].medianDelayMs, 73.33, 0.05);
+    EXPECT_EQ (zLow[1].minVelocity, 63);
+    EXPECT_EQ (zLow[1].maxVelocity, 127);
+    EXPECT_NEAR (zLow[1].medianDelayMs, 62.67, 0.05);
+
+    // 2. Three-zone curve where the 2nd->3rd step is 21.3 ms (< 30 ms):
+    const std::vector<VelocityZonePoint> threeZoneMediumStep {
+        {  10, 212.0,  true }, {  20, 206.67, true }, {  30, 206.67, true },
+        {  45, 206.67, true }, {  60, 206.67, true },
+        {  65, 164.0,  true }, {  75, 164.0,  true }, {  85, 164.0,  true },
+        {  95, 164.0,  true },
+        { 101, 142.67, true }, { 115, 142.67, true }, { 127, 142.67, true },
+    };
+    const auto zThree = detectVelocityZones (threeZoneMediumStep, 30.0);
+    ASSERT_EQ (zThree.size(), 3u);
+    EXPECT_EQ (zThree[0].maxVelocity, 62);
+    EXPECT_EQ (zThree[1].maxVelocity, 98);
+    EXPECT_EQ (zThree[2].maxVelocity, 127);
+    EXPECT_NEAR (zThree[2].medianDelayMs, 142.67, 0.05);
+
+    // 3. Single-point edge offset (~10.7 ms) must NOT split off a 1-point zone:
+    const std::vector<VelocityZonePoint> singleEdgeJitter {
+        {  10, 308.0,  true }, {  20, 297.33, true }, {  30, 297.33, true },
+        {  45, 297.33, true }, {  60, 297.33, true },
+        {  65, 222.67, true }, {  75, 222.67, true }, {  85, 222.67, true },
+        {  95, 222.67, true },
+        { 101, 132.0,  true }, { 115, 132.0,  true }, { 127, 132.0,  true },
+    };
+    const auto zEdge = detectVelocityZones (singleEdgeJitter, 30.0);
+    ASSERT_EQ (zEdge.size(), 3u);
+    EXPECT_EQ (zEdge[0].minVelocity, 1);
+    EXPECT_EQ (zEdge[0].maxVelocity, 62);
+    EXPECT_EQ (zEdge[0].sampleCount, 5);
+
+    // 4. Single STFT-hop (5.33 ms) shift between plateaus must NOT split:
+    const std::vector<VelocityZonePoint> oneHopShift {
+        {  10, 62.67, true }, {  20, 62.67, true }, {  30, 62.67, true },
+        {  45, 62.67, true }, {  60, 62.67, true },
+        {  65, 20.0,  true }, {  75, 20.0,  true }, {  85, 20.0,  true },
+        {  95, 20.0,  true }, { 101, 25.33, true }, { 115, 25.33, true },
+        { 127, 25.33, true },
+    };
+    const auto zHop = detectVelocityZones (oneHopShift, 30.0);
+    ASSERT_EQ (zHop.size(), 2u);
+    EXPECT_EQ (zHop[0].maxVelocity, 62);
+    EXPECT_EQ (zHop[1].maxVelocity, 127);
+
+    // 5. Smooth linear ramp (4 ms per step) must NOT falsely staircase:
+    const std::vector<VelocityZonePoint> smoothRamp {
+        {  10, 100.0, true }, {  20, 96.0, true }, {  30, 92.0, true },
+        {  45,  88.0, true }, {  60, 84.0, true }, {  65, 80.0, true },
+        {  75,  76.0, true }, {  85, 72.0, true }, {  95, 68.0, true },
+        { 101,  64.0, true }, { 115, 60.0, true }, { 127, 56.0, true },
+    };
+    const auto zRamp = detectVelocityZones (smoothRamp, 30.0);
+    EXPECT_EQ (zRamp.size(), 1u);
+}
+
 TEST (VelocityZoneProber, EmptyOrAllInvalidReturnsEmpty)
 {
     EXPECT_TRUE (detectVelocityZones ({}).empty());

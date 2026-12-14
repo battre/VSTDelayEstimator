@@ -1241,7 +1241,11 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
     const bool canAutoPrune = pruneDynamicsToggle.getToggleState()
                               && manager != nullptr && pluginId != 0
                               && (! doRange || rangeFound);
-    const bool wantProbeVel = canAutoPrune && row.velChoice == AxisChoice::Auto && effectiveVels.size() > 1;
+    // Never auto-prune velocities on Legato articulations (velocity often controls
+    // legato transition speed / portamento while CC1 controls loudness).
+    const bool wantProbeVel = canAutoPrune && row.velChoice == AxisChoice::Auto
+                              && effectiveVels.size() > 1
+                              && art.type != schemas::ArticulationType::Legato;
     const bool wantProbeCc1 = canAutoPrune && ! dontSendCc1
                               && row.cc1Choice == AxisChoice::Auto && activeCc1Count > 1;
 
