@@ -1402,8 +1402,11 @@ class CellInspectorView final : public juce::Component, private juce::Timer
 {
 public:
     CellInspectorView (std::vector<CellInspectorEntry> entries,
-                       hosting::PreviewAudioPlayer*    player)
-        : cells (std::move (entries)), previewPlayer (player)
+                       hosting::PreviewAudioPlayer*    player,
+                       juce::File                      projectRootDir = {})
+        : cells (std::move (entries)),
+          projectRoot (std::move (projectRootDir)),
+          previewPlayer (player)
     {
         formats.registerBasicFormats();
 
@@ -1583,7 +1586,14 @@ public:
 
         statusLabel.setColour (juce::Label::textColourId, theme::textDim());
         statusLabel.setFont (juce::FontOptions (12.0f));
+        statusLabel.setTooltip ("Click to copy project path and cell ID to clipboard.");
+        statusLabel.onClick = [this] { copyCurrentCellToClipboard(); };
         addAndMakeVisible (statusLabel);
+
+        counterLabel.setColour (juce::Label::textColourId, theme::textDim());
+        counterLabel.setFont (juce::FontOptions (12.0f));
+        counterLabel.setJustificationType (juce::Justification::centredRight);
+        addAndMakeVisible (counterLabel);
 
         if (! cells.empty())
             loadCurrent();
@@ -1641,6 +1651,7 @@ public:
         resetZoomButton .setBounds (top.removeFromLeft (60));  top.removeFromLeft (12);
         setAnchorButton .setBounds (top.removeFromLeft (90));  top.removeFromLeft (4);
         clearAnchorButton.setBounds (top.removeFromLeft (90)); top.removeFromLeft (12);
+        counterLabel   .setBounds (top.removeFromRight (76));  top.removeFromRight (4);
         statusLabel    .setBounds (top);
         bounds.removeFromTop (4);
 
@@ -1668,6 +1679,7 @@ public:
 
 private:
     std::vector<CellInspectorEntry> cells;
+    juce::File                       projectRoot;
     int                              currentIndex { 0 };
     CellAnalysis                     analysis;
 
@@ -1766,9 +1778,33 @@ private:
     juce::TextButton zoomOutButton { app::utf8 (u8"Zoom −") };
     juce::TextButton resetZoomButton { "Fit" };
     PopupTextButton    onsetsButton   { "Onsets" };
-    juce::TextButton setAnchorButton   { "Set anchor"   };
-    juce::TextButton clearAnchorButton { "Clear anchor" };
-    juce::Label      statusLabel;
+    struct ClickableCellLabel : juce::Label
+    {
+        std::function<void()> onClick;
+        ClickableCellLabel()
+        {
+            setMouseCursor (juce::MouseCursor::PointingHandCursor);
+            setWantsKeyboardFocus (false);
+        }
+        void mouseEnter (const juce::MouseEvent&) override
+        {
+            setColour (juce::Label::textColourId, theme::text());
+        }
+        void mouseExit (const juce::MouseEvent&) override
+        {
+            setColour (juce::Label::textColourId, theme::textDim());
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (e.mouseWasClicked() && ! e.mods.isPopupMenu() && onClick)
+                onClick();
+        }
+    };
+
+    juce::TextButton   setAnchorButton   { "Set anchor"   };
+    juce::TextButton   clearAnchorButton { "Clear anchor" };
+    ClickableCellLabel statusLabel;
+    juce::Label        counterLabel;
 
     // Per-trace toggles for the analysis lane.  Order must match
     // CellPlot::TraceKind.
@@ -2561,14 +2597,50 @@ private:
         plot.setAnalysis (&analysis);
         refreshPlaybackSource();
 
-        statusLabel.setText (cell.label + "   "
-                                + juce::String (currentIndex + 1)
-                                + " / " + juce::String (cells.size()),
+        statusLabel.setColour (juce::Label::textColourId, theme::textDim());
+        statusLabel.setText (cell.label, juce::dontSendNotification);
+        counterLabel.setText (juce::String (currentIndex + 1)
+                                  + " / " + juce::String (cells.size()),
                               juce::dontSendNotification);
         prevButton.setEnabled (currentIndex > 0);
         nextButton.setEnabled (currentIndex + 1 < static_cast<int> (cells.size()));
         if (onDetectorLabelChanged)
             onDetectorLabelChanged (formatActiveDetectorLabel (analysis));
+    }
+
+    void copyCurrentCellToClipboard()
+    {
+        if (cells.empty() || currentIndex < 0 || currentIndex >= static_cast<int> (cells.size()))
+            return;
+        const auto& cell = cells[static_cast<std::size_t> (currentIndex)];
+        auto root = projectRoot;
+        if (root.getFullPathName().isEmpty() && cell.wavFile.getFullPathName().isNotEmpty())
+        {
+            // Layout: <project>/runs/<timestamp>/audio/<cell>.wav
+            root = cell.wavFile.getParentDirectory()
+                               .getParentDirectory()
+                               .getParentDirectory()
+                               .getParentDirectory();
+        }
+
+        const juce::String clip = root.getFullPathName().isNotEmpty()
+                                      ? (root.getFullPathName() + "\n" + cell.label)
+                                      : cell.label;
+        juce::SystemClipboard::copyTextToClipboard (clip);
+
+        const int copiedIndex = currentIndex;
+        const auto copiedLabel = cell.label;
+        statusLabel.setColour (juce::Label::textColourId, theme::accent());
+        statusLabel.setText ("Copied: " + copiedLabel, juce::dontSendNotification);
+
+        juce::Component::SafePointer<CellInspectorView> safeThis (this);
+        juce::Timer::callAfterDelay (900, [safeThis, copiedIndex, copiedLabel]
+        {
+            if (safeThis == nullptr || safeThis->currentIndex != copiedIndex)
+                return;
+            safeThis->statusLabel.setColour (juce::Label::textColourId, theme::textDim());
+            safeThis->statusLabel.setText (copiedLabel, juce::dontSendNotification);
+        });
     }
 
 public:
@@ -2729,14 +2801,15 @@ private:
 CellInspectorWindow::CellInspectorWindow (juce::String                    title,
                                             std::vector<CellInspectorEntry> cells,
                                             std::function<void()>           onClose,
-                                            hosting::PreviewAudioPlayer*    previewPlayer)
+                                            hosting::PreviewAudioPlayer*    previewPlayer,
+                                            juce::File                      projectRoot)
     : juce::DocumentWindow (title, theme::bg(), juce::DocumentWindow::closeButton),
       baseTitle (std::move (title)),
       onCloseRequested (std::move (onClose))
 {
     setUsingNativeTitleBar (true);
     setResizable (true, true);
-    auto* view = new CellInspectorView (std::move (cells), previewPlayer);
+    auto* view = new CellInspectorView (std::move (cells), previewPlayer, std::move (projectRoot));
     view->onDetectorLabelChanged = [this] (const juce::String& label)
     {
         updateTitleWithDetector (label);

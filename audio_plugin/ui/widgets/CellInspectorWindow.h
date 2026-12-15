@@ -45,7 +45,8 @@ public:
     CellInspectorWindow (juce::String                       windowTitle,
                           std::vector<CellInspectorEntry>    cells,
                           std::function<void()>              onClose,
-                          hosting::PreviewAudioPlayer*       previewPlayer = nullptr);
+                          hosting::PreviewAudioPlayer*       previewPlayer = nullptr,
+                          juce::File                         projectRoot   = {});
 
     ~CellInspectorWindow() override;
 

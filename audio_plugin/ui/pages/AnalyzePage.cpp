@@ -2076,7 +2076,8 @@ void AnalyzePage::openInspectorForSelectedRow()
             if (safeSelf != nullptr)
                 safeSelf->inspectorWindow.reset();
         },
-        previewPlayer);
+        previewPlayer,
+        project.root());
 }
 
 void AnalyzePage::runAnalysis()
