@@ -106,12 +106,13 @@ constexpr std::array<ParamSpec, static_cast<std::size_t> (P::Count)> kSpecs { {
       u8"slide's prominence, not with absolute cents tolerances.  Lower (0.1–0.2) fires earlier "
       u8"in the slide; higher (0.5–0.8) fires closer to the steepest moment.  Double-click "
       u8"to reset." },
-    { "Flux d/dt (peak frac)",  0.05, 0.9, 0.01,  0.3,
-      u8"Targeted-spectral-flux detector: fraction of the peak STFT-flux d/dt (accumulated "
-      u8"only inside narrow bands around note 2's first harmonics) at which the detector "
-      u8"fires.  Catches sample-library \"transition layer\" crossfades that have no pitch "
-      u8"slide.  Same scaling logic as the slope-peak detector — lower fires earlier, higher "
-      u8"fires at the steepest moment.  Double-click to reset." },
+    { "Flux d/dt (peak frac)",  0.05, 1.0, 0.01,  1.0,
+      u8"Targeted-spectral-flux detector: anchor placement inside the confirmed transition flux "
+      u8"lobe, as a fraction of that lobe's peak.  Default 1.0 fires at the lobe peak (moment of "
+      u8"fastest note-2 harmonic emergence), which stays unbiased across low and high pitches "
+      u8"when the adaptive FFT window widens.  Lower values (e.g. 0.5–0.85) pull the anchor "
+      u8"earlier onto the rising edge without skipping the transition lobe.  Double-click to "
+      u8"reset." },
     { "Balance threshold",      0.1, 0.9, 0.01,  0.5,
       u8"Harmonic-energy-balance detector: crossing threshold on R(t) = E2 / (E1 + E2), where "
       u8"E1 and E2 are the STFT energy in note 1's and note 2's first harmonics.  Default 0.5 "

@@ -37,6 +37,7 @@ enum class CliCommand
     RunOne,
     RunBatch,
     Report,
+    Reanalyze,
     Error
 };
 
@@ -108,6 +109,14 @@ void printUsage (std::ostream& out);
 [[nodiscard]] int runReport (const CliArgs& args,
                              std::ostream&  out,
                              std::ostream&  err);
+
+/** `vstdelayest-cli reanalyze <batch_plan.yaml> [--only id1,id2] [--force] [--out <path>]`
+ *  Recomputes drifted Legato cell features from existing WAV files without
+ *  re-rendering, refreshes per-instrument HTML reports and summaries, and
+ *  regenerates master_report.html. */
+[[nodiscard]] int runReanalyze (const CliArgs& args,
+                                std::ostream&  out,
+                                std::ostream&  err);
 
 /** Top-level CLI dispatcher taking args excluding argv[0]. */
 [[nodiscard]] int runCli (const std::vector<std::string>& args,

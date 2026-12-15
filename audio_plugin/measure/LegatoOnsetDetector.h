@@ -108,7 +108,14 @@ struct LegatoOnsetDetectorConfig
     int   numHarmonics          { 5 };
     /** Half-width of the harmonic capture band around each partial. */
     float bandwidthCents        { 50.0f };
-    float fluxDtPeakFraction    { 0.3f };
+    /** Anchor placement inside the confirmed transition flux lobe, expressed as
+     *  a fraction of that lobe's peak in [0.01, 1.0].  Lobe selection itself
+     *  uses fixed prominence thresholds (0.30 / 0.40 of the transition-window
+     *  global peak + HarmonicEnergyBalance confirmation) so raising this knob
+     *  never skips the real transition lobe.  Default 1.0 anchors at the lobe
+     *  peak, which is symmetric under adaptive FFT window widening (2048–8192)
+     *  and aligns with perceptual beat placement across low and high registers. */
+    float fluxDtPeakFraction    { 1.0f };
 
     // HarmonicEnergyBalance — crossing threshold on R(t) = E2 / (E1 + E2),
     // clamped to [0.1, 0.9].  Default 0.5 = equal energy between notes.

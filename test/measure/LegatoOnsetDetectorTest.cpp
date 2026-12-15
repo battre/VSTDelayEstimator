@@ -27,6 +27,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <fstream>
 #include <cstdlib>
 #include <filesystem>
 #include <iomanip>
@@ -1838,5 +1839,588 @@ TEST (LegatoBenchmark, EvaluateExamplesDir)
                       << " cc1=" << x.pk.cc1 << " -> UP=" << std::fixed << std::setprecision (1)
                       << x.upM << " ms, DN=" << x.dnM << " ms (diff=" << x.diff << " ms)\n";
         }
+    }
+}
+
+TEST (LegatoOnsetDetector, TargetedSpectralFluxDecouplesLobeSelectionFromAnchorFraction)
+{
+    // Regression test: raising fluxDtPeakFraction to 1.0 (lobe peak) must NOT
+    // raise the lobe-acceptance threshold and skip a genuine balance-confirmed
+    // transition lobe in favour of a louder late sustain swell.
+    constexpr int sr = 48'000;
+    constexpr int n1 = 69;  // A4 (440 Hz)
+    constexpr int n2 = 74;  // D5 (587.33 Hz)
+    const double f1  = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double f2  = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+
+    const int searchStart = sr;                       // 1.0 s
+    const int transStart  = searchStart + sr / 5;     // +200 ms
+    const int transLen    = sr / 10;                  // 100 ms crossfade
+    const int swellStart  = searchStart + (sr * 6) / 10;  // +600 ms
+    const int swellLen    = sr / 20;                  // 50 ms rapid swell (bigger flux peak!)
+    const int total       = searchStart + sr * 2;
+
+    juce::AudioBuffer<float> buf (1, total);
+    auto* x = buf.getWritePointer (0);
+    double ph1 = 0.0, ph2 = 0.0;
+    const double dph1 = 2.0 * juce::MathConstants<double>::pi * f1 / sr;
+    const double dph2 = 2.0 * juce::MathConstants<double>::pi * f2 / sr;
+
+    for (int i = 0; i < total; ++i)
+    {
+        float e1 = 0.0f, e2 = 0.0f;
+        if (i < transStart)
+        {
+            e1 = 0.35f;
+        }
+        else if (i < transStart + transLen)
+        {
+            const float u = static_cast<float> (i - transStart) / static_cast<float> (transLen);
+            e1 = 0.35f * (1.0f - u);
+            e2 = 0.35f * u;
+        }
+        else if (i < swellStart)
+        {
+            e2 = 0.35f;
+        }
+        else if (i < swellStart + swellLen)
+        {
+            const float u = static_cast<float> (i - swellStart) / static_cast<float> (swellLen);
+            e2 = 0.35f + 0.55f * u;
+        }
+        else
+        {
+            e2 = 0.90f;
+        }
+        x[i] = e1 * std::sin (static_cast<float> (ph1))
+             + e2 * std::sin (static_cast<float> (ph2));
+        ph1 += dph1;
+        ph2 += dph2;
+    }
+
+    LegatoOnsetDetectorConfig cfg;
+    cfg.fluxDtPeakFraction = 1.0f;
+    auto det = makeLegatoOnsetDetector (LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg);
+    const std::vector<vstdelayest::analysis::PitchFrame> emptyPitch;
+    const auto onset = det->findOnset (emptyPitch, buf, n1, n2, searchStart, sr);
+    ASSERT_TRUE (onset.has_value());
+
+    const double onsetMs = static_cast<double> (*onset - searchStart) * 1000.0 / sr;
+    // Must land inside the +200..+300 ms transition lobe (around its peak), NOT
+    // jump to the +600 ms sustain swell.
+    EXPECT_GT (onsetMs, 180.0);
+    EXPECT_LT (onsetMs, 330.0);
+}
+
+TEST (LegatoOnsetDetector, TargetedSpectralFluxLobePeakAlignsLowAndHighRegisters)
+{
+    // Regression test: anchoring at the flux lobe peak (default 1.0) stays
+    // symmetric under adaptive FFT window widening (8192 on low 2-semi vs 2048
+    // on high 2-semi), keeping low- and high-register onset times aligned.
+    constexpr int sr = 48'000;
+    const int searchStart = sr;
+    const int transStart  = searchStart + sr / 5;   // +200 ms
+    const int transLen    = sr / 10;                // 100 ms crossfade
+    const int total       = searchStart + sr * 2;
+
+    auto makeCrossfade = [&] (int n1, int n2)
+    {
+        const double f1 = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+        const double f2 = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+        juce::AudioBuffer<float> buf (1, total);
+        auto* x = buf.getWritePointer (0);
+        double ph1 = 0.0, ph2 = 0.0;
+        const double dph1 = 2.0 * juce::MathConstants<double>::pi * f1 / sr;
+        const double dph2 = 2.0 * juce::MathConstants<double>::pi * f2 / sr;
+        for (int i = 0; i < total; ++i)
+        {
+            float e1 = 0.0f, e2 = 0.0f;
+            if (i < transStart)
+                e1 = 0.5f;
+            else if (i < transStart + transLen)
+            {
+                const float u = static_cast<float> (i - transStart) / static_cast<float> (transLen);
+                e1 = 0.5f * (1.0f - u);
+                e2 = 0.5f * u;
+            }
+            else
+                e2 = 0.5f;
+            x[i] = e1 * (std::sin (static_cast<float> (ph1)) + 0.5f * std::sin (static_cast<float> (2.0 * ph1)))
+                 + e2 * (std::sin (static_cast<float> (ph2)) + 0.5f * std::sin (static_cast<float> (2.0 * ph2)));
+            ph1 += dph1;
+            ph2 += dph2;
+        }
+        return buf;
+    };
+
+    const auto lowBuf  = makeCrossfade (40, 42);  // E2 -> F#2 (triggers 8192 FFT)
+    const auto highBuf = makeCrossfade (76, 78);  // E5 -> F#5 (uses 2048 FFT)
+
+    LegatoOnsetDetectorConfig cfg;  // default fluxDtPeakFraction = 1.0f
+    auto det = makeLegatoOnsetDetector (LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg);
+    const std::vector<vstdelayest::analysis::PitchFrame> emptyPitch;
+
+    const auto lowOnset  = det->findOnset (emptyPitch, lowBuf,  40, 42, searchStart, sr);
+    const auto highOnset = det->findOnset (emptyPitch, highBuf, 76, 78, searchStart, sr);
+    ASSERT_TRUE (lowOnset.has_value());
+    ASSERT_TRUE (highOnset.has_value());
+
+    const double lowMs  = static_cast<double> (*lowOnset  - searchStart) * 1000.0 / sr;
+    const double highMs = static_cast<double> (*highOnset - searchStart) * 1000.0 / sr;
+    EXPECT_LT (std::abs (lowMs - highMs), 15.0)
+        << "lowMs=" << lowMs << ", highMs=" << highMs;
+}
+
+TEST (LegatoBenchmark, EvaluateManualAnnotations)
+{
+    const char* envRuns = std::getenv ("VSTDELAYEST_ANNOTATED_RUNS");
+    if (envRuns == nullptr || envRuns[0] == '\0')
+        GTEST_SKIP() << "Set VSTDELAYEST_ANNOTATED_RUNS (colon-separated run dirs) to benchmark manual annotations.";
+
+    namespace fs = std::filesystem;
+    std::vector<fs::path> runDirs;
+    {
+        std::stringstream ss (envRuns);
+        std::string item;
+        while (std::getline (ss, item, ':'))
+            if (! item.empty())
+                runDirs.emplace_back (item);
+    }
+
+    struct AnnotatedCell
+    {
+        std::string instName;
+        std::string cellId;
+        fs::path    wavPath;
+        ParsedCellId parsed;
+        double      manualMs { 0.0 };
+        int         pdcSamples { 0 };
+    };
+
+    std::vector<AnnotatedCell> cells;
+    for (const auto& runDir : runDirs)
+    {
+        const auto featDir = runDir / "features";
+        const auto audDir  = runDir / "audio";
+        if (! fs::is_directory (featDir) || ! fs::is_directory (audDir))
+            continue;
+        const std::string instName = runDir.parent_path().parent_path().filename().string();
+
+        for (const auto& entry : fs::directory_iterator (featDir))
+        {
+            if (! entry.is_regular_file() || entry.path().extension() != ".yaml")
+                continue;
+            const std::string id = entry.path().stem().string();
+            const auto parsed = parseCellId (id);
+            if (! parsed.has_value() || parsed->warmup || ! parsed->startNote.has_value())
+                continue;
+
+            std::ifstream in (entry.path());
+            std::string line;
+            std::optional<double> manualMs;
+            int pdcSamples = 0;
+            bool hasLegato = false;
+            while (std::getline (in, line))
+            {
+                if (line.rfind ("manual_anchor_ms:", 0) == 0)
+                    manualMs = std::stod (line.substr (17));
+                else if (line.rfind ("pdc_samples:", 0) == 0)
+                    pdcSamples = std::stoi (line.substr (12));
+                else if (line.find ("legato_onset_ms:") != std::string::npos)
+                    hasLegato = true;
+            }
+            if (! manualMs.has_value() || ! hasLegato)
+                continue;
+
+            const auto wav = audDir / (id + ".wav");
+            if (! fs::is_regular_file (wav))
+                continue;
+            cells.push_back ({ instName, id, wav, *parsed, *manualMs, pdcSamples });
+        }
+    }
+
+    std::cout << "\n[ManualAnnotationBenchmark] Loaded " << cells.size()
+              << " annotated legato cells from " << runDirs.size() << " run(s).\n";
+    ASSERT_FALSE (cells.empty());
+
+    struct Candidate
+    {
+        std::string               label;
+        LegatoOnsetDetectorKind   kind;
+        LegatoOnsetDetectorConfig cfg;
+    };
+
+    std::vector<Candidate> candidates;
+    for (float f : { 0.30f, 0.50f, 0.65f, 0.80f, 0.90f, 1.00f })
+    {
+        LegatoOnsetDetectorConfig c;
+        c.fluxDtPeakFraction = f;
+        std::ostringstream os;
+        os << "TSF(frac=" << std::fixed << std::setprecision (2) << f << ")";
+        candidates.push_back ({ os.str(), LegatoOnsetDetectorKind::TargetedSpectralFlux, c });
+    }
+    for (float b : { 0.20f, 0.25f, 0.30f, 0.35f, 0.40f, 0.50f })
+    {
+        LegatoOnsetDetectorConfig c;
+        c.balanceThreshold = b;
+        std::ostringstream os;
+        os << "HEB(thr=" << std::fixed << std::setprecision (2) << b << ")";
+        candidates.push_back ({ os.str(), LegatoOnsetDetectorKind::HarmonicEnergyBalance, c });
+    }
+
+    // Also test decoupled lobe-selection (fixed 0.30/0.40*globalPeak + balance confirm)
+    // with anchor picked INSIDE the selected lobe at various fractions of lobePeak
+    // (0.50, 0.65, 0.75, 0.85, 1.00=lobePeak) and flux-weighted lobe centroid.
+    struct LobeAnchors
+    {
+        std::array<std::optional<double>, 6> ms;  // 0.50, 0.65, 0.75, 0.85, 1.00 (peak), centroid
+    };
+    const std::array<const char*, 6> lobeLabels = {
+        "Lobe(0.50*pk)", "Lobe(0.65*pk)", "Lobe(0.75*pk)",
+        "Lobe(0.85*pk)", "Lobe(Peak)",    "Lobe(Centroid)"
+    };
+    const std::array<float, 5> lobeFracs = { 0.50f, 0.65f, 0.75f, 0.85f, 1.00f };
+    std::vector<LobeAnchors> lobePreds (cells.size());
+
+    const std::size_t nCand = candidates.size();
+    std::vector<std::vector<std::optional<double>>> preds (
+        cells.size(), std::vector<std::optional<double>> (nCand));
+
+    std::atomic<std::size_t> nextIdx { 0 };
+    const unsigned int numThreads = std::max (1u, std::min (8u, std::thread::hardware_concurrency()));
+
+    auto worker = [&]()
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::vector<std::unique_ptr<LegatoOnsetDetector>> dets;
+        dets.reserve (nCand);
+        for (const auto& c : candidates)
+            dets.push_back (makeLegatoOnsetDetector (c.kind, c.cfg));
+
+        const LegatoOnsetDetectorConfig baseCfg;
+        const std::vector<vstdelayest::analysis::PitchFrame> emptyPitch;
+        while (true)
+        {
+            const std::size_t idx = nextIdx.fetch_add (1, std::memory_order_relaxed);
+            if (idx >= cells.size()) break;
+            const auto& cell = cells[idx];
+
+            juce::File f (cell.wavPath.string());
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (f));
+            if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+                continue;
+
+            const int sr = static_cast<int> (std::lround (reader->sampleRate));
+            juce::AudioBuffer<float> buf (static_cast<int> (reader->numChannels),
+                                          static_cast<int> (reader->lengthInSamples));
+            reader->read (&buf, 0, buf.getNumSamples(), 0, true, true);
+
+            const int note2OnSample = (sr * 1100) / 1000 + cell.pdcSamples;  // 100ms pre-roll + 1000ms hold_first_ms
+            const int n1 = *cell.parsed.startNote;
+            const int n2 = cell.parsed.note;
+
+            for (std::size_t k = 0; k < nCand; ++k)
+            {
+                const auto onset = dets[k]->findOnset (emptyPitch, buf, n1, n2, note2OnSample, sr);
+                if (onset.has_value())
+                    preds[idx][k] = static_cast<double> (*onset - note2OnSample) * 1000.0 / sr;
+            }
+
+            // Decoupled lobe selection + internal anchor
+            const auto fluxFrames = computeTargetedSpectralFlux (buf, n1, n2, note2OnSample, sr, baseCfg);
+            const auto balFrames  = computeHarmonicEnergyBalance (buf, n1, n2, note2OnSample, sr, baseCfg);
+            if (fluxFrames.size() >= 2)
+            {
+                const int minEnd = note2OnSample + (sr * 350) / 1000;
+                const int maxEnd = note2OnSample + (sr * 1000) / 1000;
+                int searchEnd = maxEnd;
+                std::optional<double> highStartSec;
+                for (const auto& bf : balFrames)
+                {
+                    if (bf.sampleIndex < note2OnSample) continue;
+                    if (bf.value >= 0.85f)
+                    {
+                        if (! highStartSec.has_value()) highStartSec = bf.timeSeconds;
+                        if (bf.timeSeconds - *highStartSec >= 0.150)
+                        {
+                            searchEnd = std::clamp (static_cast<int> (std::lround (bf.timeSeconds * sr)), minEnd, maxEnd);
+                            break;
+                        }
+                    }
+                    else highStartSec.reset();
+                }
+
+                std::size_t firstValid = fluxFrames.size(), lastValid = 0, globalPeakIdx = 0;
+                float globalPeak = 0.0f;
+                for (std::size_t i = 0; i < fluxFrames.size(); ++i)
+                {
+                    if (fluxFrames[i].sampleIndex < note2OnSample) continue;
+                    if (fluxFrames[i].sampleIndex > searchEnd) break;
+                    if (firstValid == fluxFrames.size()) firstValid = i;
+                    lastValid = i;
+                    if (fluxFrames[i].value > globalPeak)
+                    {
+                        globalPeak = fluxFrames[i].value;
+                        globalPeakIdx = i;
+                    }
+                }
+                if (firstValid < fluxFrames.size() && globalPeak >= 0.015f)
+                {
+                    const float selThresh  = globalPeak * 0.30f;
+                    const float lobeMinPk  = globalPeak * 0.40f;
+                    auto confirmed = [&] (double pkSec) -> bool
+                    {
+                        if (balFrames.empty()) return true;
+                        bool saw = false;
+                        for (const auto& bf : balFrames)
+                        {
+                            if (bf.timeSeconds < pkSec) continue;
+                            if (bf.timeSeconds > pkSec + 0.080) break;
+                            saw = true;
+                            if (bf.value >= 0.25f) return true;
+                        }
+                        return ! saw;
+                    };
+
+                    std::size_t selStart = globalPeakIdx, selEnd = globalPeakIdx, selPeakIdx = globalPeakIdx;
+                    float selPeak = globalPeak;
+                    bool foundLobe = false;
+                    std::size_t i = firstValid;
+                    while (i <= lastValid)
+                    {
+                        if (fluxFrames[i].value < selThresh) { ++i; continue; }
+                        const std::size_t lStart = i;
+                        std::size_t lPkIdx = i;
+                        float lPk = fluxFrames[i].value;
+                        while (i + 1 <= lastValid && fluxFrames[i + 1].value >= selThresh)
+                        {
+                            ++i;
+                            if (fluxFrames[i].value > lPk) { lPk = fluxFrames[i].value; lPkIdx = i; }
+                        }
+                        if (lPk >= lobeMinPk && confirmed (fluxFrames[lPkIdx].timeSeconds))
+                        {
+                            selStart = lStart; selEnd = i; selPeakIdx = lPkIdx; selPeak = lPk;
+                            foundLobe = true;
+                            break;
+                        }
+                        ++i;
+                    }
+                    if (! foundLobe)
+                    {
+                        while (selStart > firstValid && fluxFrames[selStart - 1].value >= selThresh) --selStart;
+                        while (selEnd + 1 <= lastValid && fluxFrames[selEnd + 1].value >= selThresh) ++selEnd;
+                    }
+
+                    // 5 rising-edge fractions of selPeak (1.00 == selPeakIdx)
+                    for (std::size_t fi = 0; fi < lobeFracs.size(); ++fi)
+                    {
+                        const float thr = selPeak * lobeFracs[fi];
+                        std::size_t idxA = selPeakIdx;
+                        while (idxA > selStart && fluxFrames[idxA - 1].value >= thr)
+                            --idxA;
+                        lobePreds[idx].ms[fi] = static_cast<double> (fluxFrames[idxA].sampleIndex - note2OnSample) * 1000.0 / sr;
+                    }
+                    // Flux-weighted centroid of the lobe
+                    double wSum = 0.0, tSum = 0.0;
+                    for (std::size_t j = selStart; j <= selEnd; ++j)
+                    {
+                        const double w = static_cast<double> (fluxFrames[j].value);
+                        wSum += w;
+                        tSum += w * static_cast<double> (fluxFrames[j].sampleIndex);
+                    }
+                    if (wSum > 0.0)
+                        lobePreds[idx].ms[5] = ((tSum / wSum) - note2OnSample) * 1000.0 / sr;
+                }
+            }
+        }
+    };
+
+    std::vector<std::thread> pool;
+    for (unsigned int t = 0; t < numThreads; ++t) pool.emplace_back (worker);
+    for (auto& th : pool) th.join();
+
+    auto pctile = [] (std::vector<double> v, double p) -> double
+    {
+        if (v.empty()) return 0.0;
+        std::sort (v.begin(), v.end());
+        const double pos = p * static_cast<double> (v.size() - 1);
+        const auto lo = static_cast<std::size_t> (pos);
+        const auto hi = std::min (v.size() - 1, lo + 1);
+        const double frac = pos - static_cast<double> (lo);
+        return v[lo] * (1.0 - frac) + v[hi] * frac;
+    };
+
+    std::cout << "\n=== OVERALL ACROSS ALL " << cells.size() << " CELLS (err = det - manual) ===\n";
+    std::cout << std::left << std::setw (18) << "Candidate"
+              << std::right << std::setw (5) << "N"
+              << std::setw (9) << "MedErr"
+              << std::setw (9) << "MeanErr"
+              << std::setw (8) << "MAE"
+              << std::setw (8) << "ErrIQR"
+              << std::setw (9) << "<=15ms"
+              << std::setw (9) << "<=25ms"
+              << std::setw (9) << "<=40ms" << "\n";
+    for (std::size_t k = 0; k < nCand; ++k)
+    {
+        std::vector<double> errs;
+        double sumErr = 0.0, sumAbs = 0.0;
+        int w15 = 0, w25 = 0, w40 = 0;
+        for (std::size_t i = 0; i < cells.size(); ++i)
+        {
+            if (! preds[i][k].has_value()) continue;
+            const double e = *preds[i][k] - cells[i].manualMs;
+            errs.push_back (e);
+            sumErr += e;
+            sumAbs += std::abs (e);
+            if (std::abs (e) <= 15.0) ++w15;
+            if (std::abs (e) <= 25.0) ++w25;
+            if (std::abs (e) <= 40.0) ++w40;
+        }
+        const double n = static_cast<double> (errs.size());
+        const double med = pctile (errs, 0.5);
+        const double iqr = pctile (errs, 0.75) - pctile (errs, 0.25);
+        std::cout << std::left << std::setw (18) << candidates[k].label
+                  << std::right << std::setw (5) << errs.size()
+                  << std::fixed << std::setprecision (1)
+                  << std::showpos << std::setw (9) << med
+                  << std::setw (9) << (sumErr / n) << std::noshowpos
+                  << std::setw (8) << (sumAbs / n)
+                  << std::setw (8) << iqr
+                  << std::setw (8) << (100.0 * w15 / n) << "%"
+                  << std::setw (8) << (100.0 * w25 / n) << "%"
+                  << std::setw (8) << (100.0 * w40 / n) << "%\n";
+    }
+
+    // Per-instrument median error for top candidates
+    std::vector<std::string> insts;
+    for (const auto& c : cells)
+        if (std::find (insts.begin(), insts.end(), c.instName) == insts.end())
+            insts.push_back (c.instName);
+
+    std::cout << "\n=== PER-INSTRUMENT MEDIAN ERROR (ms) ===\n";
+    std::cout << std::left << std::setw (22) << "Instrument" << std::right << std::setw (4) << "N";
+    const std::vector<std::size_t> showCols = { 0, 1, 2, 3, 4, 5, 7, 9, 11 };
+    for (std::size_t k : showCols)
+        std::cout << std::setw (12) << candidates[k].label;
+    std::cout << "\n";
+    for (const auto& inst : insts)
+    {
+        int cnt = 0;
+        for (const auto& c : cells) if (c.instName == inst) ++cnt;
+        std::cout << std::left << std::setw (22) << inst << std::right << std::setw (4) << cnt;
+        for (std::size_t k : showCols)
+        {
+            std::vector<double> errs;
+            for (std::size_t i = 0; i < cells.size(); ++i)
+                if (cells[i].instName == inst && preds[i][k].has_value())
+                    errs.push_back (*preds[i][k] - cells[i].manualMs);
+            if (errs.empty())
+                std::cout << std::setw (12) << "n/a";
+            else
+                std::cout << std::fixed << std::setprecision (1) << std::showpos
+                          << std::setw (12) << pctile (errs, 0.5) << std::noshowpos;
+        }
+        std::cout << "\n";
+    }
+
+    // Register breakdown on CSB 2 Trombones (or overall low/mid/high)
+    std::cout << "\n=== BY TARGET PITCH REGISTER (ALL INSTRUMENTS) ===\n";
+    struct Reg { const char* name; int lo; int hi; };
+    for (const auto& rg : std::vector<Reg> { {"Low (<52)", 0, 51}, {"Mid (52-67)", 52, 67}, {"High (>=68)", 68, 127} })
+    {
+        int cnt = 0;
+        for (const auto& c : cells) if (c.parsed.note >= rg.lo && c.parsed.note <= rg.hi) ++cnt;
+        std::cout << std::left << std::setw (16) << rg.name << std::right << std::setw (4) << cnt;
+        for (std::size_t k : showCols)
+        {
+            std::vector<double> errs;
+            for (std::size_t i = 0; i < cells.size(); ++i)
+                if (cells[i].parsed.note >= rg.lo && cells[i].parsed.note <= rg.hi && preds[i][k].has_value())
+                    errs.push_back (*preds[i][k] - cells[i].manualMs);
+            std::cout << std::fixed << std::setprecision (1) << std::showpos
+                      << std::setw (12) << pctile (errs, 0.5) << std::noshowpos;
+        }
+        std::cout << "\n";
+    }
+
+    std::cout << "\n=== DECOUPLED LOBE ANCHORS (fixed 0.30/0.40 selection) ===\n";
+    std::cout << std::left << std::setw (18) << "Candidate"
+              << std::right << std::setw (5) << "N"
+              << std::setw (9) << "MedErr"
+              << std::setw (9) << "MeanErr"
+              << std::setw (8) << "MAE"
+              << std::setw (8) << "ErrIQR"
+              << std::setw (9) << "<=15ms"
+              << std::setw (9) << "<=25ms"
+              << std::setw (9) << "<=40ms" << "\n";
+    for (std::size_t k = 0; k < 6; ++k)
+    {
+        std::vector<double> errs;
+        double sumErr = 0.0, sumAbs = 0.0;
+        int w15 = 0, w25 = 0, w40 = 0;
+        for (std::size_t i = 0; i < cells.size(); ++i)
+        {
+            if (! lobePreds[i].ms[k].has_value()) continue;
+            const double e = *lobePreds[i].ms[k] - cells[i].manualMs;
+            errs.push_back (e);
+            sumErr += e;
+            sumAbs += std::abs (e);
+            if (std::abs (e) <= 15.0) ++w15;
+            if (std::abs (e) <= 25.0) ++w25;
+            if (std::abs (e) <= 40.0) ++w40;
+        }
+        const double n = static_cast<double> (errs.size());
+        const double med = pctile (errs, 0.5);
+        const double iqr = pctile (errs, 0.75) - pctile (errs, 0.25);
+        std::cout << std::left << std::setw (18) << lobeLabels[k]
+                  << std::right << std::setw (5) << errs.size()
+                  << std::fixed << std::setprecision (1)
+                  << std::showpos << std::setw (9) << med
+                  << std::setw (9) << (sumErr / n) << std::noshowpos
+                  << std::setw (8) << (sumAbs / n)
+                  << std::setw (8) << iqr
+                  << std::setw (8) << (100.0 * w15 / n) << "%"
+                  << std::setw (8) << (100.0 * w25 / n) << "%"
+                  << std::setw (8) << (100.0 * w40 / n) << "%\n";
+    }
+
+    std::cout << "\n=== DECOUPLED LOBE PER-INSTRUMENT MEDIAN ERROR (ms) ===\n";
+    std::cout << std::left << std::setw (22) << "Instrument" << std::right << std::setw (4) << "N";
+    for (std::size_t k = 0; k < 6; ++k) std::cout << std::setw (15) << lobeLabels[k];
+    std::cout << "\n";
+    for (const auto& inst : insts)
+    {
+        int cnt = 0;
+        for (const auto& c : cells) if (c.instName == inst) ++cnt;
+        std::cout << std::left << std::setw (22) << inst << std::right << std::setw (4) << cnt;
+        for (std::size_t k = 0; k < 6; ++k)
+        {
+            std::vector<double> errs;
+            for (std::size_t i = 0; i < cells.size(); ++i)
+                if (cells[i].instName == inst && lobePreds[i].ms[k].has_value())
+                    errs.push_back (*lobePreds[i].ms[k] - cells[i].manualMs);
+            std::cout << std::fixed << std::setprecision (1) << std::showpos
+                      << std::setw (15) << pctile (errs, 0.5) << std::noshowpos;
+        }
+        std::cout << "\n";
+    }
+
+    std::cout << "\n=== DECOUPLED LOBE BY REGISTER ===\n";
+    for (const auto& rg : std::vector<Reg> { {"Low (<52)", 0, 51}, {"Mid (52-67)", 52, 67}, {"High (>=68)", 68, 127} })
+    {
+        int cnt = 0;
+        for (const auto& c : cells) if (c.parsed.note >= rg.lo && c.parsed.note <= rg.hi) ++cnt;
+        std::cout << std::left << std::setw (16) << rg.name << std::right << std::setw (4) << cnt;
+        for (std::size_t k = 0; k < 6; ++k)
+        {
+            std::vector<double> errs;
+            for (std::size_t i = 0; i < cells.size(); ++i)
+                if (cells[i].parsed.note >= rg.lo && cells[i].parsed.note <= rg.hi && lobePreds[i].ms[k].has_value())
+                    errs.push_back (*lobePreds[i].ms[k] - cells[i].manualMs);
+            std::cout << std::fixed << std::setprecision (1) << std::showpos
+                      << std::setw (15) << pctile (errs, 0.5) << std::noshowpos;
+        }
+        std::cout << "\n";
     }
 }

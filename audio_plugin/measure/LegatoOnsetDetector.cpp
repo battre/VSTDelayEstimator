@@ -839,8 +839,15 @@ public:
         if (firstValid == frames.size() || globalPeak < kMinFluxPeak)
             return std::nullopt;
 
-        const float threshold   = globalPeak * frac;
-        const float lobeMinPeak = std::max (threshold, globalPeak * 0.4f);
+        // Decouple lobe SELECTION from anchor PLACEMENT inside the chosen lobe:
+        // lobe boundaries and prominence always use fixed fractions of
+        // globalPeak (0.30 floor, 0.40 minimum peak) + HarmonicEnergyBalance
+        // confirmation, so raising fluxDtPeakFraction up to 1.0 (lobe peak)
+        // never skips a genuine transition lobe in favour of a later swell.
+        constexpr float kLobeFloorFrac   = 0.30f;
+        constexpr float kLobeMinPeakFrac = 0.40f;
+        const float     lobeFloor        = globalPeak * kLobeFloorFrac;
+        const float     lobeMinPeak      = globalPeak * kLobeMinPeakFrac;
 
         auto lobeConfirmedByBalance = [&] (double lobePeakSec) -> bool
         {
@@ -867,10 +874,21 @@ public:
             return ! sawWindowFrame;
         };
 
+        auto anchorInsideLobe = [&] (std::size_t lobeStart,
+                                     std::size_t lobePeakIdx,
+                                     float       lobePeak) -> int
+        {
+            const float anchorThresh = lobePeak * frac;
+            std::size_t onsetIdx     = lobePeakIdx;
+            while (onsetIdx > lobeStart && frames[onsetIdx - 1].value >= anchorThresh)
+                --onsetIdx;
+            return frames[onsetIdx].sampleIndex;
+        };
+
         std::size_t i = firstValid;
         while (i <= lastValid)
         {
-            if (frames[i].value < threshold)
+            if (frames[i].value < lobeFloor)
             {
                 ++i;
                 continue;
@@ -878,7 +896,7 @@ public:
             const std::size_t lobeStart = i;
             std::size_t lobePeakIdx = i;
             float lobePeak = frames[i].value;
-            while (i + 1 <= lastValid && frames[i + 1].value >= threshold)
+            while (i + 1 <= lastValid && frames[i + 1].value >= lobeFloor)
             {
                 ++i;
                 if (frames[i].value > lobePeak)
@@ -890,15 +908,15 @@ public:
             if (lobePeak >= lobeMinPeak
                 && lobeConfirmedByBalance (frames[lobePeakIdx].timeSeconds))
             {
-                return frames[lobeStart].sampleIndex;
+                return anchorInsideLobe (lobeStart, lobePeakIdx, lobePeak);
             }
             ++i;
         }
 
-        std::size_t onsetIdx = globalPeakIdx;
-        while (onsetIdx > firstValid && frames[onsetIdx - 1].value >= threshold)
-            --onsetIdx;
-        return frames[onsetIdx].sampleIndex;
+        std::size_t fallbackStart = globalPeakIdx;
+        while (fallbackStart > firstValid && frames[fallbackStart - 1].value >= lobeFloor)
+            --fallbackStart;
+        return anchorInsideLobe (fallbackStart, globalPeakIdx, globalPeak);
     }
     const char* name() const noexcept override
     {
@@ -1025,8 +1043,11 @@ juce::String describeLegatoOnsetDetectorKind (LegatoOnsetDetectorKind k)
             return app::utf8 (u8"STFT normalised log-compressed per-harmonic band energy flux "
                                  "accumulated in note 2's non-overlapping harmonic bands (invariant "
                                  "to in-band vibrato even on high harmonics, with adaptive FFT size "
-                                 "up to 8192, transition-bounded peak search, and template subtraction "
-                                 "for octaves).  Recommended default — catches both crossfaded and "
+                                 "up to 8192, transition-bounded peak search, balance-confirmed lobe "
+                                 "selection, and template subtraction for octaves).  Anchors at the "
+                                 "confirmed flux-lobe peak by default (flux_dt_peak_fraction = 1.0) "
+                                 "so adaptive FFT widening stays unbiased across low and high "
+                                 "registers.  Recommended default — catches both crossfaded and "
                                  "glided legato transitions (including ensemble patches).");
         case LegatoOnsetDetectorKind::HarmonicEnergyBalance:
             return app::utf8 (u8"Compares swell-resistant steady-state-normalised STFT energy in "

@@ -1589,10 +1589,15 @@ vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;
       sustain vibrato spikes even on high harmonics (2–11 kHz) — while
       bounding the peak search to the transition region (stopping once
       harmonic energy balance settles, capped at 1 s) prevents late
-      sustain bow changes or swells from hijacking onset.  Automatically
-      adapts the FFT size up to 4096 or 8192 when
-      <code>|f2 − f1| &lt; 2·sr / N</code> while keeping hop size
-      unchanged, and falls back to pre-transition template subtraction on
+      sustain bow changes or swells from hijacking onset.  Lobe selection
+      uses fixed prominence thresholds (30% floor, 40% min peak) plus
+      harmonic-energy-balance confirmation to reject pre-transition
+      breath/chiff spikes; anchor placement inside the selected lobe
+      defaults to the lobe peak (<code>flux_dt_peak_fraction = 1.0</code>),
+      which stays symmetric under adaptive FFT window widening (up to 4096
+      or 8192 when <code>|f2 − f1| &lt; 2·sr / N</code>, keeping hop size
+      unchanged) and aligns with perceptual beat placement across low and
+      high registers.  Falls back to pre-transition template subtraction on
       ascending octaves or unison.  Catches both crossfaded and glided
       legato transitions (including ensemble patches).
     </p>
@@ -1605,16 +1610,16 @@ vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;
     </p>
     <h4>Parameter</h4>
     <ul class="params">
-      <li><strong>Flux d/dt (peak frac)</strong> — fraction of peak targeted SuperFlux.  Default 0.3.</li>
+      <li><strong>Flux d/dt (peak frac)</strong> — anchor placement inside the confirmed transition flux lobe, as a fraction of that lobe's peak.  Default 1.0 (lobe peak); lower values pull the anchor earlier onto the rising edge without changing which lobe is selected.</li>
     </ul>
     <div class="chart-wrap"><canvas></canvas></div>
     <div class="chart-controls">
       <label>Peak fraction
         <div class="row">
           <input type="range" data-param="peakFrac"
-                 min="0.05" max="0.9" step="0.01" value="0.30"
+                 min="0.05" max="1.0" step="0.01" value="1.00"
                  data-format="$1 %" data-scale="100" data-fixed="0">
-          <span class="value" data-value="peakFrac">30 %</span>
+          <span class="value" data-value="peakFrac">100 %</span>
         </div>
       </label>
     </div>

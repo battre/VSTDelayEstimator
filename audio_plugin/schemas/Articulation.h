@@ -198,7 +198,7 @@ struct LegatoOnsetConfig
     int   spectralHopSize             { 256 };
     int   numHarmonics                { 5 };
     float bandwidthCents              { 50.0f };
-    float fluxDtPeakFraction          { 0.3f };
+    float fluxDtPeakFraction          { 1.0f };
     float balanceThreshold            { 0.5f };
 
 #pragma clang diagnostic push

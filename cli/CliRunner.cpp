@@ -17,13 +17,17 @@
 #include "CliRunner.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
+
+#include <juce_audio_formats/juce_audio_formats.h>
 
 #if ! JUCE_WINDOWS
 #include <cerrno>
@@ -741,6 +745,58 @@ CliArgs parseCliArgs (const std::vector<std::string>& args)
         return parsed;
     }
 
+    if (cmd == "reanalyze")
+    {
+        parsed.command = CliCommand::Reanalyze;
+        if (args.size() < 2)
+        {
+            parsed.command      = CliCommand::Error;
+            parsed.errorMessage = "Usage: vstdelayest-cli reanalyze <batch_plan.yaml> [--only id1,id2] [--force] [--out <path>]";
+            return parsed;
+        }
+        parsed.planPath = args[1];
+
+        for (std::size_t i = 2; i < args.size(); ++i)
+        {
+            const auto& flag = args[i];
+            if (flag == "--force")
+            {
+                parsed.force = true;
+            }
+            else if (flag == "--out" || flag == "-o")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--out requires an output file path";
+                    return parsed;
+                }
+                parsed.outPath = args[++i];
+            }
+            else if (flag == "--only")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--only requires a comma-separated list of instrument ids";
+                    return parsed;
+                }
+                std::stringstream ss (args[++i]);
+                std::string token;
+                while (std::getline (ss, token, ','))
+                    if (! token.empty())
+                        parsed.onlyIds.push_back (token);
+            }
+            else
+            {
+                parsed.command      = CliCommand::Error;
+                parsed.errorMessage = "Unknown reanalyze option: " + flag;
+                return parsed;
+            }
+        }
+        return parsed;
+    }
+
     parsed.command      = CliCommand::Error;
     parsed.errorMessage = "Unknown command: " + cmd;
     return parsed;
@@ -756,7 +812,8 @@ void printUsage (std::ostream& out)
         << "  vstdelayest-cli run-batch <batch_plan.yaml> [--max-priority N] [--retry-failed] [--force]\n"
         << "                            [--timeout-min M] [--only id1,id2] [--dry-run]\n"
         << "                            [--no-probe] [--cli-bin <path>]\n"
-        << "  vstdelayest-cli report <batch_plan.yaml> [--out <master_report.html>]\n";
+        << "  vstdelayest-cli report <batch_plan.yaml> [--out <master_report.html>]\n"
+        << "  vstdelayest-cli reanalyze <batch_plan.yaml> [--only id1,id2] [--force] [--out <master_report.html>]\n";
 }
 
 juce::File resolveProjectDir (const schemas::BatchPlan&       plan,
@@ -2064,6 +2121,235 @@ int runReport (const CliArgs& args, std::ostream& out, std::ostream& err)
     return 0;
 }
 
+int runReanalyze (const CliArgs& args, std::ostream& out, std::ostream& err)
+{
+    const auto planFile = resolveRelativePath (
+        args.planPath, juce::File::getCurrentWorkingDirectory());
+    if (! planFile.existsAsFile())
+    {
+        err << "[reanalyze] Batch plan not found: "
+            << planFile.getFullPathName().toStdString() << "\n";
+        return 1;
+    }
+
+    schemas::BatchPlan plan;
+    try
+    {
+        plan = schemas::loadBatchPlan (planFile);
+    }
+    catch (const std::exception& e)
+    {
+        err << "[reanalyze] Failed to parse batch plan: " << e.what() << "\n";
+        return 1;
+    }
+
+    const std::set<std::string> onlySet (args.onlyIds.begin(), args.onlyIds.end());
+    const unsigned int numThreads = std::max (1u, std::min (8u, std::thread::hardware_concurrency()));
+
+    int totalUpdatedCells = 0;
+    int totalReanalyzed   = 0;
+
+    for (const auto& inst : plan.instruments)
+    {
+        if (! onlySet.empty() && onlySet.count (inst.id) == 0)
+            continue;
+
+        const auto projDir = resolveProjectDir (plan, inst, planFile);
+        if (! projDir.getChildFile ("project.yaml").existsAsFile())
+            continue;
+
+        std::optional<project::Project> projOpt;
+        try
+        {
+            projOpt = project::ProjectIO::load (projDir);
+        }
+        catch (const std::exception& e)
+        {
+            err << "[reanalyze] Skipping '" << inst.id << "': " << e.what() << "\n";
+            continue;
+        }
+        auto& proj = *projOpt;
+
+        const auto runDir = proj.lastRunDir();
+        const auto manifestFile = runDir.getChildFile ("manifest.yaml");
+        if (! runDir.isDirectory() || ! manifestFile.existsAsFile())
+            continue;
+
+        const auto manifest = io::YamlIO::load (manifestFile).as<schemas::Manifest>();
+
+        std::unordered_map<std::string, schemas::Articulation> artByKey;
+        for (const auto& f : proj.articulationFiles())
+        {
+            try
+            {
+                auto art = io::YamlIO::load (f).as<schemas::Articulation>();
+                if (art.name.empty())
+                    art.name = f.getFileNameWithoutExtension().toStdString();
+                artByKey[measure::sanitiseArticulationKey (art.name)] = std::move (art);
+            }
+            catch (...) {}
+        }
+
+        struct RecomputeJob
+        {
+            juce::File                  wavFile;
+            juce::File                  featFile;
+            int                         note1 { 0 };
+            int                         note2 { 0 };
+            int                         holdFirstMs { 1000 };
+            schemas::LegatoOnsetConfig  targetCfg;
+        };
+
+        std::vector<RecomputeJob> jobs;
+        for (const auto& cell : manifest.cells)
+        {
+            if (cell.status != schemas::CellStatus::Done)
+                continue;
+            const auto parsed = measure::parseCellId (cell.cellId);
+            if (! parsed.has_value() || parsed->warmup || ! parsed->startNote.has_value())
+                continue;
+            const auto it = artByKey.find (parsed->articulationKey);
+            if (it == artByKey.end() || it->second.type != schemas::ArticulationType::Legato)
+                continue;
+
+            const auto featFile = runDir.getChildFile (cell.featuresPath);
+            const auto wavFile  = runDir.getChildFile (cell.audioPath);
+            if (! featFile.existsAsFile() || ! wavFile.existsAsFile())
+                continue;
+
+            const auto read = analysis::readCellFeatures (featFile);
+            if (! read.has_value() || analysis::isSilentCell (*read))
+                continue;
+
+            const schemas::LegatoOnsetConfig targetCfg =
+                it->second.legatoOnset.value_or (schemas::LegatoOnsetConfig{});
+            if (! args.force && read->legatoOnsetConfigSnapshot == targetCfg)
+                continue;
+
+            const int holdFirstMs = it->second.legato.has_value()
+                                        ? it->second.legato->holdFirstMs
+                                        : 1000;
+            jobs.push_back ({ wavFile, featFile, *parsed->startNote, parsed->note, holdFirstMs, targetCfg });
+        }
+
+        std::atomic<std::size_t> nextJob { 0 };
+        std::atomic<int>         updatedCount { 0 };
+
+        if (! jobs.empty())
+        {
+            auto worker = [&]()
+            {
+                juce::AudioFormatManager fm;
+                fm.registerBasicFormats();
+                while (true)
+                {
+                    const std::size_t idx = nextJob.fetch_add (1, std::memory_order_relaxed);
+                    if (idx >= jobs.size())
+                        break;
+                    const auto& job = jobs[idx];
+                    try
+                    {
+                        auto node = io::YamlIO::load (job.featFile);
+                        const int pdcSamples = node["pdc_samples"] ? node["pdc_samples"].as<int>() : 0;
+
+                        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (job.wavFile));
+                        if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0)
+                            continue;
+
+                        analysis::CachedCellAudio cached;
+                        cached.sampleRate = static_cast<int> (std::lround (reader->sampleRate));
+                        cached.pdcSamples = pdcSamples;
+                        cached.audio.setSize (static_cast<int> (reader->numChannels),
+                                              static_cast<int> (reader->lengthInSamples));
+                        reader->read (&cached.audio, 0, cached.audio.getNumSamples(), 0, true, true);
+
+                        const auto lcfg = analysis::toLegatoCfg (job.targetCfg);
+                        const auto tsfMs = analysis::recomputeLegatoOnsetMs (
+                            cached, measure::LegatoOnsetDetectorKind::TargetedSpectralFlux,
+                            lcfg, job.note1, job.note2, job.holdFirstMs);
+                        const auto hebMs = analysis::recomputeLegatoOnsetMs (
+                            cached, measure::LegatoOnsetDetectorKind::HarmonicEnergyBalance,
+                            lcfg, job.note1, job.note2, job.holdFirstMs);
+
+                        auto metricsNode = node["metrics"];
+                        if (! metricsNode || ! metricsNode.IsMap())
+                            continue;
+                        auto legatoNode = metricsNode["legato_onset_ms"];
+                        if (! legatoNode || ! legatoNode.IsMap())
+                            legatoNode = YAML::Node (YAML::NodeType::Map);
+
+                        if (tsfMs.has_value())
+                            legatoNode["targeted_spectral_flux"] = *tsfMs;
+                        else
+                            legatoNode.remove ("targeted_spectral_flux");
+
+                        if (hebMs.has_value())
+                            legatoNode["harmonic_energy_balance"] = *hebMs;
+                        else
+                            legatoNode.remove ("harmonic_energy_balance");
+
+                        metricsNode["legato_onset_ms"]     = legatoNode;
+                        metricsNode["legato_onset_config"] = job.targetCfg;
+                        node["metrics"]                    = metricsNode;
+
+                        io::YamlIO::saveAtomic (job.featFile, node);
+                        updatedCount.fetch_add (1, std::memory_order_relaxed);
+                    }
+                    catch (...)
+                    {
+                        // Non-fatal: keep existing feature file on error.
+                    }
+                }
+            };
+
+            const unsigned int nWorkers = std::min (numThreads, static_cast<unsigned int> (jobs.size()));
+            std::vector<std::thread> pool;
+            pool.reserve (nWorkers);
+            for (unsigned int t = 0; t < nWorkers; ++t)
+                pool.emplace_back (worker);
+            for (auto& th : pool)
+                th.join();
+        }
+
+        double prevDuration = 0.0;
+        std::string prevPluginName = inst.pluginName;
+        const auto latestSummaryFile = projDir.getChildFile ("latest_summary.yaml");
+        if (latestSummaryFile.existsAsFile())
+        {
+            try
+            {
+                const auto prev = schemas::loadInstrumentSummary (latestSummaryFile);
+                prevDuration = prev.durationSec;
+                if (! prev.pluginName.empty())
+                    prevPluginName = prev.pluginName;
+            }
+            catch (...) {}
+        }
+
+        const auto reportHtml = runDir.getChildFile ("report.html");
+        try
+        {
+            const auto summary = analyzeAndSummarizeRun (
+                proj, runDir, &inst, prevDuration, reportHtml, prevPluginName);
+            schemas::saveInstrumentSummary (latestSummaryFile, summary);
+            (void) analysis::writeHtmlReport (proj, runDir, reportHtml);
+            totalUpdatedCells += updatedCount.load (std::memory_order_relaxed);
+            ++totalReanalyzed;
+            out << "[reanalyze] " << inst.id << ": recomputed "
+                << updatedCount.load (std::memory_order_relaxed)
+                << " cell(s), regenerated report & summary.\n";
+        }
+        catch (const std::exception& e)
+        {
+            err << "[reanalyze] Failed for '" << inst.id << "': " << e.what() << "\n";
+        }
+    }
+
+    out << "[reanalyze] Done: " << totalReanalyzed << " instrument(s), "
+        << totalUpdatedCells << " cell(s) recomputed.\n";
+    return runReport (args, out, err);
+}
+
 int runCli (const std::vector<std::string>& args, std::ostream& out, std::ostream& err)
 {
     const auto parsed = parseCliArgs (args);
@@ -2091,6 +2377,9 @@ int runCli (const std::vector<std::string>& args, std::ostream& out, std::ostrea
 
         case CliCommand::Report:
             return runReport (parsed, out, err);
+
+        case CliCommand::Reanalyze:
+            return runReanalyze (parsed, out, err);
     }
     return 1;
 }
