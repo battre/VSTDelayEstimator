@@ -423,7 +423,7 @@ body {
   line-height: 1.5;
   font-size: 14px;
 }
-.container { max-width: 1320px; margin: 0 auto; }
+.container { max-width: 1480px; margin: 0 auto; }
 h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; }
 .subtitle { color: var(--text-dim); margin: 0 0 20px; font-size: 13px; word-break: break-word; }
 .kpi-grid {
@@ -577,7 +577,7 @@ h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em
   overflow-x: auto;
 }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+th, td { padding: 7px 7px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; font-size: 13px; }
 th {
   font-size: 11px;
   text-transform: uppercase;
@@ -591,6 +591,10 @@ th.sortable:hover { color: var(--text); }
 th.sort-asc::after { content: " \25B2"; color: var(--accent); }
 th.sort-desc::after { content: " \25BC"; color: var(--accent); }
 td.num, th.num { text-align: right; white-space: nowrap; }
+td.num .sub { white-space: normal; line-height: 1.35; max-width: 115px; margin-left: auto; }
+td.delay-col { max-width: 120px; }
+.vel-line { display: block; white-space: nowrap; color: var(--accent); font-weight: 500; }
+td.triage-col { min-width: 150px; max-width: 260px; font-size: 12px; }
 tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: var(--surface-alt); }
 a { color: var(--accent); text-decoration: none; }
@@ -642,14 +646,14 @@ const char* renderScript()
     return (n > 0 ? '+' : '') + n + ' ms';
   }
 
-  function formatVelDelays(map) {
+  function formatVelDelaysHtml(map) {
     if (!map) return '';
     const keys = Object.keys(map).map(Number).filter(isFinite).sort(function(a, b) { return a - b; });
     if (keys.length === 0) return '';
-    return keys.map(function(k) {
+    return '<span class="sub">' + keys.map(function(k) {
       const v = Math.round(map[String(k)]);
-      return 'v' + k + ': ' + (v > 0 ? '+' : '') + v;
-    }).join(' \u00b7 ') + ' ms';
+      return '<span class="vel-line">v' + k + ': ' + (v > 0 ? '+' : '') + v + ' ms</span>';
+    }).join('') + '</span>';
   }
 
   function statusPill(status) {
@@ -956,7 +960,7 @@ const char* renderScript()
           return '<div class="flag-item">' + severityPill(f.severity) + '<span>' + escHtml(f.message) + '</span></div>';
         }).join('');
       }
-      const velDelaysStr = r.velocityTiered ? formatVelDelays(r.velocityTrackDelaysMs) : '';
+      const velDelaysHtml = r.velocityTiered ? formatVelDelaysHtml(r.velocityTrackDelaysMs) : '';
       const iqrCellHtml = r.iqrMs != null
         ? (r.velocityTiered
             ? (fmtNum(r.withinVelocityIqrMs, 1) + ' ms<span class="sub">within-vel (pooled ' + fmtNum(r.iqrMs, 1) + ')</span>')
@@ -972,13 +976,13 @@ const char* renderScript()
           + (r.detector ? '<span class="sub">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
         '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
         '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
-        '<td class="num mono">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
-          + (velDelaysStr ? '<span class="sub">' + escHtml(velDelaysStr) + '</span>' : '') + '</td>' +
+        '<td class="num mono delay-col">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
+          + velDelaysHtml + '</td>' +
         '<td class="num">' + (r.medianMs != null ? fmtNum(r.medianMs, 1) + ' ms' : '—') + '</td>' +
         '<td class="num">' + escHtml(ciStr) + '</td>' +
         '<td class="num">' + iqrCellHtml + '</td>' +
         '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + '</td>' +
-        '<td>' + triageHtml + '</td>' +
+        '<td class="triage-col">' + triageHtml + '</td>' +
         '</tr>';
     }).join('');
 
