@@ -587,6 +587,58 @@ TEST (Pipeline, AdaptiveEarlyStopTrimsDryShortCellAndPreservesMetrics)
     mgr.unloadPlugin (pluginId);
 }
 
+TEST (Pipeline, StepOneCellFlushesManifestBeforeReturningFalse)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<MockReverbFormat>());
+    mgr.prepareToPlay (48'000.0, 64);
+
+    juce::PluginDescription desc;
+    desc.name              = "MockReverb";
+    desc.pluginFormatName  = "MockReverbFormat";
+    desc.fileOrIdentifier  = "mockrev://dry";
+    desc.isInstrument      = true;
+    desc.numOutputChannels = 2;
+
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    schemas::Articulation art;
+    art.name  = "stacc";
+    art.type  = schemas::ArticulationType::Short;
+    art.range = schemas::PlayableRange { 60, 62, 2 };  // 2 cells (< batch flush threshold)
+
+    measure::Pipeline::Settings s;
+    s.outDir                                = tmp.root().getChildFile ("run-stepped");
+    s.measurementDefaults.velocities        = { 100 };
+    s.measurementDefaults.repetitions       = 1;
+    s.measurementDefaults.warmupRepetitions = 0;
+    s.articulations                         = { art };
+    s.pluginId                              = pluginId;
+
+    // Drive Pipeline via stepOneCell() exactly as MeasurePage::scheduleNextStep()
+    // does, and verify manifest.yaml is ALREADY flushed on disk BEFORE the
+    // Pipeline object is destroyed (so MeasurePage's auto-analysis finds it).
+    measure::Pipeline pipe (s, mgr);
+    ASSERT_EQ (pipe.cells().size(), 2u);
+    EXPECT_TRUE  (pipe.stepOneCell());
+    EXPECT_FALSE (pipe.stepOneCell());
+
+    const auto p = pipe.snapshotProgress();
+    EXPECT_TRUE (p.finished);
+    EXPECT_EQ   (p.doneCells, 2);
+
+    const auto manifestFile = s.outDir.getChildFile ("manifest.yaml");
+    ASSERT_TRUE (manifestFile.existsAsFile());
+    const auto m = io::YamlIO::load (manifestFile).as<schemas::Manifest>();
+    EXPECT_EQ (m.cells.size(), 2u);
+    EXPECT_FALSE (m.finishedAt.empty());
+
+    mgr.unloadPlugin (pluginId);
+}
+
 TEST (Pipeline, FlushesReverbBetweenCellsToPreventBleed)
 {
     using namespace vstdelayest;

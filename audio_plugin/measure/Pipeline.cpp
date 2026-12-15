@@ -289,7 +289,11 @@ bool Pipeline::stepOneCell()
         skippedCells.fetch_add (1, std::memory_order_acq_rel);
         if (onCellComplete)
             onCellComplete (id, schemas::CellStatus::Skipped);
-        return nextCellIndex < static_cast<int> (planned.size());
+        const bool more = nextCellIndex < static_cast<int> (planned.size())
+                          && ! cancelled.load (std::memory_order_acquire);
+        if (! more)
+            finalizeOnce();
+        return more;
     }
 
     const auto* artPtr = artIndex.count (cell.articulationName)
@@ -302,7 +306,11 @@ bool Pipeline::stepOneCell()
         failedCells.fetch_add (1, std::memory_order_acq_rel);
         if (onCellComplete)
             onCellComplete (id, schemas::CellStatus::Failed);
-        return nextCellIndex < static_cast<int> (planned.size());
+        const bool more = nextCellIndex < static_cast<int> (planned.size())
+                          && ! cancelled.load (std::memory_order_acquire);
+        if (! more)
+            finalizeOnce();
+        return more;
     }
 
     StrategyConfig cfg;
@@ -323,8 +331,11 @@ bool Pipeline::stepOneCell()
             onCellComplete (id, schemas::CellStatus::Failed);
     }
 
-    return nextCellIndex < static_cast<int> (planned.size())
-            && ! cancelled.load (std::memory_order_acquire);
+    const bool more = nextCellIndex < static_cast<int> (planned.size())
+                      && ! cancelled.load (std::memory_order_acquire);
+    if (! more)
+        finalizeOnce();
+    return more;
 }
 
 void Pipeline::runOneCell (const Cell& cell,
