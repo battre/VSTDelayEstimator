@@ -231,7 +231,9 @@ std::optional<double> recomputeLegatoOnsetMs (const CachedCellAudio&            
 {
     if (cell.audio.getNumSamples() <= 0 || cell.sampleRate <= 0)
         return std::nullopt;
-    if (cell.pitchFrames.empty())
+    const bool needsPitch = (kind != measure::LegatoOnsetDetectorKind::TargetedSpectralFlux
+                             && kind != measure::LegatoOnsetDetectorKind::HarmonicEnergyBalance);
+    if (needsPitch && cell.pitchFrames.empty())
         return std::nullopt;
     constexpr int kPreRollMs = 100;
     const int note2OnSample = ((kPreRollMs + std::max (50, holdFirstMs)) * cell.sampleRate) / 1'000;
