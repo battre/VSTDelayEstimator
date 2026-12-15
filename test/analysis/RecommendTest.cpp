@@ -654,6 +654,38 @@ TEST (AggregateAndRecommend, PitchConfidenceHealthCheckWarnsBelowThreshold)
     }
 }
 
+TEST (Recommend, FlagsNonMonotonicLegatoVelocityDelays)
+{
+    using namespace vstdelayest::analysis;
+    using AT = vstdelayest::schemas::ArticulationType;
+
+    // 1. Normal monotonic legato (slower at low velocity, faster at high velocity) -> no warning:
+    {
+        const std::vector<std::pair<int, double>> mono {
+            {  32, 220.0 }, {  32, 222.0 }, {  32, 218.0 },
+            {  82, 130.0 }, {  82, 132.0 }, {  82, 128.0 },
+            { 114,  90.0 }, { 114,  92.0 }, { 114,  88.0 },
+        };
+        const auto rec = computeRecommendation (aggregateArticulation (mono), {}, AT::Legato, "targeted_spectral_flux");
+        for (const auto& w : rec.warnings)
+            EXPECT_EQ (w.find ("Non-monotonic legato velocity"), std::string::npos);
+    }
+
+    // 2. Inverted legato (v32 faster than v96 by 60 ms > 15 ms) -> flagged for ear-check:
+    {
+        const std::vector<std::pair<int, double>> inverted {
+            { 32,  65.0 }, { 32,  66.0 }, { 32,  64.0 },
+            { 96, 125.0 }, { 96, 126.0 }, { 96, 124.0 },
+        };
+        const auto rec = computeRecommendation (aggregateArticulation (inverted), {}, AT::Legato, "targeted_spectral_flux");
+        bool found = false;
+        for (const auto& w : rec.warnings)
+            if (w.find ("Non-monotonic legato velocity delays (v32 -65 ms faster than v96 -125 ms)") != std::string::npos)
+                found = true;
+        EXPECT_TRUE (found);
+    }
+}
+
 TEST (AggregateAndRecommend, TimeToSilenceMsAggregatesRobustMedianAndNulloptWhenAbsent)
 {
     using namespace vstdelayest::analysis;

@@ -136,6 +136,53 @@ Recommendation computeRecommendation (const ArticulationAggregate&             a
             + std::to_string (std::lround (*agg.nonOctaveMedianMs)) + " ms)");
     }
 
+    // Flag non-monotonic legato velocity delays (lower velocity faster than a
+    // higher velocity by > 15 ms), which warrants a quick ear-check in Audition.
+    if (articulationType.has_value()
+        && *articulationType == schemas::ArticulationType::Legato
+        && agg.perVelocity.size() >= 2)
+    {
+        constexpr double kNonMonotonicInversionMs = 15.0;
+        double worstInversion = 0.0;
+        int    fastLowVel     = 0;
+        int    fastLowDelay   = 0;
+        int    slowHighVel    = 0;
+        int    slowHighDelay  = 0;
+
+        for (std::size_t i = 0; i < agg.perVelocity.size(); ++i)
+        {
+            const auto& lo = agg.perVelocity[i];
+            if (lo.n < 2)
+                continue;
+            for (std::size_t j = i + 1; j < agg.perVelocity.size(); ++j)
+            {
+                const auto& hi = agg.perVelocity[j];
+                if (hi.n < 2)
+                    continue;
+                if (lo.velocity < hi.velocity)
+                {
+                    const double inversion = hi.medianMs - lo.medianMs;
+                    if (inversion > kNonMonotonicInversionMs && inversion > worstInversion)
+                    {
+                        worstInversion = inversion;
+                        fastLowVel     = lo.velocity;
+                        fastLowDelay   = negateAndRoundToMs (lo.medianMs);
+                        slowHighVel    = hi.velocity;
+                        slowHighDelay  = negateAndRoundToMs (hi.medianMs);
+                    }
+                }
+            }
+        }
+        if (worstInversion > kNonMonotonicInversionMs)
+        {
+            rec.warnings.push_back (
+                "Non-monotonic legato velocity delays (v" + std::to_string (fastLowVel)
+                + " " + std::to_string (fastLowDelay) + " ms faster than v"
+                + std::to_string (slowHighVel) + " " + std::to_string (slowHighDelay)
+                + " ms) \xe2\x80\x94 ear-check recommended");
+        }
+    }
+
     for (const auto& w : agg.axisSpreadWarnings)
         rec.warnings.push_back (w.description);
 

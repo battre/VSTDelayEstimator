@@ -783,9 +783,10 @@ public:
         const int maxEndSample = searchStart + (sampleRate * 1000) / 1000;
         int searchEndSample = maxEndSample;
 
+        std::vector<LegatoTraceFrame> balFrames;
         if (note1 != note2)
         {
-            const auto balFrames = computeHarmonicEnergyBalance (
+            balFrames = computeHarmonicEnergyBalance (
                 buf, note1, note2, searchStart, sampleRate, cfg);
             constexpr float  kSettledBalance    = 0.85f;
             constexpr double kSettledSustainSec = 0.150;
@@ -815,7 +816,9 @@ public:
         // Restrict the peak search to [searchStart, searchEndSample] so neither
         // Note-1's earlier attack nor late Note-2 sustain events anchor the peak.
         // Then select the *earliest* prominent lobe (peak >= max(threshold,
-        // 0.4 * globalPeak)) and take its leading threshold edge.
+        // 0.4 * globalPeak)) that is confirmed by a genuine rise in Note-2's
+        // HarmonicEnergyBalance (rejecting isolated pre-transition breath/chiff
+        // spikes that drop back down before the actual pitch transition).
         std::size_t firstValid    = frames.size();
         std::size_t lastValid     = 0;
         std::size_t globalPeakIdx = 0;
@@ -839,6 +842,31 @@ public:
         const float threshold   = globalPeak * frac;
         const float lobeMinPeak = std::max (threshold, globalPeak * 0.4f);
 
+        auto lobeConfirmedByBalance = [&] (double lobePeakSec) -> bool
+        {
+            if (balFrames.empty())
+                return true;
+
+            // Check that HarmonicEnergyBalance reaches >= 0.25 within 80 ms after
+            // the flux lobe peak (f2 within ~-4.8 dB of f1).  Pre-transition
+            // breath/chiff spikes sit while f2 is still deeply buried (< 0.15)
+            // and drop back down before the real transition arrives.
+            constexpr double kConfirmWindowSec = 0.080;
+            constexpr float  kConfirmMinBal    = 0.25f;
+            bool sawWindowFrame = false;
+            for (const auto& bf : balFrames)
+            {
+                if (bf.timeSeconds < lobePeakSec)
+                    continue;
+                if (bf.timeSeconds > lobePeakSec + kConfirmWindowSec)
+                    break;
+                sawWindowFrame = true;
+                if (bf.value >= kConfirmMinBal)
+                    return true;
+            }
+            return ! sawWindowFrame;
+        };
+
         std::size_t i = firstValid;
         while (i <= lastValid)
         {
@@ -848,14 +876,22 @@ public:
                 continue;
             }
             const std::size_t lobeStart = i;
+            std::size_t lobePeakIdx = i;
             float lobePeak = frames[i].value;
             while (i + 1 <= lastValid && frames[i + 1].value >= threshold)
             {
                 ++i;
-                lobePeak = std::max (lobePeak, frames[i].value);
+                if (frames[i].value > lobePeak)
+                {
+                    lobePeak    = frames[i].value;
+                    lobePeakIdx = i;
+                }
             }
-            if (lobePeak >= lobeMinPeak)
+            if (lobePeak >= lobeMinPeak
+                && lobeConfirmedByBalance (frames[lobePeakIdx].timeSeconds))
+            {
                 return frames[lobeStart].sampleIndex;
+            }
             ++i;
         }
 

@@ -1283,6 +1283,63 @@ TEST (LegatoOnsetDetector, QuietPianissimoTransitionAroundMinus60DbfsStillDetect
     ASSERT_TRUE (balOnset.has_value());
 }
 
+TEST (LegatoOnsetDetector, TargetedSpectralFluxRejectsPreTransitionBreathBlip)
+{
+    // Synthetic slow woodwind expressive legato:
+    //   Note 1 (D4 = 62) held from 0 ms; Note 2 MIDI at 1000 ms (C4 = 60).
+    //   At +90 ms (1090 ms), a brief 20 ms pre-transition breath/chiff blip
+    //   injects small energy at f2 (-12 dB below f1) and immediately subsides.
+    //   The real smooth crossfade to C4 occurs at +210..+290 ms (1210..1290 ms).
+    //   TargetedSpectralFlux must ignore the +90 ms breath blip and detect the
+    //   real transition near ~210 ms.
+    constexpr int    n1            = 62;
+    constexpr int    n2            = 60;
+    constexpr double kNote2OnMs    = 1000.0;
+    constexpr double kBlipCenterMs = 1090.0;
+    constexpr double kTransitionMs = 1210.0;
+    constexpr double kCrossfadeMs  = 80.0;
+    constexpr double kBufferDurMs  = 2200.0;
+
+    const int totalSamples = static_cast<int> (std::round (kBufferDurMs * kSampleRate / 1000.0));
+    const int searchStart  = static_cast<int> (std::round (kNote2OnMs * kSampleRate / 1000.0));
+
+    juce::AudioBuffer<float> buf (1, totalSamples);
+    auto* dst = buf.getWritePointer (0);
+    const double f1    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double f2    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+    const double twoPi = juce::MathConstants<double>::twoPi;
+
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        const double tSec  = static_cast<double> (i) / static_cast<double> (kSampleRate);
+        const double tMs   = tSec * 1000.0;
+        const double blend = std::clamp ((tMs - kTransitionMs) / kCrossfadeMs, 0.0, 1.0);
+
+        // Brief pre-transition breath blip at +90 ms (amplitude 0.18 of note1 ->
+        // bal ~ 0.03, well below 0.25, but sharp enough to create an early flux lobe).
+        const double dBlip = (tMs - kBlipCenterMs) / 6.0;
+        const double blip  = 0.18 * std::exp (-0.5 * dBlip * dBlip);
+
+        double s1 = 0.0, s2 = 0.0;
+        for (int h = 1; h <= 4; ++h)
+        {
+            const double w = 1.0 / static_cast<double> (h);
+            s1 += w * std::sin (twoPi * f1 * static_cast<double> (h) * tSec);
+            s2 += w * std::sin (twoPi * f2 * static_cast<double> (h) * tSec);
+        }
+        dst[i] = static_cast<float> (0.25 * ((1.0 - blend) * s1 + (blend + blip) * s2));
+    }
+
+    LegatoOnsetDetectorConfig cfg;
+    const auto fluxOnset = makeLegatoOnsetDetector (LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg)
+                               ->findOnset ({}, buf, n1, n2, searchStart, kSampleRate);
+    ASSERT_TRUE (fluxOnset.has_value());
+    const double fluxMs = static_cast<double> (*fluxOnset - searchStart) * 1000.0 / kSampleRate;
+    // Must reject the +90 ms blip and land near the real +210 ms transition:
+    EXPECT_GE (fluxMs, 170.0);
+    EXPECT_LE (fluxMs, 260.0);
+}
+
 // ── Env-var-gated real-library benchmark (VSTDELAYEST_EXAMPLES_DIR) ─────────
 
 namespace
