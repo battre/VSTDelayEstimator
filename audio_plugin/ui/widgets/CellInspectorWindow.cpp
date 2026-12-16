@@ -1436,7 +1436,8 @@ public:
                           "you hear the note start (a hairline marks the position and "
                           "stays drawn even after you leave the plot), 2) press the "
                           "'A' key or click this button — the anchor is saved at that "
-                          "hairline position. Persisted per cell, shown as a thick "
+                          "hairline position.  Press Shift+A to copy the default onset "
+                          "into the manual anchor.  Persisted per cell, shown as a thick "
                           "green line.  The Analyze tab averages every cell's manual "
                           "anchor so you can use your ears as the source of truth."));
         clearAnchorButton.setTooltip (
@@ -1611,9 +1612,13 @@ public:
             togglePlayback();
             return true;
         }
-        if (k.getTextCharacter() == 'a' || k.getTextCharacter() == 'A')
+        if (k.getTextCharacter() == 'a' || k.getTextCharacter() == 'A'
+            || k.getKeyCode() == 'A')
         {
-            setAnchorAtCursor();
+            if (k.getModifiers().isShiftDown())
+                setAnchorFromDefaultOnset();
+            else
+                setAnchorAtCursor();
             return true;
         }
         if (k == juce::KeyPress::pageUpKey)
@@ -1737,6 +1742,7 @@ private:
     };
     ClickSource clickSource { ClickSource::ManualAnchor };
     bool        userSelectedClickSource { false };
+    bool        preferManualAnchorIfSet { true };
 
     /** Whether to draw the per-detector analysis onset lines + the yellow
      *  recommendation line.  Enabled by default so the active analysis
@@ -1958,12 +1964,22 @@ private:
         }
     }
 
-    /** Look up the chosen click position inside the WAV.  Returns nullopt
-     *  when the source is unavailable (e.g. ManualAnchor with no anchor
-     *  set, or a detector that didn't fire on this cell). */
+    /** Look up the chosen click position inside the WAV.  When
+     *  `preferManualAnchorIfSet` is enabled and the current cell has a manual
+     *  anchor, the manual anchor takes precedence; otherwise the selected
+     *  `clickSource` is used. */
     std::optional<double> clickSourceSec() const
     {
-        switch (clickSource)
+        if (preferManualAnchorIfSet && analysis.manualAnchorSec.has_value())
+            return analysis.manualAnchorSec;
+        return clickSourceSecFor (clickSource);
+    }
+
+    /** Look up the WAV timestamp (seconds) for an explicit @a src without
+     *  applying the `preferManualAnchorIfSet` override. */
+    std::optional<double> clickSourceSecFor (ClickSource src) const
+    {
+        switch (src)
         {
             case ClickSource::ManualAnchor: return analysis.manualAnchorSec;
             case ClickSource::Note1:        return analysis.note1OnSec;
@@ -1976,7 +1992,7 @@ private:
             case ClickSource::HpRmsDerivative:
             case ClickSource::PerceptualAttackTime:
             {
-                const auto kind = clickSourceToDetectorKind (clickSource);
+                const auto kind = clickSourceToDetectorKind (src);
                 if (! kind.has_value()) return std::nullopt;
                 const auto key = std::string (measure::toString (*kind));
                 if (auto it = analysis.onsetByDetectorSec.find (key);
@@ -1991,7 +2007,7 @@ private:
             case ClickSource::LegatoTargetedSpectralFlux:
             case ClickSource::LegatoHarmonicEnergyBalance:
             {
-                const auto kind = clickSourceToLegatoDetectorKind (clickSource);
+                const auto kind = clickSourceToLegatoDetectorKind (src);
                 if (! kind.has_value()) return std::nullopt;
                 const auto key = std::string (measure::toString (*kind));
                 if (auto it = analysis.legatoOnsetByDetectorSec.find (key);
@@ -2005,7 +2021,7 @@ private:
             case ClickSource::SustainSpectralFluxPeak:
             case ClickSource::SustainPerceptualAttackTime:
             {
-                const auto kind = clickSourceToSustainDetectorKind (clickSource);
+                const auto kind = clickSourceToSustainDetectorKind (src);
                 if (! kind.has_value()) return std::nullopt;
                 const auto key = std::string (measure::toString (*kind));
                 if (auto it = analysis.sustainOnsetByDetectorSec.find (key);
@@ -2263,6 +2279,8 @@ private:
 
         m.addSeparator();
         m.addSectionHeader (app::utf8 (u8"Click position — notes & anchor:"));
+        m.addItem (9, "Manual anchor if set", /*isActive*/ true,
+                   /*isTicked*/ preferManualAnchorIfSet);
         const auto addSrc = [&] (int id, const juce::String& label,
                                     ClickSource s, bool available)
         {
@@ -2344,6 +2362,7 @@ private:
                 case 1:  safeThis->monitorMode = MonitorMode::Overlay; break;
                 case 2:  safeThis->monitorMode = MonitorMode::ClickLeftInstrumentRight; break;
                 case 3:  safeThis->monitorMode = MonitorMode::ClickRightInstrumentLeft; break;
+                case 9:  safeThis->preferManualAnchorIfSet = ! safeThis->preferManualAnchorIfSet; break;
                 case 10: safeThis->clickSource = ClickSource::ManualAnchor;     break;
                 case 11: safeThis->clickSource = ClickSource::Note1;            break;
                 case 12: safeThis->clickSource = ClickSource::Note2;            break;
@@ -2509,6 +2528,27 @@ private:
                                   juce::dontSendNotification);
             return;
         }
+        saveManualAnchorAtSec (*hover);
+    }
+
+    void setAnchorFromDefaultOnset()
+    {
+        if (cells.empty()) return;
+        const auto defaultSrc = defaultClickSourceForAnalysis (analysis);
+        const auto onsetSec   = (defaultSrc != ClickSource::ManualAnchor)
+                                    ? clickSourceSecFor (defaultSrc)
+                                    : std::nullopt;
+        if (! onsetSec.has_value())
+        {
+            statusLabel.setText ("No default onset detected on this cell.",
+                                  juce::dontSendNotification);
+            return;
+        }
+        saveManualAnchorAtSec (*onsetSec);
+    }
+
+    void saveManualAnchorAtSec (double anchorTimeSec)
+    {
         const auto& cellEntry = cells[static_cast<std::size_t> (currentIndex)];
         // Convert the absolute WAV time back to ms-since-anchor and
         // persist it on disk.  The anchor matches the strategy's
@@ -2520,7 +2560,7 @@ private:
             ? (analysis.pdcSamples / static_cast<double> (analysis.sampleRate))
             : 0.0;
         const double anchorSec = baseSec + pdcSec;
-        const double ms = (*hover - anchorSec) * 1000.0;
+        const double ms = (anchorTimeSec - anchorSec) * 1000.0;
 
         const char* manualKey = analysis.isLegatoAttack ? "manual_attack_anchor_ms"
                                                         : "manual_anchor_ms";
@@ -2530,7 +2570,7 @@ private:
             {
                 n[manualKey] = ms;
             });
-            analysis.manualAnchorSec = *hover;
+            analysis.manualAnchorSec = anchorTimeSec;
             plot.repaint();
             refreshPlaybackSource();
             statusLabel.setText (juce::String::formatted ("Manual anchor: %+0.2f ms (saved)", ms),
