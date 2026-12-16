@@ -172,16 +172,17 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     legatoOnsetPicker .setLabelWidth (180);
     sustainOnsetPicker.setLabelWidth (180);
 
-    soundingOffsetBox.addItem ("Auto / Concert (0 st)", 1);
+    soundingOffsetBox.addItem (app::utf8 (u8"Auto (detect ±1/+2 oct)"), 1);
     soundingOffsetBox.addItem (app::utf8 (u8"−1 octave (−12 st — Basses, Contrabassoon)"), 2);
     soundingOffsetBox.addItem (app::utf8 (u8"+1 octave (+12 st — Piccolo, Celesta)"), 3);
     soundingOffsetBox.addItem (app::utf8 (u8"+2 octaves (+24 st — Glockenspiel)"), 4);
     soundingOffsetBox.setSelectedId (1, juce::dontSendNotification);
     soundingOffsetBox.setTooltip (
         app::utf8 (u8"Sounding pitch transposition relative to MIDI notes.  Leave on "
-                   u8"Auto / Concert (0 st) for most instruments — ±12 / +24 st octave "
-                   u8"transpositions are also auto-detected from audio during range probing "
-                   u8"and analysis.  Set explicitly if you configure a transposing patch manually."));
+                   u8"Auto (detect ±1/+2 oct) for normal use — octave transpositions are "
+                   u8"automatically detected from audio during range probing, measurement, "
+                   u8"analysis, and in the Cell Viewer.  Pick an explicit value only to lock "
+                   u8"the offset manually."));
     soundingOffsetLabel.setTooltip (soundingOffsetBox.getTooltip());
 
     formContent.addAndMakeVisible (nameLabel);
