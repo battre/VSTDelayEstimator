@@ -1142,6 +1142,7 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
                 rangeFound = true;
                 const int chosenStep = hasExplicitStep ? selectedStepId : r.step;
                 art.range  = schemas::PlayableRange { r.low, r.high, chosenStep };
+                art.soundingOffsetSemitones = r.soundingOffsetSemitones;
                 statusParts.add (expr_map_dialog_detail::formatNoteShort (r.low)
                                  + app::utf8 (u8"–")
                                  + expr_map_dialog_detail::formatNoteShort (r.high)

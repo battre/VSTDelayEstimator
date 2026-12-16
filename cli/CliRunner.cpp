@@ -1516,10 +1516,15 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                     art.range.low  = r.low;
                     art.range.high = r.high;
                     art.range.step = r.step;
+                    art.soundingOffsetSemitones = r.soundingOffsetSemitones;
                     modified = true;
                     out << "  range: " << art.range.low << ".." << art.range.high
                         << " (step " << art.range.step << ")"
-                        << (detectedAsTwoNoteTrill ? " (2-note trill)" : "") << "\n";
+                        << (detectedAsTwoNoteTrill ? " (2-note trill)" : "");
+                    if (art.soundingOffsetSemitones != 0)
+                        out << " (sounding " << (art.soundingOffsetSemitones > 0 ? "+" : "")
+                            << art.soundingOffsetSemitones << " st)";
+                    out << "\n";
                 }
                 else
                 {
@@ -2197,6 +2202,7 @@ int runReanalyze (const CliArgs& args, std::ostream& out, std::ostream& err)
             int                         note1 { 0 };
             int                         note2 { 0 };
             int                         holdFirstMs { 1000 };
+            int                         soundingOffsetSemitones { 0 };
             schemas::LegatoOnsetConfig  targetCfg;
         };
 
@@ -2229,7 +2235,8 @@ int runReanalyze (const CliArgs& args, std::ostream& out, std::ostream& err)
             const int holdFirstMs = it->second.legato.has_value()
                                         ? it->second.legato->holdFirstMs
                                         : 1000;
-            jobs.push_back ({ wavFile, featFile, *parsed->startNote, parsed->note, holdFirstMs, targetCfg });
+            jobs.push_back ({ wavFile, featFile, *parsed->startNote, parsed->note,
+                              holdFirstMs, it->second.soundingOffsetSemitones, targetCfg });
         }
 
         std::atomic<std::size_t> nextJob { 0 };
@@ -2263,7 +2270,8 @@ int runReanalyze (const CliArgs& args, std::ostream& out, std::ostream& err)
                                               static_cast<int> (reader->lengthInSamples));
                         reader->read (&cached.audio, 0, cached.audio.getNumSamples(), 0, true, true);
 
-                        const auto lcfg = analysis::toLegatoCfg (job.targetCfg);
+                        auto lcfg = analysis::toLegatoCfg (job.targetCfg);
+                        lcfg.soundingOffsetSemitones = job.soundingOffsetSemitones;
                         const auto tsfMs = analysis::recomputeLegatoOnsetMs (
                             cached, measure::LegatoOnsetDetectorKind::TargetedSpectralFlux,
                             lcfg, job.note1, job.note2, job.holdFirstMs);

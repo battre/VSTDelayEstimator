@@ -23,6 +23,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include "LegatoOnsetDetector.h"
 #include "MidiBuilders.h"
 #include "OfflineRenderer.h"
 
@@ -98,6 +99,8 @@ Result probe (hosting::HostedPluginManager& manager,
     };
 
     std::map<int, bool> cache;
+    std::map<int, int>  octaveVotes;
+    int                 totalOctaveVotes = 0;
 
     auto isNoteAudible = [&] (int midiNote) -> bool
     {
@@ -147,6 +150,14 @@ Result probe (hosting::HostedPluginManager& manager,
             const int evalEnd   = noteOffSample + pdcAfter + tailSamples;
             const float peakDb  = range_prober_detail::computePeakDbfs (buf, evalStart, evalEnd, numChannels);
             const bool ok       = (peakDb > opts.silenceThresholdDbfs);
+
+            if (ok && partnerNote < 0 && evalEnd > evalStart)
+            {
+                const int detected = detectSoundingOctaveOffsetSemitones (
+                    buf, midiNote, evalStart, evalEnd - evalStart, sampleRate);
+                ++octaveVotes[detected];
+                ++totalOctaveVotes;
+            }
 
             const float tailEndDb = range_prober_detail::computePeakDbfs (
                 buf, buf.getNumSamples() - tailCheckSamples, buf.getNumSamples(), numChannels);
@@ -314,6 +325,18 @@ Result probe (hosting::HostedPluginManager& manager,
     result.low   = lowNote;
     result.high  = highNote;
     result.step  = range_prober_detail::chooseStepForSpan (highNote - lowNote);
+    if (totalOctaveVotes > 0)
+    {
+        for (const auto& [offset, votes] : octaveVotes)
+        {
+            if (offset != 0 && votes * 2 > totalOctaveVotes
+                && (votes >= 2 || totalOctaveVotes == 1))
+            {
+                result.soundingOffsetSemitones = offset;
+                break;
+            }
+        }
+    }
     return result;
 }
 

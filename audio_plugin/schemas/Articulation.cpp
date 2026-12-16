@@ -491,6 +491,9 @@ Node convert<Articulation>::encode (const Articulation& rhs)
     if (rhs.roundRobin.has_value())
         node["round_robin"] = *rhs.roundRobin;
 
+    if (rhs.soundingOffsetSemitones != 0)
+        node["sounding_offset_semitones"] = rhs.soundingOffsetSemitones;
+
     if (rhs.recommendedTrackDelayMs.has_value())
         node["recommended_track_delay_ms"] = *rhs.recommendedTrackDelayMs;
 
@@ -581,6 +584,8 @@ bool convert<Articulation>::decode (const Node& node, Articulation& rhs)
         rhs.warmupRepetitionsOverride = node["warmup_repetitions"].as<int>();
 
     if (node["round_robin"]) rhs.roundRobin = node["round_robin"].as<RoundRobinReport>();
+    if (node["sounding_offset_semitones"])
+        rhs.soundingOffsetSemitones = node["sounding_offset_semitones"].as<int>();
 
     if (node["recommended_track_delay_ms"])
         rhs.recommendedTrackDelayMs = node["recommended_track_delay_ms"].as<int>();

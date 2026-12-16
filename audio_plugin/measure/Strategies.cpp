@@ -502,13 +502,26 @@ public:
                 lcfg.fluxDtPeakFraction      = cs.fluxDtPeakFraction;
                 lcfg.balanceThreshold        = cs.balanceThreshold;
             }
+            int effOffset = cfg.articulation.soundingOffsetSemitones;
+            if (effOffset == 0 && reference > 0 && sr > 0)
+            {
+                const int winLen   = (sr * 300) / 1000;
+                const int winStart = std::max (0, reference - winLen);
+                effOffset = detectSoundingOctaveOffsetSemitones (
+                    audio, prepared.note1MidiNote, winStart, reference - winStart, sr);
+            }
+            // Notes are already shifted to sounding pitch below, so leave
+            // lcfg.soundingOffsetSemitones = 0 to avoid double-shifting.
+            lcfg.soundingOffsetSemitones = 0;
+            const int soundingNote1 = std::clamp (prepared.note1MidiNote + effOffset, 0, 127);
+            const int soundingNote2 = std::clamp (prepared.targetMidiNote + effOffset, 0, 127);
 
             for (const auto kind : allLegatoOnsetDetectorKinds())
             {
                 const auto detector = makeLegatoOnsetDetector (kind, lcfg);
                 if (const auto idx = detector->findOnset (
                         frames, audio,
-                        prepared.note1MidiNote, prepared.targetMidiNote,
+                        soundingNote1, soundingNote2,
                         reference, sr);
                     idx.has_value())
                 {

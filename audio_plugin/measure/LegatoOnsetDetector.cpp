@@ -854,24 +854,34 @@ public:
             if (balFrames.empty())
                 return true;
 
-            // Check that HarmonicEnergyBalance reaches >= 0.25 within 80 ms after
-            // the flux lobe peak (f2 within ~-4.8 dB of f1).  Pre-transition
-            // breath/chiff spikes sit while f2 is still deeply buried (< 0.15)
-            // and drop back down before the real transition arrives.
-            constexpr double kConfirmWindowSec = 0.080;
-            constexpr float  kConfirmMinBal    = 0.25f;
-            bool sawWindowFrame = false;
+            // Two-stage balance confirmation:
+            //   1) Within 80 ms of the flux peak, HarmonicEnergyBalance must
+            //      already be climbing (>= 0.12), rejecting isolated
+            //      pre-transition breath/chiff blips that sit near 0.00.
+            //   2) Within 200 ms of the flux peak, HarmonicEnergyBalance must
+            //      reach >= 0.25, allowing slow/wet expressive transitions
+            //      where Note 1's reverb tail delays the 25% crossover past 80 ms.
+            constexpr double kEarlyWindowSec = 0.080;
+            constexpr float  kEarlyMinBal    = 0.12f;
+            constexpr double kLateWindowSec  = 0.200;
+            constexpr float  kLateMinBal     = 0.25f;
+            bool  sawWindowFrame = false;
+            float maxEarlyBal    = 0.0f;
+            float maxLateBal     = 0.0f;
             for (const auto& bf : balFrames)
             {
                 if (bf.timeSeconds < lobePeakSec)
                     continue;
-                if (bf.timeSeconds > lobePeakSec + kConfirmWindowSec)
+                if (bf.timeSeconds > lobePeakSec + kLateWindowSec)
                     break;
                 sawWindowFrame = true;
-                if (bf.value >= kConfirmMinBal)
-                    return true;
+                if (bf.timeSeconds <= lobePeakSec + kEarlyWindowSec)
+                    maxEarlyBal = std::max (maxEarlyBal, bf.value);
+                maxLateBal = std::max (maxLateBal, bf.value);
             }
-            return ! sawWindowFrame;
+            if (! sawWindowFrame)
+                return true;
+            return maxEarlyBal >= kEarlyMinBal && maxLateBal >= kLateMinBal;
         };
 
         auto anchorInsideLobe = [&] (std::size_t lobeStart,
@@ -1251,6 +1261,117 @@ std::vector<float> computePitchSlope (
     return out;
 }
 
+int detectSoundingOctaveOffsetSemitones (
+    const juce::AudioBuffer<float>& buf,
+    int                             writtenMidiNote,
+    int                             windowStartSample,
+    int                             windowLengthSamples,
+    int                             sampleRate)
+{
+    if (sampleRate <= 0 || writtenMidiNote < 0 || writtenMidiNote > 127)
+        return 0;
+
+    const auto mono = foldToMono (buf);
+    const int n = mono.getNumSamples();
+    const int start = std::clamp (windowStartSample, 0, n);
+    const int avail = std::min (std::max (0, windowLengthSamples), n - start);
+
+    int fftOrder = 13;  // 8192 samples
+    while (fftOrder > 11 && (1 << fftOrder) > avail)
+        --fftOrder;
+    const int fftSize = 1 << fftOrder;
+    if (avail < fftSize)
+        return 0;
+
+    const int segStart = start + (avail - fftSize) / 2;
+    const auto* x = mono.getReadPointer (0);
+    const auto window = makeHannWindow (fftSize);
+    juce::dsp::FFT fft (fftOrder);
+    std::vector<float> work (static_cast<std::size_t> (fftSize) * 2u, 0.0f);
+    double rmsSum = 0.0;
+    for (int i = 0; i < fftSize; ++i)
+    {
+        const float s = x[segStart + i];
+        rmsSum += static_cast<double> (s) * static_cast<double> (s);
+        work[static_cast<std::size_t> (i)] = s * window[static_cast<std::size_t> (i)];
+    }
+    if (std::sqrt (rmsSum / static_cast<double> (fftSize)) < 1.0e-4)
+        return 0;  // silent segment
+
+    fft.performRealOnlyForwardTransform (work.data());
+
+    const double f0 = analysis::ArrivalDetector::midiNoteToHz (writtenMidiNote);
+    const double bandFactor = std::pow (2.0, 50.0 / 1200.0);  // ±50 cents
+    const int numBins = fftSize / 2;
+    auto bandEnergy = [&] (double freqHz) -> double
+    {
+        if (freqHz <= 20.0 || freqHz >= static_cast<double> (sampleRate) * 0.45)
+            return 0.0;
+        const auto rg = harmonicBinRange (freqHz, bandFactor, fftSize, sampleRate);
+        if (rg.first > rg.second || rg.second >= numBins)
+            return 0.0;
+        double e = 0.0;
+        for (int k = rg.first; k <= rg.second; ++k)
+        {
+            const float re = work[static_cast<std::size_t> (2 * k)];
+            const float im = work[static_cast<std::size_t> (2 * k + 1)];
+            e += static_cast<double> (re) * re + static_cast<double> (im) * im;
+        }
+        return e;
+    };
+
+    // Sub-octave odd partials (present ONLY if sounding -12 st): 0.5, 1.5, 2.5, 3.5 * f0
+    const double eSubOdd = bandEnergy (0.5 * f0) + bandEnergy (1.5 * f0)
+                         + bandEnergy (2.5 * f0) + bandEnergy (3.5 * f0);
+    // Written-octave odd partials (present if sounding 0 st, absent if +12/+24 st): 1, 3, 5 * f0
+    const double eWrOdd  = bandEnergy (1.0 * f0) + bandEnergy (3.0 * f0) + bandEnergy (5.0 * f0);
+    // Octave-up odd partials (present if sounding +12 st, absent if +24 st): 2, 6, 10 * f0
+    const double eUpOdd  = bandEnergy (2.0 * f0) + bandEnergy (6.0 * f0) + bandEnergy (10.0 * f0);
+    // Two-octaves-up partials (present if sounding +24 st): 4, 8, 12 * f0
+    const double eUp2    = bandEnergy (4.0 * f0) + bandEnergy (8.0 * f0) + bandEnergy (12.0 * f0);
+
+    const double eWrAll = eWrOdd + eUpOdd;
+    if (eSubOdd + eWrAll + eUp2 <= 1.0e-12)
+        return 0;
+
+    // -12 st (Double Bass, Contrabassoon, Bass Guitar): strong sub-octave odd partials
+    if (writtenMidiNote >= 24 && eSubOdd > 0.35 * eWrAll)
+        return -12;
+
+    // +12 st / +24 st (Piccolo, Celesta, Glockenspiel): written odd partials essentially absent
+    if (writtenMidiNote <= 115 && (eUpOdd + eUp2) > 25.0 * std::max (eWrOdd, 1.0e-15))
+    {
+        if (writtenMidiNote <= 103 && eUp2 > 25.0 * std::max (eUpOdd, 1.0e-15))
+            return 24;
+        return 12;
+    }
+
+    return 0;
+}
+
+namespace
+{
+std::pair<int, int> resolveSoundingLegatoNotes (
+    const juce::AudioBuffer<float>&  buf,
+    int                              note1,
+    int                              note2,
+    int                              searchStart,
+    int                              sampleRate,
+    const LegatoOnsetDetectorConfig& cfg)
+{
+    int offset = cfg.soundingOffsetSemitones;
+    if (offset == 0 && searchStart > 0 && sampleRate > 0)
+    {
+        const int winLen   = (sampleRate * 300) / 1000;
+        const int winStart = std::max (0, searchStart - winLen);
+        offset = detectSoundingOctaveOffsetSemitones (buf, note1, winStart, searchStart - winStart, sampleRate);
+    }
+    const int eff1 = std::clamp (note1 + offset, 0, 127);
+    const int eff2 = std::clamp (note2 + offset, 0, 127);
+    return { eff1, eff2 };
+}
+}  // namespace
+
 std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
     const juce::AudioBuffer<float>&   buf,
     int                               note1,
@@ -1261,10 +1382,12 @@ std::vector<LegatoTraceFrame> computeTargetedSpectralFlux (
 {
     std::vector<LegatoTraceFrame> out;
     if (sampleRate <= 0) return out;
+    const auto [effNote1, effNote2] = resolveSoundingLegatoNotes (
+        buf, note1, note2, searchStart, sampleRate, cfg);
     const auto mono     = foldToMono (buf);
     const int n         = mono.getNumSamples();
-    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (note1);
-    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (note2);
+    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (effNote1);
+    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (effNote2);
 
     const int fftOrder  = chooseAdaptiveLegatoFftOrder (
         cfg.spectralFftSize, note1Hz, note2Hz, sampleRate, n);
@@ -1380,10 +1503,12 @@ std::vector<LegatoTraceFrame> computeHarmonicEnergyBalance (
 {
     std::vector<LegatoTraceFrame> out;
     if (sampleRate <= 0 || note1 == note2) return out;
+    const auto [effNote1, effNote2] = resolveSoundingLegatoNotes (
+        buf, note1, note2, searchStart, sampleRate, cfg);
     const auto mono     = foldToMono (buf);
     const int n         = mono.getNumSamples();
-    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (note1);
-    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (note2);
+    const double note1Hz = analysis::ArrivalDetector::midiNoteToHz (effNote1);
+    const double note2Hz = analysis::ArrivalDetector::midiNoteToHz (effNote2);
 
     const int fftOrder  = chooseAdaptiveLegatoFftOrder (
         cfg.spectralFftSize, note1Hz, note2Hz, sampleRate, n);

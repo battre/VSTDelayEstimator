@@ -120,7 +120,25 @@ struct LegatoOnsetDetectorConfig
     // HarmonicEnergyBalance — crossing threshold on R(t) = E2 / (E1 + E2),
     // clamped to [0.1, 0.9].  Default 0.5 = equal energy between notes.
     float balanceThreshold      { 0.5f };
+
+    /** Explicit sounding transposition offset in semitones (e.g. -12 for
+     *  double basses / contrabassoon, +12 for piccolo / celesta, +24 for
+     *  glockenspiel).  When 0, spectral legato detectors also auto-detect
+     *  ±12 / +24 octave transpositions from the held Note-1 spectrum. */
+    int   soundingOffsetSemitones { 0 };
 };
+
+/** Inspect a steady audio segment `[windowStartSample, windowStartSample + windowLengthSamples)`
+ *  for an octave transposition relative to @p writtenMidiNote.
+ *  Returns `-12`, `0`, `+12`, or `+24` semitones using odd-partial harmonic
+ *  comb ratios with conservative margins so concert-pitch instruments never
+ *  false-trigger. */
+[[nodiscard]] int detectSoundingOctaveOffsetSemitones (
+    const juce::AudioBuffer<float>& buf,
+    int                             writtenMidiNote,
+    int                             windowStartSample,
+    int                             windowLengthSamples,
+    int                             sampleRate);
 
 [[nodiscard]] std::unique_ptr<LegatoOnsetDetector> makeLegatoOnsetDetector (
     LegatoOnsetDetectorKind kind, const LegatoOnsetDetectorConfig& cfg);

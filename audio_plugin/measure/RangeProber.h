@@ -50,12 +50,13 @@ struct Options
 
 struct Result
 {
-    bool found     { false };
-    bool cancelled { false };
-    int  low       { 36 };
-    int  high      { 96 };
-    int  step      { 6 };
-    int  probesRun { 0 };
+    bool found                    { false };
+    bool cancelled                { false };
+    int  low                      { 36 };
+    int  high                     { 96 };
+    int  step                     { 6 };
+    int  probesRun                { 0 };
+    int  soundingOffsetSemitones  { 0 };
 };
 
 /** Probe the playable MIDI note range of @a art on the loaded plugin @a pluginId

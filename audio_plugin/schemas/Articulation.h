@@ -268,6 +268,12 @@ struct Articulation
      *  through and whether the order is cyclic or random. */
     std::optional<RoundRobinReport> roundRobin {};
 
+    /** Detected or user-configured sounding octave transposition in semitones
+     *  relative to MIDI note numbers (e.g. -12 for double basses / contrabassoon,
+     *  +12 for piccolo / celesta, +24 for glockenspiel; 0 = concert pitch).
+     *  Omitted from YAML when 0. */
+    int                             soundingOffsetSemitones { 0 };
+
     /** Filled in by analyze; preserved across articulation form saves. */
     std::optional<int>           recommendedTrackDelayMs {};
     std::map<int, int>           recommendedTrackDelayMsByVelocity {};
