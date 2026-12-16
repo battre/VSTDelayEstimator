@@ -385,6 +385,44 @@ CellAnalysis loadAndAnalyseCell (const CellAnalysisInput& cell,
     if (hasPitch)
         a.timePitchArrivalSec = anchorSec + timeToPitchMs / 1000.0;
 
+    // Resolve sounding octave transposition (explicit or auto-detected from
+    // the steady audio segment) so Lane 2 pitch reference lines, YIN window
+    // sizing, and all pitch/spectral detectors align with the sounding octave.
+    {
+        int effOffset = cell.soundingOffsetSemitones;
+        if (effOffset == 0 && a.audio.getNumSamples() > 0 && a.sampleRate > 0)
+        {
+            const int refSample = static_cast<int> (std::round (anchorSec * a.sampleRate));
+            if (a.isLegato && refSample > 0)
+            {
+                const int winLen   = (a.sampleRate * 300) / 1000;
+                const int winStart = std::max (0, refSample - winLen);
+                effOffset = measure::detectSoundingOctaveOffsetSemitones (
+                    a.audio, a.note1MidiNote, winStart, refSample - winStart, a.sampleRate);
+            }
+            else if (a.isSustain)
+            {
+                const int sustainMidi = a.isLegatoAttack ? a.note1MidiNote : a.note2MidiNote;
+                const int winStart    = std::min (a.audio.getNumSamples(),
+                                                  refSample + (a.sampleRate * 200) / 1000);
+                const int winEnd      = std::min (a.audio.getNumSamples(),
+                                                  refSample + (a.sampleRate * 700) / 1000);
+                if (winEnd > winStart)
+                    effOffset = measure::detectSoundingOctaveOffsetSemitones (
+                        a.audio, sustainMidi, winStart, winEnd - winStart, a.sampleRate);
+            }
+        }
+        if (effOffset != 0)
+        {
+            a.note1MidiNote = std::clamp (a.note1MidiNote + effOffset, 0, 127);
+            a.note2MidiNote = std::clamp (a.note2MidiNote + effOffset, 0, 127);
+            a.targetHz = a.isLegatoAttack ? midiToHz (a.note1MidiNote) : midiToHz (a.note2MidiNote);
+            if (cell.startNote.has_value() && ! a.isLegatoAttack)
+                a.startHz = midiToHz (a.note1MidiNote);
+            a.legatoDetectorConfig.soundingOffsetSemitones = 0;
+        }
+    }
+
     {
         const int referenceSample = static_cast<int> (std::round (anchorSec * a.sampleRate));
         const int searchLength    = std::max (1, a.audio.getNumSamples() - referenceSample);

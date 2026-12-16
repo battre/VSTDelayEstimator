@@ -53,7 +53,8 @@ struct CellAnalysisInput
     std::string             activeLegatoOnsetDetector;
     measure::SustainOnsetDetectorConfig sustainDetectorConfig {};
     std::string             activeSustainOnsetDetector;
-    bool                    inspectLegatoAttack { false };
+    bool                    inspectLegatoAttack     { false };
+    int                     soundingOffsetSemitones { 0 };
 };
 
 /** Spectral flux + HFC frame series alongside their common centred time axis. */

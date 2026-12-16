@@ -339,6 +339,14 @@ public:
         // (always true here) and when the frame computation might
         // matter — cheapest to just always compute, ~10 ms per cell.
         const int searchLen = std::max (1, audio.getNumSamples() - reference);
+        int effOffset = cfg.articulation.soundingOffsetSemitones;
+        if (effOffset == 0 && plateau.numSamples > 0 && sr > 0)
+        {
+            effOffset = detectSoundingOctaveOffsetSemitones (
+                audio, prepared.targetMidiNote, plateau.startSample, plateau.numSamples, sr);
+        }
+        const int soundingTargetNote = std::clamp (prepared.targetMidiNote + effOffset, 0, 127);
+
         std::vector<analysis::PitchFrame> pitchFrames;
         {
             juce::AudioBuffer<float> mono (1, audio.getNumSamples());
@@ -347,7 +355,7 @@ public:
                 mono.addFrom (0, 0, audio, ch, 0, audio.getNumSamples(),
                                 1.0f / static_cast<float> (std::max (1, audio.getNumChannels())));
             const int yinWindow = analysis::YinPitchDetector::recommendedWindowSizeForMidiNote (
-                prepared.targetMidiNote, sr);
+                soundingTargetNote, sr);
             analysis::YinPitchDetector det (yinWindow);
             pitchFrames = det.analyse (mono, sr, msToSamples (10, sr));
         }
@@ -365,7 +373,7 @@ public:
         {
             const auto detector = makeSustainOnsetDetector (kind, sdcfg);
             if (const auto idx = detector->findOnset (
-                    audio, pitchFrames, prepared.targetMidiNote,
+                    audio, pitchFrames, soundingTargetNote,
                     reference, searchLen, sr,
                     m.sustainLevelDbfs.value_or (0.0f));
                 idx.has_value())

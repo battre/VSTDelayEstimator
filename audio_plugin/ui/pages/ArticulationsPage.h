@@ -142,8 +142,10 @@ private:
     juce::Component   formContent;
 
     juce::Label       nameLabel,    typeLabel,    settleLabel,    rangeHeader, legatoHeader;
+    juce::Label       soundingOffsetLabel;
     juce::TextEditor  nameEditor;
     juce::ComboBox    typeBox;
+    juce::ComboBox    soundingOffsetBox;
     juce::Slider      settleSlider;
     widgets::RangeNotePicker     rangePicker;
     widgets::MidiEventListEditor prefixEditor   { "Prefix events" };

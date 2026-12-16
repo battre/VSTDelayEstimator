@@ -478,9 +478,15 @@ bool FindRangesDialog::probeOneRow (std::size_t rowIdx, std::uint32_t pluginId)
 
         if (r.found)
         {
-            row.found    = true;
-            row.newRange = schemas::PlayableRange { r.low, r.high, r.step };
-            row.status   = find_ranges_dialog_detail::formatRange (row.newRange);
+            row.found             = true;
+            row.newRange          = schemas::PlayableRange { r.low, r.high, r.step };
+            row.newSoundingOffset = r.soundingOffsetSemitones;
+            row.status            = find_ranges_dialog_detail::formatRange (row.newRange);
+            if (r.soundingOffsetSemitones != 0)
+            {
+                row.status += " (" + juce::String (r.soundingOffsetSemitones > 0 ? "+" : "")
+                              + juce::String (r.soundingOffsetSemitones) + " st)";
+            }
             return true;
         }
 
@@ -528,6 +534,7 @@ void FindRangesDialog::commitToDisk()
             row.newRange.high,
             resolveStepForRow (row)
         };
+        updated.soundingOffsetSemitones = row.newSoundingOffset;
         if (row.detectedTrill && updated.type != schemas::ArticulationType::Trill)
         {
             updated.type = schemas::ArticulationType::Trill;

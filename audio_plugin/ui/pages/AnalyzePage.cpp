@@ -2018,8 +2018,9 @@ void AnalyzePage::openInspectorForSelectedRow()
         e.featuresFile    = featFile;
         e.label           = juce::String (cell.cellId);
         e.type            = r.type;
-        e.destinationNote = parsed->note;
-        e.startNote       = parsed->startNote;
+        e.destinationNote         = parsed->note;
+        e.startNote               = parsed->startNote;
+        e.soundingOffsetSemitones = art.soundingOffsetSemitones;
         e.holdFirstMs     = holdFirstMs;
         e.direction       = parsed->direction;
         e.activeOnsetDetector        = activeOnset;

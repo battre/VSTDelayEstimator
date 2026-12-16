@@ -113,6 +113,7 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
 
     styleField (nameLabel,    "Name");
     styleField (typeLabel,    "Type");
+    styleField (soundingOffsetLabel, "Sounding offset");
     styleField (settleLabel,  "Prefix settle (ms)");
     styleHeader (rangeHeader, "Playable range");
     styleHeader (legatoHeader, "Legato");
@@ -171,12 +172,26 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     legatoOnsetPicker .setLabelWidth (180);
     sustainOnsetPicker.setLabelWidth (180);
 
+    soundingOffsetBox.addItem ("Auto / Concert (0 st)", 1);
+    soundingOffsetBox.addItem (app::utf8 (u8"−1 octave (−12 st — Basses, Contrabassoon)"), 2);
+    soundingOffsetBox.addItem (app::utf8 (u8"+1 octave (+12 st — Piccolo, Celesta)"), 3);
+    soundingOffsetBox.addItem (app::utf8 (u8"+2 octaves (+24 st — Glockenspiel)"), 4);
+    soundingOffsetBox.setSelectedId (1, juce::dontSendNotification);
+    soundingOffsetBox.setTooltip (
+        app::utf8 (u8"Sounding pitch transposition relative to MIDI notes.  Leave on "
+                   u8"Auto / Concert (0 st) for most instruments — ±12 / +24 st octave "
+                   u8"transpositions are also auto-detected from audio during range probing "
+                   u8"and analysis.  Set explicitly if you configure a transposing patch manually."));
+    soundingOffsetLabel.setTooltip (soundingOffsetBox.getTooltip());
+
     formContent.addAndMakeVisible (nameLabel);
     formContent.addAndMakeVisible (nameEditor);
     formContent.addAndMakeVisible (typeLabel);
     formContent.addAndMakeVisible (typeBox);
     formContent.addAndMakeVisible (rangeHeader);
     formContent.addAndMakeVisible (rangePicker);
+    formContent.addAndMakeVisible (soundingOffsetLabel);
+    formContent.addAndMakeVisible (soundingOffsetBox);
     formContent.addAndMakeVisible (settleLabel);
     formContent.addAndMakeVisible (settleSlider);
     prefixEditor.setMidiLearn (&app::MidiLearn::getInstance());
@@ -253,6 +268,7 @@ ArticulationsPage::ArticulationsPage (project::Project& p,
     typeBox                .onChange      = [this] { markDirty(); updateFormState(); resized(); };
     settleSlider           .onValueChange = [this] { markDirty(); };
     rangePicker            .onChanged     = [this] { markDirty(); };
+    soundingOffsetBox      .onChange      = [this] { markDirty(); };
     prefixEditor           .onChanged     = [this] { markDirty(); };
     resetCcsEditor         .onChanged     = [this] { markDirty(); };
     legatoHoldSlider       .onValueChange = [this] { markDirty(); };
@@ -367,8 +383,8 @@ void ArticulationsPage::updateFormState()
     // Keep the array as a named local so its storage outlives the loop;
     // calling `.data()` on a temporary makes the pointer dangle at the
     // end of the full-expression (caught by -Wdangling-gsl).
-    const std::array<juce::Component*, 18> fields {
-        &nameEditor, &typeBox, &settleSlider, &rangePicker,
+    const std::array<juce::Component*, 19> fields {
+        &nameEditor, &typeBox, &settleSlider, &rangePicker, &soundingOffsetBox,
         &prefixEditor, &resetCcsEditor,
         &legatoHoldSlider, &legatoIntervalsEditor,
         &legatoUpToggle,  &legatoDownToggle,
@@ -518,7 +534,9 @@ void ArticulationsPage::resized()
     layoutSingle (rangeHeader, 24);
     y += 4;
     layoutSingle (rangePicker, 68);
-    y += 12;
+    y += 8;
+    layoutPair (soundingOffsetLabel, soundingOffsetBox, 30);
+    y += 4;
 
     layoutPair (settleLabel, settleSlider, 32);
 
@@ -708,6 +726,7 @@ void ArticulationsPage::clearForm()
     typeBox.setSelectedId (2, juce::dontSendNotification);  // sustain default
     settleSlider.setValue (250.0, juce::dontSendNotification);
     rangePicker.setRange ({});
+    soundingOffsetBox.setSelectedId (1, juce::dontSendNotification);
     prefixEditor.setEvents ({});
     resetCcsEditor.setEvents ({});
     legatoHoldSlider.setValue (1'000.0, juce::dontSendNotification);
@@ -785,6 +804,26 @@ void ArticulationsPage::loadIntoForm (int rowIndex)
     typeBox      .setSelectedId (static_cast<int> (art.type) + 1, juce::dontSendNotification);
     settleSlider .setValue (art.prefix.settleMs, juce::dontSendNotification);
     rangePicker  .setRange (art.range);
+    {
+        const int off = art.soundingOffsetSemitones;
+        int id = 1;
+        if      (off == -12) id = 2;
+        else if (off ==  12) id = 3;
+        else if (off ==  24) id = 4;
+        else if (off !=   0)
+        {
+            // Preserve custom non-octave YAML offsets (e.g. -2, -7) cleanly.
+            constexpr int kCustomId = 5;
+            if (soundingOffsetBox.indexOfItemId (kCustomId) >= 0)
+                soundingOffsetBox.changeItemText (kCustomId,
+                    (off > 0 ? "+" : "") + juce::String (off) + " st (custom)");
+            else
+                soundingOffsetBox.addItem (
+                    (off > 0 ? "+" : "") + juce::String (off) + " st (custom)", kCustomId);
+            id = kCustomId;
+        }
+        soundingOffsetBox.setSelectedId (id, juce::dontSendNotification);
+    }
     prefixEditor .setEvents (art.prefix.events);
 
     // Reset CCs are stored as `schemas::ResetCc` (controller + value); render
@@ -896,6 +935,14 @@ schemas::Articulation ArticulationsPage::collectFormValues() const
     }
 
     art.range = rangePicker.getRange();
+    switch (soundingOffsetBox.getSelectedId())
+    {
+        case 2:  art.soundingOffsetSemitones = -12; break;
+        case 3:  art.soundingOffsetSemitones =  12; break;
+        case 4:  art.soundingOffsetSemitones =  24; break;
+        case 5:  art.soundingOffsetSemitones = soundingOffsetBox.getText().getIntValue(); break;
+        default: art.soundingOffsetSemitones =   0; break;
+    }
 
     if (art.type == schemas::ArticulationType::Legato
         || art.type == schemas::ArticulationType::Trill)

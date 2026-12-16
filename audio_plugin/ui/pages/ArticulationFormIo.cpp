@@ -38,7 +38,8 @@ void overwriteFormFields (YAML::Node& node, const schemas::Articulation& art)
         "short_onset", "legato_onset", "sustain_onset",
         // Per-articulation overrides for the project's measurement
         // defaults.  Absent in `fresh` → removed from `node` (inherit).
-        "velocities", "cc1", "cc11", "repetitions", "warmup_repetitions"
+        "velocities", "cc1", "cc11", "repetitions", "warmup_repetitions",
+        "sounding_offset_semitones"
     };
     for (const auto* key : kFormFields)
     {

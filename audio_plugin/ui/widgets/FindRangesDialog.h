@@ -72,6 +72,7 @@ private:
         bool                   found         { false };
         bool                   detectedTrill { false };
         schemas::PlayableRange newRange;
+        int                    newSoundingOffset { 0 };
         juce::String           currentRangeText;
         juce::String           status;
     };
