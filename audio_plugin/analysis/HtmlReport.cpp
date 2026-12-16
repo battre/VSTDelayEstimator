@@ -1121,6 +1121,21 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
 .filter-count { margin-left: auto; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
 .vel-inline { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: normal; line-height: 1.35; }
 td.num .vel-inline { max-width: 145px; margin-left: auto; }
+tr.overview-subrow td {
+  background: rgba(255, 255, 255, 0.015);
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-size: 12.5px;
+  color: var(--text-dim);
+  border-top: 1px dashed rgba(255, 255, 255, 0.06);
+}
+tr.overview-subrow td.vel-tier-cell {
+  padding-left: 24px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--accent);
+  font-weight: 600;
+}
+tr.overview-subrow td.delay-val { font-size: 13px; color: var(--text); }
 /* Collapsible per-note table */
 details.nested-table {
   margin-top: 8px;
@@ -1694,6 +1709,7 @@ juce::String renderReportScript (
   var hideCsBtn = document.getElementById("btn-hide-cs");
   var countEl = document.getElementById("filter-count");
   var overviewRows = Array.prototype.slice.call(document.querySelectorAll("tr.overview-row"));
+  var overviewSubRows = Array.prototype.slice.call(document.querySelectorAll("tr.overview-subrow"));
   var drillCards = Array.prototype.slice.call(document.querySelectorAll("details[data-drilldown=\"1\"]"));
   var activeType = "all";
   var hideCs = false;
@@ -1713,10 +1729,17 @@ juce::String renderReportScript (
   function applyFilters() {
     var q = searchInput ? searchInput.value.trim().toLowerCase() : "";
     var shown = 0;
+    var parentVisible = {};
     overviewRows.forEach(function(tr) {
       var ok = matchesFilters(tr, q);
       tr.hidden = !ok;
+      var idx = tr.getAttribute("data-row-idx");
+      if (idx !== null) parentVisible[idx] = ok;
       if (ok) shown += 1;
+    });
+    overviewSubRows.forEach(function(sub) {
+      var pIdx = sub.getAttribute("data-parent-idx");
+      sub.hidden = !parentVisible[pIdx];
     });
     drillCards.forEach(function(card) {
       card.hidden = !matchesFilters(card, q);
@@ -2246,7 +2269,8 @@ juce::String buildReportHtml (const project::Project&  project,
         const juce::String dataName = (juce::String::fromUTF8 (r.name.c_str()) + " "
                                        + juce::String::fromUTF8 (r.typeLabel.c_str())).toLowerCase();
 
-        html << "<tr class=\"overview-row\" data-name=\"" << escapeHtml (dataName)
+        html << "<tr class=\"overview-row\" data-row-idx=\"" << i
+             << "\" data-name=\"" << escapeHtml (dataName)
              << "\" data-type=\"" << rowFilterType (r)
              << "\" data-flagged=\"" << (rowIsFlagged (r) ? "1" : "0")
              << "\" data-cs=\"" << (isConSordinoName (r.name) ? "1" : "0") << "\">\n"
@@ -2307,6 +2331,98 @@ juce::String buildReportHtml (const project::Project&  project,
 
         html << "  <td>" << escapeHtmlStd (r.detectorLabel) << "</td>\n"
              << "</tr>\n";
+
+        // For Legato Transition rows with 2+ velocity layers, emit indented
+        // per-velocity-layer sub-rows so Rec. Delay, Median, IQR, SD, N, and
+        // Spread are immediately visible per velocity layer in Delay Overview.
+        if (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack && r.stats.n > 0)
+        {
+            struct VelLayerRow
+            {
+                std::string label;
+                BasicStats  stats;
+                int         outliers { 0 };
+                int         recDelayMs { 0 };
+            };
+            std::vector<VelLayerRow> layers;
+
+            const auto* vzProf = findVelocityZoneProfile (r);
+            if (vzProf != nullptr && vzProf->zones.size() >= 2)
+            {
+                for (const auto& z : vzProf->zones)
+                {
+                    std::vector<double> vals;
+                    int outCnt = 0;
+                    for (const auto& obs : r.observations)
+                    {
+                        if (obs.velocity < z.minVelocity || obs.velocity > z.maxVelocity)
+                            continue;
+                        if (obs.isOutlier)
+                            ++outCnt;
+                        else
+                            vals.push_back (obs.ms);
+                    }
+                    if (vals.empty())
+                        continue;
+                    const auto st = computeBasicStats (vals);
+                    std::string lbl = "v" + std::to_string (z.minVelocity);
+                    if (z.maxVelocity != z.minVelocity)
+                        lbl += "\xe2\x80\x93" + std::to_string (z.maxVelocity);
+                    layers.push_back ({ std::move (lbl), st, outCnt,
+                                        -static_cast<int> (std::lround (st.median)) });
+                }
+            }
+            if (layers.size() < 2 && r.aggregate.perVelocity.size() >= 2)
+            {
+                layers.clear();
+                for (const auto& b : r.aggregate.perVelocity)
+                {
+                    std::vector<double> vals;
+                    int outCnt = 0;
+                    for (const auto& obs : r.observations)
+                    {
+                        if (obs.velocity != b.velocity)
+                            continue;
+                        if (obs.isOutlier)
+                            ++outCnt;
+                        else
+                            vals.push_back (obs.ms);
+                    }
+                    if (vals.empty())
+                        continue;
+                    const auto st = computeBasicStats (vals);
+                    layers.push_back ({ "v" + std::to_string (b.velocity), st, outCnt,
+                                        -static_cast<int> (std::lround (st.median)) });
+                }
+            }
+
+            if (layers.size() >= 2)
+            {
+                for (const auto& lv : layers)
+                {
+                    html << "<tr class=\"overview-subrow\" data-parent-idx=\"" << i << "\">\n"
+                         << "  <td class=\"vel-tier-cell\">&#8627; " << escapeHtmlStd (lv.label) << "</td>\n"
+                         << "  <td></td>\n"
+                         << "  <td></td>\n"
+                         << "  <td class=\"num delay-val\">" << escapeHtml (fmtDelay (lv.recDelayMs)) << "</td>\n"
+                         << "  <td class=\"num\"><span class=\"sub\">&#8212;</span></td>\n"
+                         << "  <td class=\"num\">" << fmt1 (lv.stats.median) << " ms"
+                         << "<span class=\"sub\">p10&#8211;p90: " << fmt1 (lv.stats.p10)
+                         << "&#8211;" << fmt1 (lv.stats.p90) << "</span></td>\n"
+                         << "  <td class=\"num\">" << fmt1 (lv.stats.iqr()) << " ms"
+                         << "<span class=\"sub\">" << fmt1 (lv.stats.q1)
+                         << "&#8211;" << fmt1 (lv.stats.q3) << "</span></td>\n"
+                         << "  <td class=\"num\">&#177;" << fmt1 (lv.stats.sd) << " ms</td>\n"
+                         << "  <td class=\"num\">" << lv.stats.n;
+                    if (lv.outliers > 0)
+                        html << "<span class=\"badge badge-out\">+" << lv.outliers << " out</span>";
+                    html << "</td>\n"
+                         << "  <td>" << consistencyBadge (lv.stats.iqr(), false, 0.0) << "</td>\n"
+                         << "  <td></td>\n"
+                         << "</tr>\n";
+                }
+            }
+        }
     }
     html << "</tbody>\n</table>\n</div>\n";
 
