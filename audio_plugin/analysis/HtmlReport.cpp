@@ -509,20 +509,127 @@ void finalizeRow (ArticulationReportRow& row)
     }
 }
 
+struct OverviewVelLayer
+{
+    std::string label;
+    BasicStats  stats;
+    int         outliers   { 0 };
+    int         recDelayMs { 0 };
+};
+
+/** Collect per-velocity-layer stats for a Legato Transition row (2+ layers). */
+std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
+    const ArticulationReportRow&        r,
+    const measure::VelocityZoneProfile* vzProf)
+{
+    std::vector<OverviewVelLayer> layers;
+    if (r.type != schemas::ArticulationType::Legato || r.isLegatoAttack || r.stats.n <= 0)
+        return layers;
+
+    if (vzProf != nullptr && vzProf->zones.size() >= 2)
+    {
+        for (const auto& z : vzProf->zones)
+        {
+            std::vector<double> vals;
+            int outCnt = 0;
+            for (const auto& obs : r.observations)
+            {
+                if (obs.velocity < z.minVelocity || obs.velocity > z.maxVelocity)
+                    continue;
+                if (obs.isOutlier)
+                    ++outCnt;
+                else
+                    vals.push_back (obs.ms);
+            }
+            if (vals.empty())
+                continue;
+            const auto st = computeBasicStats (vals);
+            std::string lbl = "v" + std::to_string (z.minVelocity);
+            if (z.maxVelocity != z.minVelocity)
+                lbl += "\xe2\x80\x93" + std::to_string (z.maxVelocity);
+            layers.push_back ({ std::move (lbl), st, outCnt,
+                                -static_cast<int> (std::lround (st.median)) });
+        }
+    }
+
+    if (layers.size() < 2 && r.aggregate.perVelocity.size() >= 2)
+    {
+        layers.clear();
+        for (const auto& b : r.aggregate.perVelocity)
+        {
+            std::vector<double> vals;
+            int outCnt = 0;
+            for (const auto& obs : r.observations)
+            {
+                if (obs.velocity != b.velocity)
+                    continue;
+                if (obs.isOutlier)
+                    ++outCnt;
+                else
+                    vals.push_back (obs.ms);
+            }
+            if (vals.empty())
+                continue;
+            const auto st = computeBasicStats (vals);
+            layers.push_back ({ "v" + std::to_string (b.velocity), st, outCnt,
+                                -static_cast<int> (std::lround (st.median)) });
+        }
+    }
+
+    if (layers.size() < 2)
+        layers.clear();
+    return layers;
+}
+
 /** Render an inline SVG forest / range plot comparing all articulation rows. */
-juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& rows)
+template <typename FindVzFn>
+juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& rows,
+                                      FindVzFn&& findVz)
 {
     if (rows.empty())
         return {};
 
-    double maxMs = 50.0;
-    for (const auto& r : rows)
+    struct PlotRow
     {
-        if (r.stats.n <= 0)
+        bool               isSub       { false };
+        std::size_t        parentIndex { 0 };
+        juce::String       label;
+        BasicStats         stats;
+        std::optional<int> chosenDelayMs;
+        int                headlineDelayMs { 0 };
+    };
+
+    std::vector<PlotRow> plotRows;
+    plotRows.reserve (rows.size());
+    for (std::size_t i = 0; i < rows.size(); ++i)
+    {
+        const auto& r = rows[i];
+        juce::String label = juce::String::fromUTF8 (r.name.c_str());
+        if (r.type == schemas::ArticulationType::Legato)
+            label += r.isLegatoAttack ? " (Attack)" : " (Trans.)";
+        if (label.length() > 30)
+            label = label.substring (0, 29) + juce::String::fromUTF8 ("\xe2\x80\xa6");
+
+        plotRows.push_back ({ false, i, label, r.stats, r.chosenDelayMs,
+                              r.chosenDelayMs.value_or (r.recommendation.recommendedTrackDelayMs) });
+
+        const auto layers = collectLegatoVelocityLayers (r, findVz (r));
+        for (const auto& lv : layers)
+        {
+            const juce::String subLabel = juce::String::fromUTF8 ("\xe2\x86\xb3 ")
+                                        + juce::String::fromUTF8 (lv.label.c_str());
+            plotRows.push_back ({ true, i, subLabel, lv.stats, std::nullopt, lv.recDelayMs });
+        }
+    }
+
+    double maxMs = 50.0;
+    for (const auto& pr : plotRows)
+    {
+        if (pr.stats.n <= 0)
             continue;
-        maxMs = std::max (maxMs, r.stats.p90);
-        if (r.chosenDelayMs.has_value())
-            maxMs = std::max (maxMs, static_cast<double> (std::abs (*r.chosenDelayMs)));
+        maxMs = std::max (maxMs, pr.stats.p90);
+        if (pr.chosenDelayMs.has_value())
+            maxMs = std::max (maxMs, static_cast<double> (std::abs (*pr.chosenDelayMs)));
     }
     // Round axis ceiling up to a clean multiple of 25 or 50 ms.
     const double step = (maxMs <= 150.0) ? 25.0 : 50.0;
@@ -532,10 +639,15 @@ juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& 
     const int rightPad = 90;
     const int topPad   = 26;
     const int rowH     = 28;
+    const int subRowH  = 22;
     const int botPad   = 32;
     const int width    = 860;
     const int plotW    = width - leftPad - rightPad;
-    const int height   = topPad + static_cast<int> (rows.size()) * rowH + botPad;
+
+    int totalRowsH = 0;
+    for (const auto& pr : plotRows)
+        totalRowsH += pr.isSub ? subRowH : rowH;
+    const int height = topPad + totalRowsH + botPad;
 
     auto xFor = [&] (double ms)
     {
@@ -560,35 +672,30 @@ juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& 
     }
 
     // Rows
-    for (std::size_t i = 0; i < rows.size(); ++i)
+    int cursorY = topPad;
+    for (const auto& pr : plotRows)
     {
-        const auto& r  = rows[i];
-        const double y = static_cast<double> (topPad) + (static_cast<double> (i) + 0.5) * static_cast<double> (rowH);
+        const int    h = pr.isSub ? subRowH : rowH;
+        const double y = static_cast<double> (cursorY) + 0.5 * static_cast<double> (h);
 
-        if (i % 2 == 1)
+        if (pr.parentIndex % 2 == 1)
         {
-            svg << "  <rect x=\"0\" y=\"" << fmt1 (y - static_cast<double> (rowH) * 0.5)
-                << "\" width=\"" << width << "\" height=\"" << rowH
+            svg << "  <rect x=\"0\" y=\"" << cursorY
+                << "\" width=\"" << width << "\" height=\"" << h
                 << "\" class=\"row-stripe\"/>\n";
         }
 
-        juce::String label = juce::String::fromUTF8 (r.name.c_str());
-        if (r.type == schemas::ArticulationType::Legato)
-            label += r.isLegatoAttack ? " (Attack)" : " (Trans.)";
-        if (label.length() > 30)
-            label = label.substring (0, 29) + juce::String::fromUTF8 ("\xe2\x80\xa6");
+        svg << "  <text x=\"" << (leftPad - 10) << "\" y=\"" << fmt1 (y + (pr.isSub ? 3.5 : 4.0))
+            << "\" text-anchor=\"end\" class=\"" << (pr.isSub ? "row-label-sub" : "row-label") << "\">"
+            << escapeHtml (pr.label) << "</text>\n";
 
-        svg << "  <text x=\"" << (leftPad - 10) << "\" y=\"" << fmt1 (y + 4.0)
-            << "\" text-anchor=\"end\" class=\"row-label\">"
-            << escapeHtml (label) << "</text>\n";
-
-        if (r.stats.n > 0)
+        if (pr.stats.n > 0)
         {
-            const double xP10 = xFor (r.stats.p10);
-            const double xP90 = xFor (r.stats.p90);
-            const double xQ1  = xFor (r.stats.q1);
-            const double xQ3  = xFor (r.stats.q3);
-            const double xMed = xFor (r.stats.median);
+            const double xP10 = xFor (pr.stats.p10);
+            const double xP90 = xFor (pr.stats.p90);
+            const double xQ1  = xFor (pr.stats.q1);
+            const double xQ3  = xFor (pr.stats.q3);
+            const double xMed = xFor (pr.stats.median);
 
             // p10..p90 whisker
             svg << "  <line x1=\"" << fmt1 (xP10) << "\" y1=\"" << fmt1 (y)
@@ -596,16 +703,18 @@ juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& 
                 << "\" class=\"whisker\"/>\n";
             // IQR box
             const double boxW = std::max (2.0, xQ3 - xQ1);
-            svg << "  <rect x=\"" << fmt1 (xQ1) << "\" y=\"" << fmt1 (y - 6.0)
-                << "\" width=\"" << fmt1 (boxW) << "\" height=\"12\" rx=\"2\" class=\"iqr-box\"/>\n";
+            const double boxH = pr.isSub ? 9.0 : 12.0;
+            svg << "  <rect x=\"" << fmt1 (xQ1) << "\" y=\"" << fmt1 (y - 0.5 * boxH)
+                << "\" width=\"" << fmt1 (boxW) << "\" height=\"" << fmt1 (boxH)
+                << "\" rx=\"2\" class=\"" << (pr.isSub ? "iqr-box-sub" : "iqr-box") << "\"/>\n";
             // Median dot
             svg << "  <circle cx=\"" << fmt1 (xMed) << "\" cy=\"" << fmt1 (y)
-                << "\" r=\"4\" class=\"median-dot\"/>\n";
+                << "\" r=\"" << (pr.isSub ? "3.2" : "4") << "\" class=\"median-dot\"/>\n";
 
             // Chosen delay diamond (if set)
-            if (r.chosenDelayMs.has_value())
+            if (pr.chosenDelayMs.has_value())
             {
-                const double xCh = xFor (static_cast<double> (std::abs (*r.chosenDelayMs)));
+                const double xCh = xFor (static_cast<double> (std::abs (*pr.chosenDelayMs)));
                 svg << "  <polygon points=\""
                     << fmt1 (xCh) << "," << fmt1 (y - 6.0) << " "
                     << fmt1 (xCh + 5.5) << "," << fmt1 (y) << " "
@@ -614,10 +723,12 @@ juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& 
                     << "\" class=\"chosen-diamond\"/>\n";
             }
 
-            const int headline = r.chosenDelayMs.value_or (r.recommendation.recommendedTrackDelayMs);
-            svg << "  <text x=\"" << (width - rightPad + 10) << "\" y=\"" << fmt1 (y + 4.0)
-                << "\" class=\"val-label\">" << escapeHtml (fmtDelay (headline)) << "</text>\n";
+            svg << "  <text x=\"" << (width - rightPad + 10) << "\" y=\"" << fmt1 (y + (pr.isSub ? 3.5 : 4.0))
+                << "\" class=\"" << (pr.isSub ? "val-label-sub" : "val-label") << "\">"
+                << escapeHtml (fmtDelay (pr.headlineDelayMs)) << "</text>\n";
         }
+
+        cursorY += h;
     }
 
     // Legend
@@ -1157,9 +1268,12 @@ details.nested-table > table { border-top: 1px solid var(--border); }
 .row-stripe { fill: rgba(255, 255, 255, 0.025); }
 .axis-text { fill: var(--text-dim); font-size: 11px; }
 .row-label { fill: var(--text); font-size: 12px; font-weight: 500; }
+.row-label-sub { fill: var(--accent); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
 .val-label { fill: var(--text); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+.val-label-sub { fill: var(--text-dim); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
 .whisker { stroke: var(--text-dim); stroke-width: 1.5; }
 .iqr-box { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.5; }
+.iqr-box-sub { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.2; opacity: 0.85; }
 .iqr-bar { stroke: var(--accent); stroke-width: 2.5; opacity: 0.65; }
 .trend-line { stroke: var(--accent); stroke-width: 2; }
 .median-dot { fill: var(--accent); }
@@ -2335,93 +2449,29 @@ juce::String buildReportHtml (const project::Project&  project,
         // For Legato Transition rows with 2+ velocity layers, emit indented
         // per-velocity-layer sub-rows so Rec. Delay, Median, IQR, SD, N, and
         // Spread are immediately visible per velocity layer in Delay Overview.
-        if (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack && r.stats.n > 0)
+        const auto layers = collectLegatoVelocityLayers (r, findVelocityZoneProfile (r));
+        for (const auto& lv : layers)
         {
-            struct VelLayerRow
-            {
-                std::string label;
-                BasicStats  stats;
-                int         outliers { 0 };
-                int         recDelayMs { 0 };
-            };
-            std::vector<VelLayerRow> layers;
-
-            const auto* vzProf = findVelocityZoneProfile (r);
-            if (vzProf != nullptr && vzProf->zones.size() >= 2)
-            {
-                for (const auto& z : vzProf->zones)
-                {
-                    std::vector<double> vals;
-                    int outCnt = 0;
-                    for (const auto& obs : r.observations)
-                    {
-                        if (obs.velocity < z.minVelocity || obs.velocity > z.maxVelocity)
-                            continue;
-                        if (obs.isOutlier)
-                            ++outCnt;
-                        else
-                            vals.push_back (obs.ms);
-                    }
-                    if (vals.empty())
-                        continue;
-                    const auto st = computeBasicStats (vals);
-                    std::string lbl = "v" + std::to_string (z.minVelocity);
-                    if (z.maxVelocity != z.minVelocity)
-                        lbl += "\xe2\x80\x93" + std::to_string (z.maxVelocity);
-                    layers.push_back ({ std::move (lbl), st, outCnt,
-                                        -static_cast<int> (std::lround (st.median)) });
-                }
-            }
-            if (layers.size() < 2 && r.aggregate.perVelocity.size() >= 2)
-            {
-                layers.clear();
-                for (const auto& b : r.aggregate.perVelocity)
-                {
-                    std::vector<double> vals;
-                    int outCnt = 0;
-                    for (const auto& obs : r.observations)
-                    {
-                        if (obs.velocity != b.velocity)
-                            continue;
-                        if (obs.isOutlier)
-                            ++outCnt;
-                        else
-                            vals.push_back (obs.ms);
-                    }
-                    if (vals.empty())
-                        continue;
-                    const auto st = computeBasicStats (vals);
-                    layers.push_back ({ "v" + std::to_string (b.velocity), st, outCnt,
-                                        -static_cast<int> (std::lround (st.median)) });
-                }
-            }
-
-            if (layers.size() >= 2)
-            {
-                for (const auto& lv : layers)
-                {
-                    html << "<tr class=\"overview-subrow\" data-parent-idx=\"" << i << "\">\n"
-                         << "  <td class=\"vel-tier-cell\">&#8627; " << escapeHtmlStd (lv.label) << "</td>\n"
-                         << "  <td></td>\n"
-                         << "  <td></td>\n"
-                         << "  <td class=\"num delay-val\">" << escapeHtml (fmtDelay (lv.recDelayMs)) << "</td>\n"
-                         << "  <td class=\"num\"><span class=\"sub\">&#8212;</span></td>\n"
-                         << "  <td class=\"num\">" << fmt1 (lv.stats.median) << " ms"
-                         << "<span class=\"sub\">p10&#8211;p90: " << fmt1 (lv.stats.p10)
-                         << "&#8211;" << fmt1 (lv.stats.p90) << "</span></td>\n"
-                         << "  <td class=\"num\">" << fmt1 (lv.stats.iqr()) << " ms"
-                         << "<span class=\"sub\">" << fmt1 (lv.stats.q1)
-                         << "&#8211;" << fmt1 (lv.stats.q3) << "</span></td>\n"
-                         << "  <td class=\"num\">&#177;" << fmt1 (lv.stats.sd) << " ms</td>\n"
-                         << "  <td class=\"num\">" << lv.stats.n;
-                    if (lv.outliers > 0)
-                        html << "<span class=\"badge badge-out\">+" << lv.outliers << " out</span>";
-                    html << "</td>\n"
-                         << "  <td>" << consistencyBadge (lv.stats.iqr(), false, 0.0) << "</td>\n"
-                         << "  <td></td>\n"
-                         << "</tr>\n";
-                }
-            }
+            html << "<tr class=\"overview-subrow\" data-parent-idx=\"" << i << "\">\n"
+                 << "  <td class=\"vel-tier-cell\">&#8627; " << escapeHtmlStd (lv.label) << "</td>\n"
+                 << "  <td></td>\n"
+                 << "  <td></td>\n"
+                 << "  <td class=\"num delay-val\">" << escapeHtml (fmtDelay (lv.recDelayMs)) << "</td>\n"
+                 << "  <td class=\"num\"><span class=\"sub\">&#8212;</span></td>\n"
+                 << "  <td class=\"num\">" << fmt1 (lv.stats.median) << " ms"
+                 << "<span class=\"sub\">p10&#8211;p90: " << fmt1 (lv.stats.p10)
+                 << "&#8211;" << fmt1 (lv.stats.p90) << "</span></td>\n"
+                 << "  <td class=\"num\">" << fmt1 (lv.stats.iqr()) << " ms"
+                 << "<span class=\"sub\">" << fmt1 (lv.stats.q1)
+                 << "&#8211;" << fmt1 (lv.stats.q3) << "</span></td>\n"
+                 << "  <td class=\"num\">&#177;" << fmt1 (lv.stats.sd) << " ms</td>\n"
+                 << "  <td class=\"num\">" << lv.stats.n;
+            if (lv.outliers > 0)
+                html << "<span class=\"badge badge-out\">+" << lv.outliers << " out</span>";
+            html << "</td>\n"
+                 << "  <td>" << consistencyBadge (lv.stats.iqr(), false, 0.0) << "</td>\n"
+                 << "  <td></td>\n"
+                 << "</tr>\n";
         }
     }
     html << "</tbody>\n</table>\n</div>\n";
@@ -2431,7 +2481,7 @@ juce::String buildReportHtml (const project::Project&  project,
     {
         html << "<h2>Visual Comparison</h2>\n"
              << "<div class=\"panel\">\n"
-             << renderOverviewForestSvg (rows)
+             << renderOverviewForestSvg (rows, findVelocityZoneProfile)
              << "</div>\n";
     }
 
