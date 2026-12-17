@@ -125,6 +125,19 @@ GUI's **Capture Sprint**:
 
   Optional flags: `--dry-run`, `--partial-only`, `--outdated-only`,
   `--min-age-min N`, and `-y` / `--yes`.
+- **Deleting recorded `.wav` samples (`scripts/delete_samples.py`)** —
+  removes `.wav` files under `runs/<run_id>/audio/` across one or more batch,
+  project, or run directories after a per-run summary and confirmation prompt,
+  while preserving `features/`, `manifest.yaml`, `velocity_zones.yaml`,
+  `report.html`, `latest_summary.yaml`, and `master_report.html` so reports
+  can still be viewed and regenerated (`vstdelayest-cli report` and
+  `reanalyze` without `--force`):
+
+  ```bash
+  python3 scripts/delete_samples.py /path/to/batch-1 /path/to/batch-2
+  ```
+
+  Optional flags: `--dry-run`, `--min-age-min N` (default `10`), and `-y` / `--yes`.
 - **Bundled LLM Skill** — [`skills/batch-measurement/SKILL.md`](skills/batch-measurement/SKILL.md)
   guides an AI coding assistant through local library discovery, 4-tier
   prioritization, `batch_plan.yaml` generation, and a 1-page Morning QA
@@ -380,7 +393,8 @@ pipeline glue end-to-end.
   multi-library batch setup and Morning QA briefings.
 - `scripts/` — helper scripts (`export_html_reports.py` for shareable
   HTML-only report bundles, `cleanup_runs.py` for removing partial or outdated
-  run folders).
+  run folders, `delete_samples.py` for freeing disk space by removing `.wav`
+  recordings while keeping features and reports).
 - `test/` — GoogleTest suite, mirroring the `audio_plugin/` subdirectory
   structure.
 - `cmake/` — CompilerWarnings + CPM bootstrap.
