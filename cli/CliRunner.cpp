@@ -1834,11 +1834,21 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
                                   : static_cast<double> (args.timeoutMin.value_or (plan.defaultTimeoutMin)) * 60.0;
     const int timeoutMs = std::max (100, static_cast<int> (std::lround (timeoutSec * 1000.0)));
 
+    struct BatchFailure
+    {
+        std::string id;
+        std::string instrument;
+        std::string error;
+        double      durationSec { 0.0 };
+        bool        timedOut    { false };
+    };
+
     int ranDone      = 0;
     int ranFailed    = 0;
     int skippedDone  = 0;
     int skippedOther = 0;
     int needsPrep    = 0;
+    std::vector<BatchFailure> failures;
 
     for (auto& inst : plan.instruments)
     {
@@ -1921,6 +1931,7 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
             inst.lastError = "Failed to spawn child process: " + cliBin.toStdString();
             schemas::saveBatchPlan (planFile, plan);
             err << "[run-batch] Failed to start child for '" << inst.id << "'.\n";
+            failures.push_back ({ inst.id, inst.instrument, inst.lastError, durSec, false });
             ++ranFailed;
             continue;
         }
@@ -1942,6 +1953,7 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
             }
             schemas::saveBatchPlan (planFile, plan);
             err << "[run-batch] '" << inst.id << "': " << inst.lastError << "\n";
+            failures.push_back ({ inst.id, inst.instrument, inst.lastError, durSec, true });
             ++ranFailed;
             continue;
         }
@@ -2005,6 +2017,7 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
 
             schemas::saveBatchPlan (planFile, plan);
             err << "[run-batch] Failed '" << inst.id << "': " << inst.lastError << "\n";
+            failures.push_back ({ inst.id, inst.instrument, inst.lastError, durSec, false });
             ++ranFailed;
         }
     }
@@ -2041,6 +2054,26 @@ int runBatch (const CliArgs& args, std::ostream& out, std::ostream& err)
             err << "[run-batch] Warning: failed to generate master_report.html: "
                 << e.what() << "\n";
         }
+    }
+
+    if (! failures.empty())
+    {
+        out << "\nFailures:\n";
+        for (const auto& f : failures)
+        {
+            out << "  - " << f.id;
+            if (! f.instrument.empty() && f.instrument != f.id)
+                out << " (" << f.instrument << ")";
+            out << " [" << std::fixed << std::setprecision (1) << f.durationSec << "s]: "
+                << f.error << "\n";
+            if (f.timedOut)
+            {
+                out << "      Hint: increase --timeout-min or switch this instrument to a lighter "
+                       "sampling_profile (e.g. balanced) in "
+                    << planFile.getFileName().toStdString() << "\n";
+            }
+        }
+        out << "  Re-run failed instrument(s) with: --retry-failed\n";
     }
 
     return ranFailed == 0 ? 0 : 1;

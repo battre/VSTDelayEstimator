@@ -626,6 +626,18 @@ TEST (CliRunner, RunBatchOrchestrationResumabilityAndWatchdog)
                             out1, err1);
     EXPECT_NE (rc1, 0);  // fail_once + hang_item failed
 
+    // Summary must list each failure with its reason + actionable timeout hint.
+    const std::string out1Str = out1.str();
+    const auto failPos = out1Str.find ("\nFailures:\n");
+    ASSERT_NE (failPos, std::string::npos);
+    const std::string failBlock = out1Str.substr (failPos);
+    EXPECT_NE (failBlock.find ("fail_once"), std::string::npos);
+    EXPECT_NE (failBlock.find ("Simulated plugin crash"), std::string::npos);
+    EXPECT_NE (failBlock.find ("hang_item"), std::string::npos);
+    EXPECT_NE (failBlock.find ("Timed out"), std::string::npos);
+    EXPECT_NE (failBlock.find ("Hint: increase --timeout-min"), std::string::npos);
+    EXPECT_NE (failBlock.find ("--retry-failed"), std::string::npos);
+
     const auto afterPass1 = loadBatchPlan (planFile);
     ASSERT_EQ (afterPass1.instruments.size(), 6u);
     EXPECT_EQ (afterPass1.instruments[0].status, BatchItemStatus::Done);       // untouched
@@ -646,6 +658,7 @@ TEST (CliRunner, RunBatchOrchestrationResumabilityAndWatchdog)
                               "--cli-bin", mockBin.getFullPathName().toStdString() },
                             out2, err2);
     EXPECT_EQ (rc2, 0);
+    EXPECT_EQ (out2.str().find ("\nFailures:\n"), std::string::npos);
 
     const auto afterPass2 = loadBatchPlan (planFile);
     EXPECT_EQ (afterPass2.instruments[3].status, BatchItemStatus::Done);       // fail_once recovered
