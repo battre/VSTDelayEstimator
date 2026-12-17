@@ -112,6 +112,19 @@ GUI's **Capture Sprint**:
   older unlinked run reports), `--no-index` (skip `index.html`), and
   `--keep-paths` (copy HTML verbatim without stripping local path prefixes).
   Requires only Python 3's standard library.
+- **Cleaning up partial or outdated runs (`scripts/cleanup_runs.py`)** —
+  scans one or more batch or project directories, identifies the active run
+  referenced by `master_report.html` / `batch_plan.yaml` / `latest_summary.yaml`,
+  prints a concise per-run summary (reason, file count, size), and asks for
+  confirmation before deleting leftover partial or superseded run folders
+  (skipping runs modified in the last 10 minutes by default):
+
+  ```bash
+  python3 scripts/cleanup_runs.py /path/to/batch-1 /path/to/batch-2
+  ```
+
+  Optional flags: `--dry-run`, `--partial-only`, `--outdated-only`,
+  `--min-age-min N`, and `-y` / `--yes`.
 - **Bundled LLM Skill** — [`skills/batch-measurement/SKILL.md`](skills/batch-measurement/SKILL.md)
   guides an AI coding assistant through local library discovery, 4-tier
   prioritization, `batch_plan.yaml` generation, and a 1-page Morning QA
@@ -365,8 +378,9 @@ pipeline glue end-to-end.
   `StandaloneApp`.
 - `skills/batch-measurement/` — repo-bundled LLM skill (`SKILL.md`) for
   multi-library batch setup and Morning QA briefings.
-- `scripts/` — helper scripts (including `export_html_reports.py` for
-  exporting shareable HTML-only report bundles).
+- `scripts/` — helper scripts (`export_html_reports.py` for shareable
+  HTML-only report bundles, `cleanup_runs.py` for removing partial or outdated
+  run folders).
 - `test/` — GoogleTest suite, mirroring the `audio_plugin/` subdirectory
   structure.
 - `cmake/` — CompilerWarnings + CPM bootstrap.
