@@ -38,6 +38,7 @@ add_executable(VSTDelayEstimatorTest
   BatchPlanTest.cpp
   VstPresetLoaderTest.cpp
   KontaktNkiLoaderTest.cpp
+  OpusPresetLoaderTest.cpp
   CaptureSprintTest.cpp
   MasterReportTest.cpp
 )

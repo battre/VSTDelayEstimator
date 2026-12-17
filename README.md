@@ -83,9 +83,11 @@ GUI's **Capture Sprint**:
   velocity-zone step-charts, and live **Search / Type / Hide CS** filters.
 - **Patch loaders** — supports previously saved project patches
   (`saved_patch`, i.e. `plugin.yaml` + `patch.yaml`), Steinberg
-  **`.vstpreset`** files (`vstpreset`), and Kontakt patches
+  **`.vstpreset`** files (`vstpreset`), Kontakt patches
   (`kontakt_nki_dnd`: automated macOS drag-and-drop for `.nki` / `.nkm`, and
-  headless `PCHK` loading for `.nksn` / `.nksf`).
+  headless `PCHK` loading for `.nksn` / `.nksf`), and **EastWest Opus `.oib`**
+  instruments (`opus_oib`: 100% headless GZIP/JSON wrapping with automatic
+  built-in reverb bypass unless `disable_reverb: false`).
 - **One-Window Capture Sprint** — for engines without portable preset loading
   or patches needing custom UI tweaks (`loader: needs_manual_prep`), open the
   Standalone app and click **`WelcomePage` → `Capture Sprint…`**. Load your

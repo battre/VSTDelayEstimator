@@ -94,6 +94,7 @@ const char* toString (BatchLoaderType t) noexcept
         case BatchLoaderType::SavedPatch:      return "saved_patch";
         case BatchLoaderType::VstPreset:       return "vstpreset";
         case BatchLoaderType::KontaktNkiDnd:   return "kontakt_nki_dnd";
+        case BatchLoaderType::OpusOib:         return "opus_oib";
         case BatchLoaderType::NeedsManualPrep: return "needs_manual_prep";
     }
     return "saved_patch";
@@ -104,6 +105,7 @@ std::optional<BatchLoaderType> batchLoaderTypeFromString (const std::string& s) 
     if (s == "saved_patch")       return BatchLoaderType::SavedPatch;
     if (s == "vstpreset")         return BatchLoaderType::VstPreset;
     if (s == "kontakt_nki_dnd")   return BatchLoaderType::KontaktNkiDnd;
+    if (s == "opus_oib")          return BatchLoaderType::OpusOib;
     if (s == "needs_manual_prep") return BatchLoaderType::NeedsManualPrep;
     return std::nullopt;
 }
@@ -821,6 +823,7 @@ Node convert<BatchInstrument>::encode (const BatchInstrument& rhs)
 
     node["loader"] = std::string (vstdelayest::schemas::toString (rhs.loader));
     if (! rhs.patchPath.empty())         node["patch_path"]     = rhs.patchPath;
+    if (! rhs.disableReverb)             node["disable_reverb"] = false;
     if (! rhs.expressionMapPath.empty()) node["expression_map"] = rhs.expressionMapPath;
 
     if (! rhs.articulationInclude.empty())
@@ -925,6 +928,7 @@ bool convert<BatchInstrument>::decode (const Node& node, BatchInstrument& rhs)
     }
 
     if (const auto n = present ("patch_path"))     rhs.patchPath         = n.as<std::string>();
+    if (const auto n = present ("disable_reverb")) rhs.disableReverb     = n.as<bool>();
     if (const auto n = present ("expression_map")) rhs.expressionMapPath = n.as<std::string>();
 
     if (const auto inc = present ("articulation_include"))

@@ -48,6 +48,7 @@
 #include "../audio_plugin/hosting/HostedPluginManager.h"
 #include "../audio_plugin/hosting/KontaktNkiLoader.h"
 #include "../audio_plugin/hosting/NksPresetLoader.h"
+#include "../audio_plugin/hosting/OpusPresetLoader.h"
 #include "../audio_plugin/hosting/VstPresetLoader.h"
 #include "../audio_plugin/io/ExpressionMapIO.h"
 #include "../audio_plugin/io/YamlIO.h"
@@ -1119,6 +1120,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                 return 0;
             case schemas::BatchLoaderType::VstPreset:
             case schemas::BatchLoaderType::KontaktNkiDnd:
+            case schemas::BatchLoaderType::OpusOib:
             case schemas::BatchLoaderType::SavedPatch:
                 break;
         }
@@ -1428,6 +1430,87 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
         }
 
         restore.patchApplied = true;
+    }
+    else if (batchInst != nullptr && batchInst->loader == schemas::BatchLoaderType::OpusOib)
+    {
+        if (batchInst->patchPath.empty())
+        {
+            const std::string msg = "Loader 'opus_oib' requires patch_path pointing to an Opus .oib file.";
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        const auto oibFile = resolveRelativePath (batchInst->patchPath, planDir);
+        hosting::VstPresetData presetData;
+        hosting::OpusOibOptions oibOpts;
+        oibOpts.disableReverb = batchInst->disableReverb;
+        hosting::OpusOibInfo oibInfo;
+        std::string oibErr;
+        if (! hosting::loadOpusOibFile (oibFile, presetData, oibErr, oibOpts, &oibInfo))
+        {
+            const std::string msg = "Failed to load Opus .oib: " + oibErr;
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        out << "[run-one] Loading plugin for Opus .oib '"
+            << oibFile.getFileName().toStdString() << "'...\n";
+
+        if (proj->hasPlugin())
+        {
+            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
+        }
+        else if (! batchInst->pluginPath.empty())
+        {
+            juce::PluginDescription desc;
+            desc.name             = juce::String (batchInst->pluginName.empty()
+                                                      ? std::string ("Opus")
+                                                      : batchInst->pluginName);
+            desc.pluginFormatName = juce::String (batchInst->pluginFormat.empty()
+                                                      ? std::string ("VST3")
+                                                      : batchInst->pluginFormat);
+            desc.fileOrIdentifier = juce::String (batchInst->pluginPath);
+            restore.description   = desc;
+            restore.pluginId      = manager.loadPlugin (desc);
+            restore.pluginLoaded  = (restore.pluginId != 0);
+            if (! restore.pluginLoaded)
+                restore.errorMessage = "manager.loadPlugin returned 0 for " + desc.fileOrIdentifier;
+        }
+        else
+        {
+            restore.errorMessage =
+                "Loader 'opus_oib' requires plugin_path or an existing project plugin.yaml.";
+        }
+
+        if (! restore.pluginLoaded || restore.pluginId == 0)
+        {
+            const std::string msg = "Plugin load failed: " + restore.errorMessage.toStdString();
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        auto* instance = manager.getPluginInstance (restore.pluginId);
+        std::string applyErr;
+        if (instance == nullptr
+            || ! hosting::applyVstPresetToPlugin (*instance, presetData, applyErr))
+        {
+            manager.unloadPlugin (restore.pluginId);
+            const std::string msg = "Failed to apply Opus .oib state: "
+                                    + (applyErr.empty() ? std::string ("plugin instance unavailable") : applyErr);
+            err << "[run-one] Error: " << msg << "\n";
+            writeFailureSummary (projectDir, batchInst, elapsedSec(), msg);
+            return 1;
+        }
+
+        restore.patchApplied = true;
+        out << "[run-one] Loaded plugin '" << restore.description.name.toStdString()
+            << "' and applied Opus .oib '" << oibFile.getFileName().toStdString() << "'";
+        if (oibOpts.disableReverb && oibInfo.reverbNodesDisabled > 0)
+            out << " (disabled " << oibInfo.reverbNodesDisabled << " reverb node(s))";
+        out << ".\n";
     }
     else
     {

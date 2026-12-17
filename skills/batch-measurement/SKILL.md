@@ -59,7 +59,8 @@ Group discovered instruments into four tiers so the user gets immediate value fr
   - `loader: vstpreset` — Steinberg `.vstpreset` file (restores VST3 component + controller state directly).
   - `loader: kontakt_nki_dnd` with `.nksn` or `.nksf` — headless `PCHK` NKS preset loading (no UI interaction required).
   - `loader: kontakt_nki_dnd` with default `.nki` / `.nkm` — automated macOS drag-and-drop into Kontakt when no custom UI tweaks are needed.
-- **Manual-Prep (`loader: needs_manual_prep`, `status: needs_prep`):** Engines without portable preset loading or patches requiring custom in-UI setup (e.g., SINE Player, Spitfire Dedicated / Albion, EastWest Opus, VSL Synchron Player, or Kontakt patches needing custom mic/purging/legato settings). These are captured rapidly in one sitting via the GUI **Capture Sprint**.
+  - `loader: opus_oib` — headless EastWest Opus `.oib` loading (wraps the `.oib` `Instrument` JSON into an Opus `Performance` VST3 state and bypasses built-in reverb by default; set `disable_reverb: false` to keep it).
+- **Manual-Prep (`loader: needs_manual_prep`, `status: needs_prep`):** Engines without portable preset loading or patches requiring custom in-UI setup (e.g., SINE Player, Spitfire Dedicated / Albion, VSL Synchron Player, or Kontakt/Opus patches needing custom mic/purging/legato settings). These are captured rapidly in one sitting via the GUI **Capture Sprint**.
 
 #### Prep Time + Overnight Run ETA Guide
 
@@ -100,8 +101,10 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
   - `saved_patch` — uses existing `<project_dir>/plugin.yaml` + `patch.yaml`.
   - `vstpreset` — loads a Steinberg `.vstpreset` from `patch_path`.
   - `kontakt_nki_dnd` — loads `.nksn`/`.nksf` headlessly via `PCHK`, or `.nki`/`.nkm` via Kontakt drag-and-drop.
+  - `opus_oib` — loads an EastWest Opus `.oib` instrument headlessly by wrapping its GZIP JSON into an Opus `Performance` VST3 state (automatically disables built-in reverb sends/inserts/FX bus unless `disable_reverb: false`).
   - `needs_manual_prep` — skipped by `run-batch` until captured in **Capture Sprint** (which converts it to `saved_patch` + `pending`).
-- `patch_path` (`string`): Path to `.vstpreset`, `.nki`/`.nkm`/`.nksn`/`.nksf`, or saved patch YAML.
+- `patch_path` (`string`): Path to `.vstpreset`, `.nki`/`.nkm`/`.nksn`/`.nksf`, `.oib`, or saved patch YAML.
+- `disable_reverb` (`bool`, default `true`): For loaders that support it (`opus_oib`), bypasses built-in reverb so long hall tails do not smear measurements.
 - `expression_map` (`string`): Path to a Cubase `.expressionmap` or Logic Pro `.plist` file.
 - `articulation_include` (`list<string>`, optional): Case-insensitive substring or `*`/`?` glob include filter.
 - `articulation_exclude` (`list<string>`, optional): Case-insensitive substring or `*`/`?` glob exclude filter.

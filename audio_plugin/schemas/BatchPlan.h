@@ -35,6 +35,7 @@ enum class BatchLoaderType
     SavedPatch,       ///< "saved_patch" — existing project plugin.yaml + patch.yaml
     VstPreset,        ///< "vstpreset" — Steinberg .vstpreset file (Phase 2)
     KontaktNkiDnd,    ///< "kontakt_nki_dnd" — Kontakt .nki drag-and-drop (Phase 3)
+    OpusOib,          ///< "opus_oib" — EastWest Opus .oib headless GZIP/JSON wrapper
     NeedsManualPrep   ///< "needs_manual_prep" — requires manual patch capture first
 };
 
@@ -130,8 +131,9 @@ struct BatchInstrument
     std::string     pluginFormat;
     std::string     pluginPath;
 
-    BatchLoaderType loader { BatchLoaderType::SavedPatch };
+    BatchLoaderType loader        { BatchLoaderType::SavedPatch };
     std::string     patchPath;
+    bool            disableReverb { true };  ///< For loaders that support it (e.g. opus_oib), bypass built-in reverb
 
     std::string              expressionMapPath;
     std::vector<std::string> articulationInclude;
