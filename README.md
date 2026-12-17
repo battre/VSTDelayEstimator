@@ -96,6 +96,22 @@ GUI's **Capture Sprint**:
   *Needs Attention* exception triage view (silent cells, low valid rate, wide
   95% CI, high IQR, UP/DOWN legato spread, low YIN confidence, single-RR
   shorts) and a searchable *All Measurements* table with CSV export.
+- **Exporting HTML-only reports for sharing (`scripts/export_html_reports.py`)** —
+  copies only `master_report.html` and the per-instrument `report.html` files it
+  links to from one or more batch directories into a clean output folder,
+  excluding all audio samples (`.wav`), expression maps, patches, and YAML
+  files, stripping local parent directory paths from embedded metadata, and
+  generating a top-level `index.html`:
+
+  ```bash
+  python3 scripts/export_html_reports.py -o ./exported-reports \
+    /path/to/batch-1 /path/to/batch-2
+  ```
+
+  Optional flags: `--clean` (wipe output folder first), `--all-runs` (include
+  older unlinked run reports), `--no-index` (skip `index.html`), and
+  `--keep-paths` (copy HTML verbatim without stripping local path prefixes).
+  Requires only Python 3's standard library.
 - **Bundled LLM Skill** — [`skills/batch-measurement/SKILL.md`](skills/batch-measurement/SKILL.md)
   guides an AI coding assistant through local library discovery, 4-tier
   prioritization, `batch_plan.yaml` generation, and a 1-page Morning QA
@@ -349,6 +365,8 @@ pipeline glue end-to-end.
   `StandaloneApp`.
 - `skills/batch-measurement/` — repo-bundled LLM skill (`SKILL.md`) for
   multi-library batch setup and Morning QA briefings.
+- `scripts/` — helper scripts (including `export_html_reports.py` for
+  exporting shareable HTML-only report bundles).
 - `test/` — GoogleTest suite, mirroring the `audio_plugin/` subdirectory
   structure.
 - `cmake/` — CompilerWarnings + CPM bootstrap.
