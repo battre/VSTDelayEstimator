@@ -90,8 +90,8 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
 #### Per-Instrument Fields
 - `id` (`string`, required, unique): Stable slug (used with `--only` and `--id`).
 - `library` (`string`): Library name (used for grouping/filtering in `master_report.html`).
-- `instrument` (`string`): Instrument display name.
-- `project_dir` (`string`, required): Project directory path (relative to `output_root`, or absolute).
+- `instrument` (`string`): Clean, human-readable instrument display name (e.g. `3 Hardanger Fiddles (3 HdgrFdl KS Master)` rather than raw expression-map prefixes like `EWHFOS 3 Hdgrfdl KS Master A`).
+- `project_dir` (`string`, required): Project directory path (relative to `output_root`, or absolute). Prefer matching the human-readable `instrument` name (sanitizing only path-unsafe characters like `/`) instead of cryptic slugs.
 - `priority` (`int`, `1..4`, default `2`): Tier priority (`1` = highest, `4` = lowest).
 - `status` (`enum`, default `pending`): `pending` | `needs_prep` | `running` | `done` | `failed` | `skipped`.
 - `plugin_name` (`string`): Display name of the hosted plugin.
