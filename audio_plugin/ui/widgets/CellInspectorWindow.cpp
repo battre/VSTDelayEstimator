@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <random>
 
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
@@ -1414,6 +1415,7 @@ public:
 
         addAndMakeVisible (prevButton);
         addAndMakeVisible (nextButton);
+        addAndMakeVisible (shuffleButton);
         addAndMakeVisible (playButton);
         addAndMakeVisible (clickButton);
         addAndMakeVisible (zoomInButton);
@@ -1423,7 +1425,7 @@ public:
         // Keep keyboard focus on the inspector view so Space / A / PageUp /
         // PageDown work reliably even right after clicking a toolbar button.
         for (auto* b : std::initializer_list<juce::Button*> {
-                 &prevButton, &nextButton, &playButton, &clickButton,
+                 &prevButton, &nextButton, &shuffleButton, &playButton, &clickButton,
                  &zoomInButton, &zoomOutButton, &resetZoomButton, &onsetsButton })
         {
             b->setWantsKeyboardFocus (false);
@@ -1540,8 +1542,10 @@ public:
 
         prevButton     .onClick = [this] { navigate (-1); };
         nextButton     .onClick = [this] { navigate (+1); };
+        shuffleButton  .onClick = [this] { shuffleCells(); };
         prevButton.setTooltip (app::utf8 (u8"Previous cell (shortcut: Page Up)"));
         nextButton.setTooltip (app::utf8 (u8"Next cell (shortcut: Page Down)"));
+        shuffleButton.setTooltip (app::utf8 (u8"Randomize cell order (click again to re-shuffle)."));
         playButton.setClickingTogglesState (true);
         playButton.setColour (juce::TextButton::buttonOnColourId,
                               juce::Colour::fromRGB (0x32, 0x6e, 0xc8));
@@ -1646,8 +1650,9 @@ public:
         auto bounds = getLocalBounds().reduced (8);
 
         auto top = bounds.removeFromTop (32);
-        prevButton.setBounds (top.removeFromLeft (60));   top.removeFromLeft (4);
-        nextButton.setBounds (top.removeFromLeft (60));   top.removeFromLeft (12);
+        prevButton.setBounds (top.removeFromLeft (60));    top.removeFromLeft (4);
+        nextButton.setBounds (top.removeFromLeft (60));    top.removeFromLeft (4);
+        shuffleButton.setBounds (top.removeFromLeft (64)); top.removeFromLeft (12);
         playButton.setBounds (top.removeFromLeft (80));   top.removeFromLeft (4);
         clickButton.setBounds (top.removeFromLeft (60));  top.removeFromLeft (12);
         onsetsButton.setBounds (top.removeFromLeft (70)); top.removeFromLeft (12);
@@ -1691,6 +1696,7 @@ private:
     CellPlot         plot;
     juce::TextButton prevButton    { app::utf8 (u8"← Prev") };
     juce::TextButton nextButton    { app::utf8 (u8"Next →") };
+    juce::TextButton shuffleButton { "Shuffle" };
     /** TextButton variant that fires `onPopup` on right-click / ctrl-click
      *  so the Play button can carry a Monitor-mode context menu. */
     struct PopupTextButton : juce::TextButton
@@ -2625,6 +2631,21 @@ private:
             startPlayback();
     }
 
+    void shuffleCells()
+    {
+        if (cells.size() < 2)
+            return;
+        const bool wasPlaying = previewPlayer != nullptr && previewPlayer->isPlaying (this);
+        stopPlayback();
+        std::random_device rd;
+        std::mt19937 rng (rd());
+        std::shuffle (cells.begin(), cells.end(), rng);
+        currentIndex = 0;
+        loadCurrent();
+        if (wasPlaying)
+            startPlayback();
+    }
+
     void loadCurrent()
     {
         if (cells.empty()) return;
@@ -2644,6 +2665,7 @@ private:
                               juce::dontSendNotification);
         prevButton.setEnabled (currentIndex > 0);
         nextButton.setEnabled (currentIndex + 1 < static_cast<int> (cells.size()));
+        shuffleButton.setEnabled (cells.size() >= 2);
         if (onDetectorLabelChanged)
             onDetectorLabelChanged (formatActiveDetectorLabel (analysis));
     }
