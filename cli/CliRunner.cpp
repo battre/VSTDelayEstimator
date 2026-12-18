@@ -55,6 +55,7 @@
 #include "../audio_plugin/measure/Cell.h"
 #include "../audio_plugin/measure/DynamicsProber.h"
 #include "../audio_plugin/measure/MidiBuilders.h"
+#include "../audio_plugin/measure/OfflineRenderer.h"
 #include "../audio_plugin/measure/Pipeline.h"
 #include "../audio_plugin/measure/RangeProber.h"
 #include "../audio_plugin/measure/VelocityZoneProber.h"
@@ -1007,6 +1008,154 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
     return summary;
 }
 
+/** Probe whether a single articulation currently produces audible audio. */
+bool probeArticulationAudible (hosting::HostedPluginManager& manager,
+                                std::uint32_t                 pluginId,
+                                const schemas::Articulation&  art,
+                                const std::set<int>&          excludedNotes,
+                                int                           sampleRate,
+                                int                           blockSize)
+{
+    juce::MidiBuffer midi;
+    const int noteStart = measure::appendPrefix (midi, art, 0, sampleRate);
+    constexpr int ch    = 1;
+    if (! measure::prefixSetsController (art.prefix, 1))
+        midi.addEvent (juce::MidiMessage::controllerEvent (ch, 1, 80), noteStart);
+    if (! measure::prefixSetsController (art.prefix, 11))
+        midi.addEvent (juce::MidiMessage::controllerEvent (ch, 11, 127), noteStart);
+
+    // Trigger a small spread chord so low, mid, and high instruments all respond.
+    static constexpr int kProbeNotes[] = { 36, 48, 60, 72 };
+    const int noteDur = std::max (1, static_cast<int> (std::lround (0.18 * sampleRate)));
+    bool anyAdded = false;
+    for (const int n : kProbeNotes)
+    {
+        if (excludedNotes.count (n) > 0)
+            continue;
+        midi.addEvent (juce::MidiMessage::noteOn (ch, n, static_cast<juce::uint8> (100)), noteStart);
+        midi.addEvent (juce::MidiMessage::noteOff (ch, n), noteStart + noteDur);
+        anyAdded = true;
+    }
+    if (! anyAdded)
+        return true;
+
+    const int totalSamples = noteStart + noteDur + std::max (1, static_cast<int> (std::lround (0.08 * sampleRate)));
+    measure::OfflineRenderer::Options opts;
+    opts.sampleRate = static_cast<double> (sampleRate);
+    opts.blockSize  = std::max (64, blockSize);
+
+    try
+    {
+        const auto buf = measure::OfflineRenderer::render (manager, pluginId, midi, totalSamples, opts);
+        float peak = 0.0f;
+        for (int c = 0; c < buf.getNumChannels(); ++c)
+            peak = std::max (peak, buf.getMagnitude (c, 0, buf.getNumSamples()));
+        return peak >= 1.0e-3f;  // -60 dBFS
+    }
+    catch (...)
+    {
+        return false;
+    }
+}
+
+void pumpSettleDelayMs (int durationMs)
+{
+    if (durationMs > 0)
+        std::this_thread::sleep_for (std::chrono::milliseconds (durationMs));
+}
+
+/** Wait for async-streaming samplers (e.g. Orchestral Tools SINE Player) to
+ *  finish background sample preloading after setStateInformation().
+ *  Zero-overhead for synchronous plugins whose representative articulations
+ *  already respond on the very first check. */
+void waitForSamplePreloadSettle (
+    hosting::HostedPluginManager&                                    manager,
+    std::uint32_t                                                    pluginId,
+    const std::string&                                               pluginName,
+    const std::vector<std::pair<juce::File, schemas::Articulation>>& loadedArts,
+    const std::set<int>&                                             excludedNotes,
+    int                                                              sampleRate,
+    int                                                              blockSize,
+    std::ostream&                                                    out)
+{
+    if (loadedArts.empty())
+        return;
+
+    // Pick up to 3 representative articulations (first, middle, last).
+    std::vector<std::size_t> probeIdx;
+    probeIdx.push_back (0);
+    if (loadedArts.size() >= 3)
+        probeIdx.push_back (loadedArts.size() / 2);
+    if (loadedArts.size() >= 2)
+        probeIdx.push_back (loadedArts.size() - 1);
+
+    std::vector<bool> audible (probeIdx.size(), false);
+    auto checkPending = [&]() -> int
+    {
+        int ready = 0;
+        for (std::size_t i = 0; i < probeIdx.size(); ++i)
+        {
+            if (! audible[i])
+                audible[i] = probeArticulationAudible (
+                    manager, pluginId, loadedArts[probeIdx[i]].second,
+                    excludedNotes, sampleRate, blockSize);
+            if (audible[i])
+                ++ready;
+        }
+        return ready;
+    };
+
+    const bool isKnownAsyncStreamer =
+        juce::String (pluginName).containsIgnoreCase ("SINE");
+
+    const auto startTime = std::chrono::steady_clock::now();
+    int readyCount = checkPending();
+
+    if (readyCount == static_cast<int> (probeIdx.size()) && ! isKnownAsyncStreamer)
+    {
+        measure::OfflineRenderer::FlushOptions fopts;
+        fopts.sampleRate = static_cast<double> (sampleRate);
+        fopts.blockSize  = std::max (64, blockSize);
+        fopts.maxFlushMs = 500.0;
+        try { (void) measure::OfflineRenderer::flushTail (manager, pluginId, fopts); } catch (...) {}
+        return;
+    }
+
+    constexpr int kMaxSettleMs  = 15000;
+    constexpr int kPollStepMs   = 500;
+    constexpr int kGraceAfterMs = 1500;
+
+    if (readyCount < static_cast<int> (probeIdx.size()))
+    {
+        out << "[run-one] Waiting for sample preload to settle ("
+            << readyCount << "/" << probeIdx.size() << " probe articulation(s) ready)...\n";
+        while (readyCount < static_cast<int> (probeIdx.size()))
+        {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+                std::chrono::steady_clock::now() - startTime).count();
+            if (elapsedMs >= kMaxSettleMs)
+                break;
+            pumpSettleDelayMs (kPollStepMs);
+            readyCount = checkPending();
+        }
+    }
+
+    // Brief grace window so remaining articulations/RR layers finish preloading.
+    pumpSettleDelayMs (kGraceAfterMs);
+
+    const double totalSec = std::chrono::duration<double> (
+        std::chrono::steady_clock::now() - startTime).count();
+    out << "[run-one] Sample preload settle done in "
+        << std::fixed << std::setprecision (1) << totalSec << "s ("
+        << readyCount << "/" << probeIdx.size() << " probe articulation(s) audible).\n";
+
+    measure::OfflineRenderer::FlushOptions fopts;
+    fopts.sampleRate = static_cast<double> (sampleRate);
+    fopts.blockSize  = std::max (64, blockSize);
+    fopts.maxFlushMs = 1000.0;
+    try { (void) measure::OfflineRenderer::flushTail (manager, pluginId, fopts); } catch (...) {}
+}
+
 int runValidate (const juce::File& planFile, std::ostream& out, std::ostream& err)
 {
     schemas::BatchPlan plan;
@@ -1544,6 +1693,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
     const auto runDir = makeUniqueRunDir (*proj);
     try
     {
+        std::vector<std::pair<juce::File, schemas::Articulation>> loadedArts;
         for (const auto& artFile : proj->articulationFiles())
         {
             auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
@@ -1557,6 +1707,18 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
             {
                 continue;
             }
+            loadedArts.emplace_back (artFile, std::move (art));
+        }
+
+        if (restore.patchApplied && ! loadedArts.empty())
+        {
+            waitForSamplePreloadSettle (manager, restore.pluginId, pluginName,
+                                        loadedArts, keyswitchNotes,
+                                        sampleRate, blockSize, out);
+        }
+
+        for (auto& [artFile, art] : loadedArts)
+        {
 
             bool modified   = false;
             bool rangeFound = ! doRangeProbe;
