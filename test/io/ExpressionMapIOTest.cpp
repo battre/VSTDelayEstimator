@@ -758,6 +758,9 @@ TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)
     EXPECT_EQ (classifyArticulationName ("Flautando"),         ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Sul Ponticello"),    ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Non Vibrato"),       ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Portato"),           ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Portamento"),        ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Port"),              ArticulationType::Legato);
 }
 
 // ── RangeProber Tests ────────────────────────────────────────────────────────

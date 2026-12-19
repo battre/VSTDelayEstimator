@@ -668,9 +668,14 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
         return schemas::ArticulationType::Legato;
     }
 
+    // Note: use prefix "portam" + exact token "port" so "Portamento" / "Port"
+    // classify as Legato without misclassifying "Portato" (a detached,
+    // polyphonic bow stroke) as monophonic Legato.
     static constexpr const char* kLegatoPrefixes[] = {
-        "leg", "portamento", "port", "gliss", "slur", "fingered", "lyrical"
+        "leg", "portam", "gliss", "slur", "fingered", "lyrical"
     };
+    if (hasExactToken (tokens, "port"))
+        return schemas::ArticulationType::Legato;
     for (const auto* p : kLegatoPrefixes)
     {
         if (hasTokenPrefix (tokens, p))
