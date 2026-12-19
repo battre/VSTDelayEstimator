@@ -378,9 +378,10 @@ public:
         const auto fullArea = getLocalBounds().reduced (4);
         drawGrid    (g, fullArea);
         drawMarkers (g, fullArea);
-        drawLoop    (g, fullArea);
-        drawPlayhead(g, fullArea);
-        drawHover   (g, fullArea);
+        drawLoop      (g, fullArea);
+        drawPlayhead  (g, fullArea);
+        drawDeltaBadge(g, fullArea);
+        drawHover     (g, fullArea);
     }
 
 private:
@@ -1230,6 +1231,125 @@ private:
             ? (analysis->pdcSamples / static_cast<double> (analysis->sampleRate))
             : 0.0;
         return base + pdcSec;
+    }
+
+    /** Resolve the active/recommended onset time in seconds using the same
+     *  priority as the yellow recommended marker line. */
+    std::optional<double> resolveRecommendedSec() const
+    {
+        if (analysis == nullptr)
+            return std::nullopt;
+        if (analysis->isLegato
+            && ! analysis->legatoOnsetByDetectorSec.empty()
+            && ! analysis->activeLegatoOnsetDetector.empty())
+        {
+            if (auto it = analysis->legatoOnsetByDetectorSec.find (analysis->activeLegatoOnsetDetector);
+                it != analysis->legatoOnsetByDetectorSec.end())
+                return it->second;
+        }
+        if (analysis->isSustain
+            && ! analysis->sustainOnsetByDetectorSec.empty()
+            && ! analysis->activeSustainOnsetDetector.empty())
+        {
+            if (auto it = analysis->sustainOnsetByDetectorSec.find (analysis->activeSustainOnsetDetector);
+                it != analysis->sustainOnsetByDetectorSec.end())
+                return it->second;
+        }
+        if (! analysis->isLegato
+            && ! analysis->isSustain
+            && ! analysis->onsetByDetectorSec.empty()
+            && ! analysis->activeOnsetDetector.empty())
+        {
+            if (auto it = analysis->onsetByDetectorSec.find (analysis->activeOnsetDetector);
+                it != analysis->onsetByDetectorSec.end())
+                return it->second;
+        }
+        if (analysis->time90PctSec.has_value() && analysis->timePitchArrivalSec.has_value())
+            return std::max (*analysis->time90PctSec, *analysis->timePitchArrivalSec);
+        if (analysis->time90PctSec.has_value())
+            return *analysis->time90PctSec;
+        if (analysis->timePitchArrivalSec.has_value())
+            return *analysis->timePitchArrivalSec;
+        return std::nullopt;
+    }
+
+    /** Draw a persistent bottom-right readout showing the recommended onset
+     *  delta (and manual anchor delta if set) relative to Note 2 (legato) or
+     *  Note 1 (all other articulations). */
+    void drawDeltaBadge (juce::Graphics& g, juce::Rectangle<int> area) const
+    {
+        if (analysis == nullptr)
+            return;
+
+        const double anchor = offsetAnchorSec();
+        const juce::String refLabel = analysis->isLegato
+                                          ? app::utf8 (u8"Δ note 2")
+                                          : app::utf8 (u8"Δ note 1");
+
+        struct BadgeRow
+        {
+            juce::String text;
+            juce::Colour colour;
+        };
+        std::vector<BadgeRow> rows;
+
+        if (const auto recSec = resolveRecommendedSec(); recSec.has_value())
+        {
+            const double recMs = (*recSec - anchor) * 1000.0;
+            rows.push_back ({
+                "Recommended (" + refLabel + "): " + juce::String::formatted ("%+0.1f ms", recMs),
+                juce::Colour::fromRGB (0xff, 0xe0, 0x40)
+            });
+        }
+        else
+        {
+            rows.push_back ({
+                "Recommended (" + refLabel + "): " + app::utf8 (u8"—"),
+                theme::textDim()
+            });
+        }
+
+        if (analysis->manualAnchorSec.has_value())
+        {
+            const double manMs = (*analysis->manualAnchorSec - anchor) * 1000.0;
+            rows.push_back ({
+                "Manual anchor (" + refLabel + "): " + juce::String::formatted ("%+0.1f ms", manMs),
+                juce::Colour::fromRGB (0x44, 0xf0, 0x60)
+            });
+        }
+
+        const juce::Font font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(),
+                                                  12.0f, juce::Font::bold));
+        g.setFont (font);
+
+        constexpr int padX   = 10;
+        constexpr int padY   = 6;
+        constexpr int lineH  = 18;
+        constexpr int margin = 10;
+
+        int maxW = 0;
+        for (const auto& row : rows)
+            maxW = std::max (maxW, static_cast<int> (std::ceil (juce::GlyphArrangement::getStringWidth (font, row.text))));
+
+        const int boxW = maxW + 2 * padX;
+        const int boxH = static_cast<int> (rows.size()) * lineH + 2 * padY;
+        const juce::Rectangle<int> box (area.getRight()  - boxW - margin,
+                                        area.getBottom() - boxH - margin,
+                                        boxW, boxH);
+
+        g.setColour (theme::bg().withAlpha (0.88f));
+        g.fillRoundedRectangle (box.toFloat(), 6.0f);
+        g.setColour (theme::border());
+        g.drawRoundedRectangle (box.toFloat(), 6.0f, 1.0f);
+
+        int y = box.getY() + padY;
+        for (const auto& row : rows)
+        {
+            g.setColour (row.colour);
+            g.drawText (row.text, box.getX() + padX, y, maxW, lineH,
+                        juce::Justification::centredLeft, false);
+            y += lineH;
+        }
     }
 
     void drawHover (juce::Graphics& g, juce::Rectangle<int> area)
