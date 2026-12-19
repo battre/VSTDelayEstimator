@@ -98,6 +98,20 @@ Result probe (hosting::HostedPluginManager& manager,
         return false;
     };
 
+    // Flush any lingering reverb / release tail from earlier probes or
+    // articulations before starting the coarse scan so note 24 cannot trip
+    // on a decaying tail.
+    {
+        OfflineRenderer::FlushOptions initFlush;
+        initFlush.sampleRate    = static_cast<double> (sampleRate);
+        initFlush.blockSize     = blockSize;
+        initFlush.numChannels   = numChannels;
+        initFlush.thresholdDbfs = std::min (opts.silenceThresholdDbfs - 5.0f, -65.0f);
+        initFlush.holdMs        = 30.0;
+        initFlush.maxFlushMs    = 3000.0;
+        OfflineRenderer::flushTail (manager, pluginId, initFlush);
+    }
+
     std::map<int, bool> cache;
     std::map<int, int>  octaveVotes;
     int                 totalOctaveVotes = 0;
@@ -149,7 +163,26 @@ Result probe (hosting::HostedPluginManager& manager,
             const int evalStart = noteOnSample + pdcAfter;
             const int evalEnd   = noteOffSample + pdcAfter + tailSamples;
             const float peakDb  = range_prober_detail::computePeakDbfs (buf, evalStart, evalEnd, numChannels);
-            const bool ok       = (peakDb > opts.silenceThresholdDbfs);
+
+            // Reject decaying residual reverb/release tails: if audio strictly
+            // before the block containing noteOn is already near or above the
+            // silence threshold, require the test note to add at least +6 dB
+            // of new energy.  (Stopping `blockSize` samples before `evalStart`
+            // avoids false rejections when plugins quantize MIDI events to
+            // block boundaries.)
+            bool ok = (peakDb > opts.silenceThresholdDbfs);
+            const int preEnd = evalStart - blockSize;
+            if (ok && preEnd > 0)
+            {
+                const int preCheckSamples = std::max (blockSize, (20 * sampleRate) / 1000);
+                const int preStart        = std::max (0, preEnd - preCheckSamples);
+                const float prePeakDb     = range_prober_detail::computePeakDbfs (buf, preStart, preEnd, numChannels);
+                if (prePeakDb > opts.silenceThresholdDbfs - 6.0f
+                    && peakDb <= prePeakDb + 6.0f)
+                {
+                    ok = false;
+                }
+            }
 
             if (ok && partnerNote < 0 && evalEnd > evalStart)
             {
@@ -169,7 +202,7 @@ Result probe (hosting::HostedPluginManager& manager,
                 flushOpts.numChannels   = numChannels;
                 flushOpts.thresholdDbfs = std::min (opts.silenceThresholdDbfs - 5.0f, -65.0f);
                 flushOpts.holdMs        = 20.0;
-                flushOpts.maxFlushMs    = 400.0;
+                flushOpts.maxFlushMs    = 1500.0;
                 OfflineRenderer::flushTail (manager, pluginId, flushOpts);
             }
             return ok;
@@ -197,68 +230,108 @@ Result probe (hosting::HostedPluginManager& manager,
     };
 
     // 1. Coarse scan: C1 (24) to C8 (108) stepping by 6 semitones.
+    // Pick the longest contiguous audible run (bridging at most 1 silent coarse
+    // step) so an isolated false positive (e.g. a stray glitch at C1) cannot
+    // pull seedLow across a wide silent gulf.
     int seedLow                 = -1;
     int seedHigh                = -1;
     int prevSilentBelowSeedLow  = -1;
     int nextSilentAboveSeedHigh = -1;
 
-    int lastSilentCoarse = -1;
+    struct CoarseSample
+    {
+        int  note;
+        bool audible;
+    };
+    auto selectBestRun = [&] (const std::vector<CoarseSample>& samples)
+    {
+        seedLow                 = -1;
+        seedHigh                = -1;
+        prevSilentBelowSeedLow  = -1;
+        nextSilentAboveSeedHigh = -1;
+
+        int bestCount = 0;
+        std::size_t i = 0;
+        while (i < samples.size())
+        {
+            if (! samples[i].audible)
+            {
+                ++i;
+                continue;
+            }
+            const std::size_t runStart = i;
+            std::size_t runEnd = i;
+            int audibleCount   = 1;
+            int silentStreak   = 0;
+            ++i;
+            while (i < samples.size())
+            {
+                if (samples[i].audible)
+                {
+                    runEnd       = i;
+                    ++audibleCount;
+                    silentStreak = 0;
+                }
+                else
+                {
+                    ++silentStreak;
+                    if (silentStreak >= 2)
+                        break;
+                }
+                ++i;
+            }
+
+            if (audibleCount > bestCount)
+            {
+                bestCount = audibleCount;
+                seedLow   = samples[runStart].note;
+                seedHigh  = samples[runEnd].note;
+                prevSilentBelowSeedLow = -1;
+                for (std::size_t k = runStart; k > 0; --k)
+                {
+                    if (! samples[k - 1].audible)
+                    {
+                        prevSilentBelowSeedLow = samples[k - 1].note;
+                        break;
+                    }
+                }
+                nextSilentAboveSeedHigh = -1;
+                for (std::size_t k = runEnd + 1; k < samples.size(); ++k)
+                {
+                    if (! samples[k].audible)
+                    {
+                        nextSilentAboveSeedHigh = samples[k].note;
+                        break;
+                    }
+                }
+            }
+        }
+    };
+
+    std::vector<CoarseSample> coarseSamples;
     for (int note = 24; note <= 108; note += 6)
     {
         if (isCancelled())
             return result;
         if (opts.excludedNotes.count (note) > 0)
             continue;
-
-        if (isNoteAudible (note))
-        {
-            if (seedLow < 0)
-            {
-                seedLow                = note;
-                prevSilentBelowSeedLow = lastSilentCoarse;
-            }
-            seedHigh                = note;
-            nextSilentAboveSeedHigh = -1;
-        }
-        else
-        {
-            lastSilentCoarse = note;
-            if (seedHigh >= 0 && nextSilentAboveSeedHigh < 0)
-                nextSilentAboveSeedHigh = note;
-        }
+        coarseSamples.push_back ({ note, isNoteAudible (note) });
     }
+    selectBestRun (coarseSamples);
 
     // Fallback scan if coarse step-6 missed a narrow range: [12..120] step 3.
     if (seedLow < 0 && ! result.cancelled)
     {
-        lastSilentCoarse        = -1;
-        prevSilentBelowSeedLow  = -1;
-        nextSilentAboveSeedHigh = -1;
-
+        coarseSamples.clear();
         for (int note = 12; note <= 120; note += 3)
         {
             if (isCancelled())
                 return result;
             if (opts.excludedNotes.count (note) > 0)
                 continue;
-
-            if (isNoteAudible (note))
-            {
-                if (seedLow < 0)
-                {
-                    seedLow                = note;
-                    prevSilentBelowSeedLow = lastSilentCoarse;
-                }
-                seedHigh                = note;
-                nextSilentAboveSeedHigh = -1;
-            }
-            else
-            {
-                lastSilentCoarse = note;
-                if (seedHigh >= 0 && nextSilentAboveSeedHigh < 0)
-                    nextSilentAboveSeedHigh = note;
-            }
+            coarseSamples.push_back ({ note, isNoteAudible (note) });
         }
+        selectBestRun (coarseSamples);
     }
 
     if (seedLow < 0 || result.cancelled)
