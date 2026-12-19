@@ -1566,7 +1566,11 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
         {
             std::string nkiErr;
             constexpr int kDefaultSettleTimeoutMs = 30000;
-            if (! hosting::loadKontaktNkiIntoPlugin (*instance, patchFile, kDefaultSettleTimeoutMs, nkiErr))
+            const juce::File snapshotFile = batchInst->snapshotPath.empty()
+                                                ? juce::File{}
+                                                : resolveRelativePath (batchInst->snapshotPath, planDir);
+            if (! hosting::loadKontaktNkiIntoPlugin (*instance, patchFile, kDefaultSettleTimeoutMs,
+                                                     nkiErr, 15000, snapshotFile))
             {
                 manager.unloadPlugin (restore.pluginId);
                 const std::string msg = "Failed to load Kontakt NKI via drag-and-drop: " + nkiErr;
@@ -1575,7 +1579,10 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                 return 1;
             }
             out << "[run-one] Loaded plugin '" << restore.description.name.toStdString()
-                << "' and dropped Kontakt patch '" << patchFile.getFileName().toStdString() << "'.\n";
+                << "' and dropped Kontakt patch '" << patchFile.getFileName().toStdString() << "'";
+            if (snapshotFile != juce::File{})
+                out << " + snapshot '" << snapshotFile.getFileName().toStdString() << "'";
+            out << ".\n";
         }
 
         restore.patchApplied = true;

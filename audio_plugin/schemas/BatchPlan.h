@@ -133,6 +133,7 @@ struct BatchInstrument
 
     BatchLoaderType loader        { BatchLoaderType::SavedPatch };
     std::string     patchPath;
+    std::string     snapshotPath;            ///< Optional Kontakt .nksn snapshot dropped after patchPath (.nki)
     bool            disableReverb { true };  ///< For loaders that support it (e.g. opus_oib), bypass built-in reverb
 
     std::string              expressionMapPath;

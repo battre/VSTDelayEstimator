@@ -221,13 +221,20 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
                                const juce::File&          nkiFile,
                                int                        settleTimeoutMs,
                                std::string&               errorOut,
-                               int                        dropTimeoutMs)
+                               int                        dropTimeoutMs,
+                               const juce::File&          snapshotFile)
 {
     errorOut.clear();
 
     if (! nkiFile.existsAsFile())
     {
         errorOut = "Kontakt patch file does not exist: " + nkiFile.getFullPathName().toStdString();
+        return false;
+    }
+
+    if (snapshotFile != juce::File{} && ! snapshotFile.existsAsFile())
+    {
+        errorOut = "Kontakt snapshot file does not exist: " + snapshotFile.getFullPathName().toStdString();
         return false;
     }
 
@@ -243,8 +250,6 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
         errorOut = "JUCE MessageManager is not initialized; cannot run Kontakt NKI drag-and-drop.";
         return false;
     }
-
-    const auto initialFingerprint = captureStateFingerprint (plugin);
 
     juce::Component* editorComponent = plugin.getActiveEditor();
     std::unique_ptr<TemporaryPluginEditorWindow> tempWindow;
@@ -264,81 +269,105 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
         editorComponent = tempWindow->getContentComponent();
     }
 
-    KontaktNkiLoader loader;
-    bool             dropDone = false;
-    bool             dropOk   = false;
-    std::string      dropMsg;
-
-    loader.startLoading (editorComponent,
-                         nkiFile,
-                         [&] (bool ok, const std::string& msg)
-                         {
-                             dropDone = true;
-                             dropOk   = ok;
-                             dropMsg  = msg;
-                         });
-
     const int effectiveDropTimeoutMs = std::max (500, dropTimeoutMs);
-    const auto dropDeadline = std::chrono::steady_clock::now()
-                              + std::chrono::milliseconds (effectiveDropTimeoutMs);
+    const int effectiveSettleMs      = std::max (kFallbackUnchangedMs, settleTimeoutMs);
 
-    while (! dropDone && std::chrono::steady_clock::now() < dropDeadline)
-        KontaktNkiLoader::pumpDispatchLoopUntil (kDropPollStepMs);
-
-    if (! dropDone)
+    auto dropAndSettle = [&] (const juce::File& file, const char* kindLabel, bool& stateChangedOut) -> bool
     {
-        loader.cancel();
-        errorOut = "Timed out after " + std::to_string (effectiveDropTimeoutMs)
-                   + " ms waiting for Kontakt NKI drop.";
-        return false;
-    }
+        stateChangedOut = false;
+        const auto beforeFingerprint = captureStateFingerprint (plugin);
 
-    if (! dropOk)
-    {
-        errorOut = dropMsg.empty() ? "Kontakt NKI synthetic drop failed." : dropMsg;
-        return false;
-    }
+        KontaktNkiLoader loader;
+        bool             dropDone = false;
+        bool             dropOk   = false;
+        std::string      dropMsg;
 
-    // Wait for Kontakt to finish loading samples by polling plugin state
-    // until it has changed from the initial blank state and remained stable,
-    // or until a minimum fallback settle window elapses.
-    const int  effectiveSettleMs = std::max (kFallbackUnchangedMs, settleTimeoutMs);
-    const auto settleStart       = std::chrono::steady_clock::now();
-    const auto settleDeadline    = settleStart + std::chrono::milliseconds (effectiveSettleMs);
+        loader.startLoading (editorComponent,
+                             file,
+                             [&] (bool ok, const std::string& msg)
+                             {
+                                 dropDone = true;
+                                 dropOk   = ok;
+                                 dropMsg  = msg;
+                             });
 
-    bool             stateChanged   = false;
-    StateFingerprint lastState      = initialFingerprint;
-    auto             lastChangeTime = settleStart;
+        const auto dropDeadline = std::chrono::steady_clock::now()
+                                  + std::chrono::milliseconds (effectiveDropTimeoutMs);
 
-    while (std::chrono::steady_clock::now() < settleDeadline)
-    {
-        KontaktNkiLoader::pumpDispatchLoopUntil (kSettlePollStepMs);
+        while (! dropDone && std::chrono::steady_clock::now() < dropDeadline)
+            KontaktNkiLoader::pumpDispatchLoopUntil (kDropPollStepMs);
 
-        const auto now = std::chrono::steady_clock::now();
-        const auto cur = captureStateFingerprint (plugin);
-
-        if (cur != initialFingerprint)
-            stateChanged = true;
-
-        if (cur != lastState)
+        if (! dropDone)
         {
-            lastState      = cur;
-            lastChangeTime = now;
+            loader.cancel();
+            errorOut = "Timed out after " + std::to_string (effectiveDropTimeoutMs)
+                       + " ms waiting for Kontakt " + kindLabel + " drop.";
+            return false;
         }
 
-        if (stateChanged)
+        if (! dropOk)
         {
-            const auto stableMs = std::chrono::duration_cast<std::chrono::milliseconds> (
-                                      now - lastChangeTime).count();
-            if (stableMs >= kStableAfterChangeMs)
-                break;
+            errorOut = dropMsg.empty()
+                           ? (std::string ("Kontakt ") + kindLabel + " synthetic drop failed.")
+                           : dropMsg;
+            return false;
         }
-        else
+
+        const auto settleStart    = std::chrono::steady_clock::now();
+        const auto settleDeadline = settleStart + std::chrono::milliseconds (effectiveSettleMs);
+
+        StateFingerprint lastState      = beforeFingerprint;
+        auto             lastChangeTime = settleStart;
+
+        while (std::chrono::steady_clock::now() < settleDeadline)
         {
-            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds> (
-                                       now - settleStart).count();
-            if (elapsedMs >= kFallbackUnchangedMs)
-                break;
+            KontaktNkiLoader::pumpDispatchLoopUntil (kSettlePollStepMs);
+
+            const auto now = std::chrono::steady_clock::now();
+            const auto cur = captureStateFingerprint (plugin);
+
+            if (cur != beforeFingerprint)
+                stateChangedOut = true;
+
+            if (cur != lastState)
+            {
+                lastState      = cur;
+                lastChangeTime = now;
+            }
+
+            if (stateChangedOut)
+            {
+                const auto stableMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                          now - lastChangeTime).count();
+                if (stableMs >= kStableAfterChangeMs)
+                    break;
+            }
+            else
+            {
+                const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                           now - settleStart).count();
+                if (elapsedMs >= kFallbackUnchangedMs)
+                    break;
+            }
+        }
+        return true;
+    };
+
+    bool nkiChanged = false;
+    if (! dropAndSettle (nkiFile, "NKI", nkiChanged))
+        return false;
+
+    if (snapshotFile != juce::File{})
+    {
+        bool snapChanged = false;
+        if (! dropAndSettle (snapshotFile, "snapshot", snapChanged))
+            return false;
+        if (! snapChanged)
+        {
+            errorOut = "Kontakt did not change plugin state after dropping snapshot '"
+                       + snapshotFile.getFileName().toStdString()
+                       + "' (snapshot drop may not be supported for this patch).";
+            return false;
         }
     }
 

@@ -823,6 +823,7 @@ Node convert<BatchInstrument>::encode (const BatchInstrument& rhs)
 
     node["loader"] = std::string (vstdelayest::schemas::toString (rhs.loader));
     if (! rhs.patchPath.empty())         node["patch_path"]     = rhs.patchPath;
+    if (! rhs.snapshotPath.empty())      node["snapshot_path"]  = rhs.snapshotPath;
     if (! rhs.disableReverb)             node["disable_reverb"] = false;
     if (! rhs.expressionMapPath.empty()) node["expression_map"] = rhs.expressionMapPath;
 
@@ -928,6 +929,7 @@ bool convert<BatchInstrument>::decode (const Node& node, BatchInstrument& rhs)
     }
 
     if (const auto n = present ("patch_path"))     rhs.patchPath         = n.as<std::string>();
+    if (const auto n = present ("snapshot_path"))  rhs.snapshotPath      = n.as<std::string>();
     if (const auto n = present ("disable_reverb")) rhs.disableReverb     = n.as<bool>();
     if (const auto n = present ("expression_map")) rhs.expressionMapPath = n.as<std::string>();
 

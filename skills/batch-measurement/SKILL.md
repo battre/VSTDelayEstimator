@@ -104,6 +104,7 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
   - `opus_oib` — loads an EastWest Opus `.oib` instrument headlessly by wrapping its GZIP JSON into an Opus `Performance` VST3 state (automatically disables built-in reverb sends/inserts/FX bus unless `disable_reverb: false`).
   - `needs_manual_prep` — skipped by `run-batch` until captured in **Capture Sprint** (which converts it to `saved_patch` + `pending`).
 - `patch_path` (`string`): Path to `.vstpreset`, `.nki`/`.nkm`/`.nksn`/`.nksf`, `.oib`, or saved patch YAML.
+- `snapshot_path` (`string`, optional): For `kontakt_nki_dnd`, path to a Kontakt `.nksn` snapshot dropped automatically right after `patch_path` (`.nki`) settles (e.g. Art Conductor Kontakt snapshots).
 - `disable_reverb` (`bool`, default `true`): For loaders that support it (`opus_oib`), bypasses built-in reverb so long hall tails do not smear measurements.
 - `expression_map` (`string`): Path to a Cubase `.expressionmap` or Logic Pro `.plist` file.
 - `articulation_include` (`list<string>`, optional): Case-insensitive substring or `*`/`?` glob include filter.
