@@ -157,6 +157,7 @@ public:
 private:
     void launchNewProjectChooser();
     void launchOpenProjectChooser();
+    [[nodiscard]] juce::File initialProjectBrowseDir() const;
     void launchDuplicateFlow (const juce::File& initialSource = {});
     void launchBatchDialog (const std::vector<juce::File>& initialQueue = {});
     void launchCaptureSprintDialog();
@@ -179,6 +180,7 @@ private:
     juce::ListBox                       recentsList  { "recentsList", this };
 
     std::unique_ptr<juce::FileChooser>    fileChooser;
+    juce::File                            lastBrowseDir;
     std::unique_ptr<juce::DocumentWindow> captureSprintWindow;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (WelcomePage)

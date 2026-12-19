@@ -696,11 +696,28 @@ void WelcomePage::handleAsyncUpdate()
     refreshRecents();
 }
 
+juce::File WelcomePage::initialProjectBrowseDir() const
+{
+    if (lastBrowseDir.isDirectory())
+        return lastBrowseDir;
+
+    for (const auto& entry : recents.entries())
+    {
+        const auto parent = entry.getParentDirectory();
+        if (parent.isDirectory())
+            return parent;
+        if (entry.isDirectory())
+            return entry;
+    }
+
+    return juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+}
+
 void WelcomePage::launchNewProjectChooser()
 {
     fileChooser = std::make_unique<juce::FileChooser> (
         "Choose a directory for the new project",
-        juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+        initialProjectBrowseDir(),
         "*");
 
     juce::Component::SafePointer<WelcomePage> safeThis (this);
@@ -712,8 +729,14 @@ void WelcomePage::launchNewProjectChooser()
             if (safeThis == nullptr)
                 return;
             const auto dir = fc.getResult();
-            if (dir.getFullPathName().isNotEmpty() && safeThis->onNewProjectChosen)
-                safeThis->onNewProjectChosen (dir);
+            if (dir.getFullPathName().isNotEmpty())
+            {
+                const auto parent = dir.getParentDirectory();
+                if (parent.isDirectory())
+                    safeThis->lastBrowseDir = parent;
+                if (safeThis->onNewProjectChosen)
+                    safeThis->onNewProjectChosen (dir);
+            }
         });
 }
 
@@ -721,7 +744,7 @@ void WelcomePage::launchOpenProjectChooser()
 {
     fileChooser = std::make_unique<juce::FileChooser> (
         "Open a project directory",
-        juce::File::getSpecialLocation (juce::File::userHomeDirectory),
+        initialProjectBrowseDir(),
         "*");
 
     juce::Component::SafePointer<WelcomePage> safeThis (this);
@@ -733,8 +756,14 @@ void WelcomePage::launchOpenProjectChooser()
             if (safeThis == nullptr)
                 return;
             const auto dir = fc.getResult();
-            if (dir.exists() && safeThis->onOpenProjectChosen)
-                safeThis->onOpenProjectChosen (dir);
+            if (dir.exists())
+            {
+                const auto parent = dir.getParentDirectory();
+                if (parent.isDirectory())
+                    safeThis->lastBrowseDir = parent;
+                if (safeThis->onOpenProjectChosen)
+                    safeThis->onOpenProjectChosen (dir);
+            }
         });
 }
 
