@@ -89,10 +89,16 @@ GUI's **Capture Sprint**:
   instruments (`opus_oib`: 100% headless GZIP/JSON wrapping with automatic
   built-in reverb bypass unless `disable_reverb: false`).
 - **One-Window Capture Sprint** — for engines without portable preset loading
-  or patches needing custom UI tweaks (`loader: needs_manual_prep`), open the
-  Standalone app and click **`WelcomePage` → `Capture Sprint…`**. Load your
-  `batch_plan.yaml`, dial in each patch following its `setup_notes`, and press
-  **`⌘S` / `Ctrl+S`** to save and auto-advance to the next instrument.
+  (e.g. SINE Player, Spitfire dedicated plugins) or Kontakt/Opus patches
+  needing custom snapshots or UI tweaks before measurement, mark entries with
+  `loader: needs_manual_prep` and `status: needs_prep` in `batch_plan.yaml`.
+  Open the Standalone app and click **`WelcomePage` → `Capture Sprint…`**, load
+  your `batch_plan.yaml`, dial in each patch following its `setup_notes`, and
+  press **`⌘S` / `Ctrl+S`** — Capture Sprint saves the full modified plugin
+  state (`plugin.yaml` + `patch.yaml`), flips the entry to
+  `loader: saved_patch` + `status: pending`, and auto-advances to the next
+  instrument so `vstdelayest-cli run-batch` can measure the entire batch
+  unattended.
 - **Master Studio Dashboard (`master_report.html`)** — self-contained offline
   HTML dashboard aggregating every instrument and articulation with a
   *Needs Attention* exception triage view (silent cells, low valid rate, wide
