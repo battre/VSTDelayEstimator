@@ -115,7 +115,7 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
 {
     MasterArticulationRow row;
     row.name                    = s.name;
-    row.type                    = schemas::toString (s.type);
+    row.type                    = ! s.typeLabel.empty() ? s.typeLabel : schemas::toString (s.type);
     row.detector                = s.detector;
     row.medianMs                = s.medianMs;
     row.recommendedTrackDelayMs = s.recommendedTrackDelayMs;

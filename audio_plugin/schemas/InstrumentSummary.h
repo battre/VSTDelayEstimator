@@ -36,6 +36,7 @@ struct ArticulationSummary
 {
     std::string              name;
     ArticulationType         type { ArticulationType::Sustain };
+    std::string              typeLabel;  ///< Optional display override (e.g. "Legato Attack", "Legato Transition").
     std::string              detector;
     double                   medianMs                { 0.0 };
     int                      recommendedTrackDelayMs { 0 };

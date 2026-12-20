@@ -88,6 +88,8 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
     Node node (NodeType::Map);
     node["name"]                       = rhs.name;
     node["type"]                       = std::string (vstdelayest::schemas::toString (rhs.type));
+    if (! rhs.typeLabel.empty())
+        node["type_label"]             = rhs.typeLabel;
     if (! rhs.detector.empty())
         node["detector"]               = rhs.detector;
     node["median_ms"]                  = rhs.medianMs;
@@ -145,6 +147,7 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
             return false;
         rhs.type = *parsed;
     }
+    if (const auto n = present ("type_label"))                 rhs.typeLabel               = n.as<std::string>();
     if (const auto n = present ("detector"))                   rhs.detector                = n.as<std::string>();
     if (const auto n = present ("median_ms"))                  rhs.medianMs                = n.as<double>();
     if (const auto n = present ("recommended_track_delay_ms")) rhs.recommendedTrackDelayMs = n.as<int>();

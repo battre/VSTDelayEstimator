@@ -901,6 +901,7 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
     }
 
     std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> samplesByKey;
+    std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> legatoAttackSamplesByKey;
     std::unordered_map<std::string, int>                                       totalCellsByKey;
     std::unordered_map<std::string, std::vector<double>>                       yinConfByKey;
 
@@ -923,6 +924,22 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
         const auto metrics = analysis::readCellFeatures (featPath);
         if (! metrics.has_value() || analysis::isSilentCell (*metrics))
             continue;
+
+        if (artIt->second.art.type == schemas::ArticulationType::Legato)
+        {
+            if (const auto atkVal = analysis::pickLegatoAttackMetric (artIt->second.art, *metrics);
+                atkVal.has_value())
+            {
+                analysis::ArticulationSample atkSample;
+                atkSample.velocity                  = parsed->velocity;
+                atkSample.ms                        = *atkVal;
+                atkSample.midiNote                  = parsed->startNote.value_or (parsed->note);
+                atkSample.cc1                       = parsed->cc1;
+                atkSample.cc11                      = parsed->cc11;
+                atkSample.postAttackPitchConfidence = metrics->postAttackPitchConfidence;
+                legatoAttackSamplesByKey[parsed->articulationKey].push_back (atkSample);
+            }
+        }
 
         const auto val = analysis::pickPrimaryMetric (artIt->second.art, *metrics);
         if (! val.has_value())
@@ -947,10 +964,51 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
     for (const auto& key : orderedKeys)
     {
         const auto& entry = byKey.at (key);
+
+        // For Legato articulations, emit a dedicated "Legato Attack" (phrase start)
+        // row ahead of "Legato Transition" (connected notes) so master_report.html
+        // matches the per-instrument report breakdown.
+        if (entry.art.type == schemas::ArticulationType::Legato)
+        {
+            if (const auto atkIt = legatoAttackSamplesByKey.find (key);
+                atkIt != legatoAttackSamplesByKey.end() && ! atkIt->second.empty())
+            {
+                schemas::ArticulationSummary atkSum;
+                atkSum.name      = entry.art.name;
+                atkSum.type      = schemas::ArticulationType::Legato;
+                atkSum.typeLabel = "Legato Attack";
+                atkSum.detector  = entry.art.sustainOnset.has_value()
+                                       ? entry.art.sustainOnset->kind
+                                       : std::string (schemas::kDefaultSustainOnsetDetector);
+                atkSum.nTotal    = totalCellsByKey[key];
+                if (entry.art.roundRobin.has_value())
+                    atkSum.rrCount = entry.art.roundRobin->count;
+
+                const auto atkAgg = analysis::aggregateArticulationSamples (atkIt->second);
+                const auto atkRec = analysis::computeRecommendation (
+                    atkAgg, {}, schemas::ArticulationType::Sustain, atkSum.detector);
+
+                atkSum.medianMs                = atkAgg.overallMedianMs;
+                atkSum.recommendedTrackDelayMs = atkRec.recommendedTrackDelayMs;
+                atkSum.ciLowMs                 = atkRec.ci95LowMs;
+                atkSum.ciHighMs                = atkRec.ci95HighMs;
+                atkSum.iqrMs                   = atkAgg.overallIqrMs();
+                atkSum.velocityTiered          = atkAgg.velocityTiered;
+                atkSum.withinVelocityIqrMs     = atkAgg.withinVelocityIqrMs;
+                atkSum.velocityTrackDelaysMs   = atkRec.recommendedTrackDelayMsByVelocity;
+                atkSum.nValid                  = atkAgg.totalN;
+                atkSum.warnings                = atkRec.warnings;
+
+                summary.articulations.push_back (std::move (atkSum));
+            }
+        }
+
         schemas::ArticulationSummary as;
-        as.name     = entry.art.name;
-        as.type     = entry.art.type;
-        as.detector = effectiveDetectorName (entry.art);
+        as.name      = entry.art.name;
+        as.type      = entry.art.type;
+        if (entry.art.type == schemas::ArticulationType::Legato)
+            as.typeLabel = "Legato Transition";
+        as.detector  = effectiveDetectorName (entry.art);
         as.nTotal   = totalCellsByKey[key];
         if (entry.art.roundRobin.has_value())
             as.rrCount = entry.art.roundRobin->count;
