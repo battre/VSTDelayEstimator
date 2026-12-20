@@ -471,8 +471,20 @@ bool FindRangesDialog::probeOneRow (std::size_t rowIdx, std::uint32_t pluginId)
                 return false;
             if (trillRes.found)
             {
-                r                 = trillRes;
-                row.detectedTrill = true;
+                // Re-verify single-note silence in case the first probe ran while
+                // the sampler was still asynchronously preloading samples.
+                const auto singleRetry = measure::RangeProber::probe (*manager, pluginId, row.art, opts);
+                if (singleRetry.cancelled)
+                    return false;
+                if (singleRetry.found)
+                {
+                    r = singleRetry;
+                }
+                else
+                {
+                    r                 = trillRes;
+                    row.detectedTrill = true;
+                }
             }
         }
 

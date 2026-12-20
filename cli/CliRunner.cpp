@@ -1782,14 +1782,27 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                         manager, restore.pluginId, trillProbeArt, ropts);
                     if (trillRes.found)
                     {
-                        r                      = trillRes;
-                        detectedAsTwoNoteTrill = true;
-                        art.type               = schemas::ArticulationType::Trill;
-                        schemas::LegatoConfig lc;
-                        lc.holdFirstMs = 15;
-                        lc.intervals   = { 2 };
-                        lc.directions  = { schemas::LegatoDirection::Up };
-                        art.legato     = lc;
+                        // Re-verify single-note silence before reclassifying as Trill:
+                        // if the plugin was still asynchronously preloading samples
+                        // during the first probe (e.g. Opus / SINE), a single note
+                        // will now sound and the original articulation type is valid.
+                        const auto singleRetry = measure::RangeProber::probe (
+                            manager, restore.pluginId, art, ropts);
+                        if (singleRetry.found)
+                        {
+                            r = singleRetry;
+                        }
+                        else
+                        {
+                            r                      = trillRes;
+                            detectedAsTwoNoteTrill = true;
+                            art.type               = schemas::ArticulationType::Trill;
+                            schemas::LegatoConfig lc;
+                            lc.holdFirstMs = 15;
+                            lc.intervals   = { 2 };
+                            lc.directions  = { schemas::LegatoDirection::Up };
+                            art.legato     = lc;
+                        }
                     }
                 }
 

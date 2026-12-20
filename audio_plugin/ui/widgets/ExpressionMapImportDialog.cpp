@@ -1125,15 +1125,27 @@ bool ExpressionMapImportDialog::importOneRow (std::size_t rowIdx, std::uint32_t 
                     return false;
                 if (trillRes.found)
                 {
-                    r                      = trillRes;
-                    detectedAsTwoNoteTrill = true;
-                    art.type               = schemas::ArticulationType::Trill;
-                    row.chosenType         = schemas::ArticulationType::Trill;
-                    schemas::LegatoConfig lc;
-                    lc.holdFirstMs = 15;
-                    lc.intervals   = { 2 };
-                    lc.directions  = { schemas::LegatoDirection::Up };
-                    art.legato     = lc;
+                    // Re-verify single-note silence in case the first probe ran while
+                    // the sampler was still asynchronously preloading samples.
+                    const auto singleRetry = measure::RangeProber::probe (*manager, pluginId, art, opts);
+                    if (singleRetry.cancelled)
+                        return false;
+                    if (singleRetry.found)
+                    {
+                        r = singleRetry;
+                    }
+                    else
+                    {
+                        r                      = trillRes;
+                        detectedAsTwoNoteTrill = true;
+                        art.type               = schemas::ArticulationType::Trill;
+                        row.chosenType         = schemas::ArticulationType::Trill;
+                        schemas::LegatoConfig lc;
+                        lc.holdFirstMs = 15;
+                        lc.intervals   = { 2 };
+                        lc.directions  = { schemas::LegatoDirection::Up };
+                        art.legato     = lc;
+                    }
                 }
             }
 
