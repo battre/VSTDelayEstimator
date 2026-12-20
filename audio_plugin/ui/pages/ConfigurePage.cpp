@@ -147,21 +147,7 @@ ConfigurePage::ConfigurePage (hosting::HostedPluginManager& m,
 
     readDefaultsFromProject();
 
-    // Reflect a plugin the manager already has loaded — e.g. one that
-    // AppShell::openProject restored from `plugin.yaml`.  Without this the
-    // user sees "no plugin loaded" until they pick from the browser, even
-    // though the engine has one humming away.
-    if (const auto ids = manager.getPluginIds(); ! ids.empty())
-    {
-        loadedPluginId = ids.front();
-        if (const auto* data = manager.getPluginData (loadedPluginId))
-            currentDesc = data->description;
-        openEditorButton.setEnabled (true);
-        savePatchButton .setEnabled (true);
-        unloadButton    .setEnabled (true);
-    }
-
-    updateStatus();
+    syncFromManager();
 }
 
 ConfigurePage::~ConfigurePage()
@@ -178,6 +164,30 @@ void ConfigurePage::detachPlugin()
 {
     loadedPluginId = 0;
     currentDesc.reset();
+}
+
+void ConfigurePage::syncFromManager()
+{
+    if (const auto ids = manager.getPluginIds(); ! ids.empty())
+    {
+        loadedPluginId = ids.front();
+        if (const auto* data = manager.getPluginData (loadedPluginId))
+            currentDesc = data->description;
+        else
+            currentDesc.reset();
+        openEditorButton.setEnabled (true);
+        savePatchButton .setEnabled (true);
+        unloadButton    .setEnabled (true);
+    }
+    else
+    {
+        loadedPluginId = 0;
+        currentDesc.reset();
+        openEditorButton.setEnabled (project.hasPlugin());
+        savePatchButton .setEnabled (false);
+        unloadButton    .setEnabled (false);
+    }
+    updateStatus();
 }
 
 void ConfigurePage::paint (juce::Graphics& g)
@@ -289,7 +299,7 @@ void ConfigurePage::handlePluginChosen (juce::PluginDescription desc)
 
 void ConfigurePage::openEditor()
 {
-    if (loadedPluginId == 0 || ! currentDesc.has_value())
+    if (loadedPluginId == 0 && ! project.hasPlugin())
         return;
     if (onOpenEditorRequested)
         onOpenEditorRequested();
@@ -398,13 +408,35 @@ void ConfigurePage::updateStatus()
     if (! currentDesc.has_value())
     {
         loadedNameLabel.setColour (juce::Label::textColourId, theme::textDim());
-        loadedNameLabel.setText ("(none)", juce::dontSendNotification);
-        loadedDetailLabel.setText (
-            project.hasPatch() ? "Saved patch on disk — pick a plugin to load it."
-                               : juce::String(),
-            juce::dontSendNotification);
-        hintLabel.setText (app::utf8 (u8"→ Double-click an entry on the left to load a fresh instance."),
-                            juce::dontSendNotification);
+        if (project.hasPlugin())
+        {
+            juce::String configuredName ("Configured plugin");
+            try
+            {
+                const auto p = io::YamlIO::load (project.pluginYamlFile()).as<schemas::Plugin>();
+                if (! p.name.empty())
+                    configuredName = juce::String (p.name);
+            }
+            catch (...) {}
+
+            loadedNameLabel.setText (configuredName + " (not loaded)", juce::dontSendNotification);
+            loadedDetailLabel.setText (
+                project.hasPatch() ? "Saved patch on disk — click Open Plugin Editor to load."
+                                   : "Configured in project — click Open Plugin Editor to initialize.",
+                juce::dontSendNotification);
+            hintLabel.setText (app::utf8 (u8"→ Click Open Plugin Editor below, or double-click a plugin on the left."),
+                                juce::dontSendNotification);
+        }
+        else
+        {
+            loadedNameLabel.setText ("(none)", juce::dontSendNotification);
+            loadedDetailLabel.setText (
+                project.hasPatch() ? "Saved patch on disk — pick a plugin to load it."
+                                   : juce::String(),
+                juce::dontSendNotification);
+            hintLabel.setText (app::utf8 (u8"→ Double-click an entry on the left to load a fresh instance."),
+                                juce::dontSendNotification);
+        }
     }
     else
     {

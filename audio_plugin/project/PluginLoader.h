@@ -49,6 +49,7 @@ struct RestoreResult
  *  errors are reported through `errorMessage` so callers can decide
  *  whether to surface a dialog. */
 RestoreResult restorePluginAndPatch (Project&                       project,
-                                       hosting::HostedPluginManager&  manager);
+                                       hosting::HostedPluginManager&  manager,
+                                       bool                           allowBatchPlanFallback = true);
 
 }  // namespace vstdelayest::project::PluginLoader

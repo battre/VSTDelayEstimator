@@ -59,6 +59,7 @@
 #include "../audio_plugin/measure/Pipeline.h"
 #include "../audio_plugin/measure/RangeProber.h"
 #include "../audio_plugin/measure/VelocityZoneProber.h"
+#include "../audio_plugin/project/PatchIO.h"
 #include "../audio_plugin/project/PluginLoader.h"
 #include "../audio_plugin/project/ProjectIO.h"
 #include "../audio_plugin/project/ProjectScaffold.h"
@@ -1411,7 +1412,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
 
         if (proj->hasPlugin())
         {
-            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
+            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager, /*allowBatchPlanFallback*/ false);
         }
         else if (! batchInst->pluginPath.empty())
         {
@@ -1504,7 +1505,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
 
         if (proj->hasPlugin())
         {
-            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
+            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager, /*allowBatchPlanFallback*/ false);
         }
         else if (! batchInst->pluginPath.empty())
         {
@@ -1616,7 +1617,7 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
 
         if (proj->hasPlugin())
         {
-            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager);
+            restore = project::PluginLoader::restorePluginAndPatch (*proj, manager, /*allowBatchPlanFallback*/ false);
         }
         else if (! batchInst->pluginPath.empty())
         {
@@ -1685,6 +1686,36 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
     }
 
     const std::string pluginName = restore.description.name.toStdString();
+
+    // Persist a patch.yaml + binary state snapshot if the patch was loaded via
+    // vstpreset / kontakt_nki_dnd / opus_oib so opening this project in the
+    // Standalone GUI restores the exact loaded instrument immediately.
+    if (restore.patchApplied && ! proj->hasPatch())
+    {
+        if (auto* instance = manager.getPluginInstance (restore.pluginId))
+        {
+            try
+            {
+                juce::MemoryBlock capturedState;
+                instance->getStateInformation (capturedState);
+                if (! capturedState.isEmpty())
+                {
+                    const auto patchYaml = proj->root().getChildFile ("patches").getChildFile ("patch.yaml");
+                    const auto stateBin  = proj->root().getChildFile ("patches").getChildFile ("state").getChildFile ("patch.bin");
+                    const std::string patchName = ! proj->data().name.empty()
+                                                      ? proj->data().name
+                                                      : proj->root().getFileName().toStdString();
+                    project::PatchIO::writePatch (patchYaml, stateBin, restore.description, capturedState, patchName);
+                    proj->data().patchYaml = "patches/patch.yaml";
+                    project::ProjectIO::save (*proj);
+                }
+            }
+            catch (...)
+            {
+                // Non-fatal: measurement still proceeds even if snapshot write fails.
+            }
+        }
+    }
 
     const int sampleRate = static_cast<int> (manager.getCurrentSampleRate());
     const int blockSize  = manager.getCurrentBlockSize();

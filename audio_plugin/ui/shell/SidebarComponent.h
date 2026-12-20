@@ -50,9 +50,10 @@ public:
 
     struct PluginStatus
     {
-        bool         pluginLoaded { false };
+        bool         pluginLoaded     { false };
         juce::String pluginName;
-        bool         patchSaved   { false };
+        bool         patchSaved       { false };
+        bool         pluginConfigured { false };
     };
 
     SidebarComponent();

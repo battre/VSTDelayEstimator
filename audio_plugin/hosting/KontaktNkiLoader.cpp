@@ -226,6 +226,14 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
 {
     errorOut.clear();
 
+    static bool loadInProgress = false;
+    if (loadInProgress)
+    {
+        errorOut = "Another Kontakt NKI drop is already in progress.";
+        return false;
+    }
+    ScopedBoolGuard loadGuard (loadInProgress);
+
     if (! nkiFile.existsAsFile())
     {
         errorOut = "Kontakt patch file does not exist: " + nkiFile.getFullPathName().toStdString();
@@ -313,11 +321,21 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
             return false;
         }
 
+        constexpr std::size_t kSignificantSizeDeltaBytes = 256;
+
         const auto settleStart    = std::chrono::steady_clock::now();
         const auto settleDeadline = settleStart + std::chrono::milliseconds (effectiveSettleMs);
 
-        StateFingerprint lastState      = beforeFingerprint;
-        auto             lastChangeTime = settleStart;
+        std::size_t lastSignificantSize = beforeFingerprint.size;
+        bool        sizeChanged         = false;
+        bool        hashChanged         = false;
+        auto        lastSizeChangeTime  = settleStart;
+        auto        firstHashChangeTime = settleStart;
+
+        auto sizeDelta = [] (std::size_t a, std::size_t b) noexcept -> std::size_t
+        {
+            return a > b ? (a - b) : (b - a);
+        };
 
         while (std::chrono::steady_clock::now() < settleDeadline)
         {
@@ -329,17 +347,35 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
             if (cur != beforeFingerprint)
                 stateChangedOut = true;
 
-            if (cur != lastState)
+            // Ignore tiny compressed-size jitter caused by live audio / KSP
+            // counters mutating inside Kontakt's state blob; only treat
+            // structural changes (> 256 B) as still loading.
+            if (sizeDelta (cur.size, lastSignificantSize) > kSignificantSizeDeltaBytes)
             {
-                lastState      = cur;
-                lastChangeTime = now;
+                lastSignificantSize = cur.size;
+                lastSizeChangeTime  = now;
+                if (sizeDelta (cur.size, beforeFingerprint.size) > kSignificantSizeDeltaBytes)
+                    sizeChanged = true;
             }
 
-            if (stateChangedOut)
+            if (! hashChanged && cur.hash != beforeFingerprint.hash)
+            {
+                hashChanged         = true;
+                firstHashChangeTime = now;
+            }
+
+            if (sizeChanged)
             {
                 const auto stableMs = std::chrono::duration_cast<std::chrono::milliseconds> (
-                                          now - lastChangeTime).count();
+                                          now - lastSizeChangeTime).count();
                 if (stableMs >= kStableAfterChangeMs)
+                    break;
+            }
+            else if (hashChanged)
+            {
+                const auto sinceHashMs = std::chrono::duration_cast<std::chrono::milliseconds> (
+                                             now - firstHashChangeTime).count();
+                if (sinceHashMs >= kFallbackUnchangedMs)
                     break;
             }
             else

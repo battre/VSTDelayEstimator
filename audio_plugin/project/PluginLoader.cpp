@@ -17,8 +17,14 @@
 #include "PluginLoader.h"
 
 #include "PatchIO.h"
+#include "ProjectIO.h"
+#include "../hosting/KontaktNkiLoader.h"
+#include "../hosting/NksPresetLoader.h"
+#include "../hosting/OpusPresetLoader.h"
 #include "../hosting/PluginScanner.h"
+#include "../hosting/VstPresetLoader.h"
 #include "../io/YamlIO.h"
+#include "../schemas/BatchPlan.h"
 #include "../schemas/Plugin.h"
 #include "../schemas/Patch.h"
 
@@ -117,10 +123,117 @@ bool buildDescription (const schemas::Plugin&        p,
     return ! outDesc.fileOrIdentifier.isEmpty();
 }
 
+juce::File resolveBatchPath (const std::string& raw, const juce::File& baseDir)
+{
+    if (raw.empty())
+        return {};
+    const juce::String s (raw);
+    if (s == "~")
+        return juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    if (s.startsWith ("~/"))
+        return juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (s.substring (2));
+    if (juce::File::isAbsolutePath (s))
+        return juce::File (s);
+    return baseDir.getChildFile (s);
+}
+
+bool tryApplyFromSiblingBatchPlan (Project&                   project,
+                                   juce::AudioPluginInstance& instance,
+                                   juce::String&              errorOut)
+{
+    const auto planDir  = project.root().getParentDirectory();
+    const auto planFile = planDir.getChildFile ("batch_plan.yaml");
+    if (! planFile.existsAsFile())
+        return false;
+
+    schemas::BatchPlan plan;
+    try
+    {
+        plan = schemas::loadBatchPlan (planFile);
+    }
+    catch (...)
+    {
+        return false;
+    }
+
+    const auto outputRoot = plan.outputRoot.empty()
+                                ? planDir
+                                : resolveBatchPath (plan.outputRoot, planDir);
+
+    const schemas::BatchInstrument* matched = nullptr;
+    for (const auto& inst : plan.instruments)
+    {
+        const auto resolved = resolveBatchPath (inst.projectDir, outputRoot);
+        if (resolved == project.root())
+        {
+            matched = &inst;
+            break;
+        }
+    }
+    if (matched == nullptr || matched->patchPath.empty())
+        return false;
+
+    const auto patchFile = resolveBatchPath (matched->patchPath, planDir);
+    if (! patchFile.existsAsFile())
+        return false;
+
+    std::string err;
+    if (matched->loader == schemas::BatchLoaderType::OpusOib)
+    {
+        hosting::VstPresetData preset;
+        hosting::OpusOibOptions opts;
+        opts.disableReverb = matched->disableReverb;
+        if (hosting::loadOpusOibFile (patchFile, preset, err, opts)
+            && hosting::applyVstPresetToPlugin (instance, preset, err))
+            return true;
+        if (! err.empty())
+            errorOut = "Batch plan opus_oib fallback failed: " + juce::String (err);
+        return false;
+    }
+
+    if (matched->loader == schemas::BatchLoaderType::VstPreset)
+    {
+        hosting::VstPresetData preset;
+        if (hosting::loadVstPresetFile (patchFile, preset, err)
+            && hosting::applyVstPresetToPlugin (instance, preset, err))
+            return true;
+        if (! err.empty())
+            errorOut = "Batch plan vstpreset fallback failed: " + juce::String (err);
+        return false;
+    }
+
+    if (matched->loader == schemas::BatchLoaderType::KontaktNkiDnd)
+    {
+        const auto ext = patchFile.getFileExtension().toLowerCase();
+        if (ext == ".nksn" || ext == ".nksf")
+        {
+            hosting::NksPresetData nks;
+            if (hosting::loadNksPresetFile (patchFile, nks, err)
+                && hosting::applyNksPresetToPlugin (instance, nks, err))
+                return true;
+            if (! err.empty())
+                errorOut = "Batch plan NKS fallback failed: " + juce::String (err);
+            return false;
+        }
+
+        const auto snapFile = matched->snapshotPath.empty()
+                                  ? juce::File{}
+                                  : resolveBatchPath (matched->snapshotPath, planDir);
+        if (hosting::loadKontaktNkiIntoPlugin (instance, patchFile, 30000, err, 15000, snapFile))
+            return true;
+        if (! err.empty())
+            errorOut = "Batch plan Kontakt drop fallback failed: " + juce::String (err);
+        return false;
+    }
+
+    return false;
+}
+
 }  // namespace
 
 RestoreResult restorePluginAndPatch (Project&                      project,
-                                       hosting::HostedPluginManager& manager)
+                                       hosting::HostedPluginManager& manager,
+                                       bool                          allowBatchPlanFallback)
 {
     RestoreResult r;
 
@@ -176,6 +289,45 @@ RestoreResult restorePluginAndPatch (Project&                      project,
     }
     r.pluginLoaded = true;
     r.patchApplied = ! state.isEmpty();
+
+    if (! r.patchApplied && allowBatchPlanFallback)
+    {
+        if (auto* instance = manager.getPluginInstance (r.pluginId))
+        {
+            juce::String fallbackErr;
+            if (tryApplyFromSiblingBatchPlan (project, *instance, fallbackErr))
+            {
+                r.patchApplied = true;
+
+                // Cache the restored plugin state as patches/patch.yaml so
+                // future opens skip the slow batch-plan loader (e.g. Kontakt DnD).
+                try
+                {
+                    juce::MemoryBlock capturedState;
+                    instance->getStateInformation (capturedState);
+                    if (! capturedState.isEmpty())
+                    {
+                        const auto patchYaml = project.root().getChildFile ("patches").getChildFile ("patch.yaml");
+                        const auto stateBin  = project.root().getChildFile ("patches").getChildFile ("state").getChildFile ("patch.bin");
+                        const std::string patchName = ! project.data().name.empty()
+                                                          ? project.data().name
+                                                          : project.root().getFileName().toStdString();
+                        PatchIO::writePatch (patchYaml, stateBin, r.description, capturedState, patchName);
+                        project.data().patchYaml = "patches/patch.yaml";
+                        ProjectIO::save (project);
+                    }
+                }
+                catch (...)
+                {
+                    // Non-fatal: the patch is already loaded in the live plugin.
+                }
+            }
+            else if (fallbackErr.isNotEmpty() && r.errorMessage.isEmpty())
+            {
+                r.errorMessage = fallbackErr;
+            }
+        }
+    }
     return r;
 }
 

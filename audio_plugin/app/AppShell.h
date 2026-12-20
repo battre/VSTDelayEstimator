@@ -149,8 +149,12 @@ private:
     std::unique_ptr<juce::Component>                 welcomePage;
     std::array<std::unique_ptr<juce::Component>, 7>  stepPages;
 
+    class LoadingOverlay;
+
     ui::shell::SidebarComponent     sidebar;
-    juce::Component*                visiblePage { nullptr };
+    juce::Component*                visiblePage     { nullptr };
+    std::unique_ptr<LoadingOverlay> loadingOverlay;
+    bool                            restoringPlugin { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AppShell)
 };

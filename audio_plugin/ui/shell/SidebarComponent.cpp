@@ -118,7 +118,8 @@ void SidebarComponent::setProject (const project::Project* p)
 void SidebarComponent::setPluginStatus (const PluginStatus& status)
 {
     pluginStatus = status;
-    pluginEditorButton.setEnabled (projectPtr != nullptr && pluginStatus.pluginLoaded);
+    pluginEditorButton.setEnabled (projectPtr != nullptr
+                                   && (pluginStatus.pluginLoaded || pluginStatus.pluginConfigured));
     repaint();
 }
 
@@ -131,7 +132,15 @@ void SidebarComponent::setActiveStep (app::Step s)
 juce::String SidebarComponent::pluginStatusText() const
 {
     if (! pluginStatus.pluginLoaded)
+    {
+        if (pluginStatus.pluginConfigured)
+        {
+            const auto name = pluginStatus.pluginName.isNotEmpty() ? pluginStatus.pluginName
+                                                                   : juce::String ("Plugin");
+            return name + app::utf8 (u8" · not loaded");
+        }
         return "No plugin loaded";
+    }
 
     const auto name = pluginStatus.pluginName.isNotEmpty() ? pluginStatus.pluginName
                                                            : juce::String ("Plugin");

@@ -308,6 +308,54 @@ private:
 
 }  // namespace
 
+class AppShell::LoadingOverlay final : public juce::Component
+{
+public:
+    LoadingOverlay()
+    {
+        setInterceptsMouseClicks (true, true);
+        setAlwaysOnTop (true);
+    }
+
+    void setMessage (const juce::String& titleText, const juce::String& subtitleText)
+    {
+        title    = titleText;
+        subtitle = subtitleText;
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (theme::bg().withAlpha (0.82f));
+
+        const auto card = getLocalBounds().withSizeKeepingCentre (
+            juce::jmin (460, getWidth() - 48), 112).toFloat();
+
+        g.setColour (theme::surface());
+        g.fillRoundedRectangle (card, 8.0f);
+        g.setColour (theme::border());
+        g.drawRoundedRectangle (card, 8.0f, 1.0f);
+
+        auto inner = card.reduced (20.0f, 16.0f);
+        g.setColour (theme::text());
+        g.setFont (juce::FontOptions (15.5f, juce::Font::bold));
+        g.drawFittedText (title, inner.removeFromTop (30.0f).toNearestInt(),
+                          juce::Justification::centred, 1);
+
+        inner.removeFromTop (6.0f);
+        g.setColour (theme::textDim());
+        g.setFont (juce::FontOptions (13.0f));
+        g.drawFittedText (subtitle, inner.toNearestInt(),
+                          juce::Justification::centred, 2);
+    }
+
+private:
+    juce::String title;
+    juce::String subtitle;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LoadingOverlay)
+};
+
 AppShell::AppShell (hosting::HostedPluginManager& m,
                        audition::AuditionEngine*    engine)
     : manager (m), auditionEngine (engine)
@@ -348,6 +396,9 @@ AppShell::AppShell (hosting::HostedPluginManager& m,
     welcomePage = std::move (welcome);
     addAndMakeVisible (*welcomePage);
     visiblePage = welcomePage.get();
+
+    loadingOverlay = std::make_unique<LoadingOverlay>();
+    addChildComponent (*loadingOverlay);
 }
 
 AppShell::~AppShell()
@@ -369,6 +420,73 @@ Step AppShell::initialStepForProject (const project::Project& proj)
 
 void AppShell::openPluginEditor()
 {
+    if (restoringPlugin)
+        return;
+
+    // Lazy-load the configured plugin & patch on first editor open rather than
+    // blocking project open when the user may only want to inspect results.
+    if (manager.getPluginIds().empty() && project.has_value() && project->hasPlugin())
+    {
+        struct RestoreGuard
+        {
+            AppShell& shell;
+            explicit RestoreGuard (AppShell& s) noexcept : shell (s) { shell.restoringPlugin = true; }
+            ~RestoreGuard()
+            {
+                shell.restoringPlugin = false;
+                if (shell.loadingOverlay != nullptr)
+                    shell.loadingOverlay->setVisible (false);
+            }
+        } guard (*this);
+
+        juce::String pluginTitle ("Plugin");
+        try
+        {
+            const auto p = io::YamlIO::load (project->pluginYamlFile()).as<schemas::Plugin>();
+            if (! p.name.empty())
+                pluginTitle = juce::String (p.name);
+        }
+        catch (...) {}
+
+        if (loadingOverlay != nullptr)
+        {
+            loadingOverlay->setMessage (
+                "Initializing " + pluginTitle + utf8 (u8"…"),
+                "Loading instrument and restoring patch. This may take some time" + utf8 (u8"…"));
+            loadingOverlay->setBounds (getLocalBounds());
+            loadingOverlay->toFront (false);
+            loadingOverlay->setVisible (true);
+            loadingOverlay->repaint();
+            if (auto* peer = getPeer())
+                peer->performAnyPendingRepaintsNow();
+        }
+
+        const auto result = project::PluginLoader::restorePluginAndPatch (*project, manager);
+
+        if (loadingOverlay != nullptr)
+            loadingOverlay->setVisible (false);
+
+        if (auto* cfg = dynamic_cast<ui::pages::ConfigurePage*> (
+                stepPages[stepIndex (Step::Configure)].get()))
+        {
+            cfg->syncFromManager();
+        }
+        refreshSidebar();
+
+        if (! result.pluginLoaded)
+        {
+            juce::AlertWindow::showAsync (
+                juce::MessageBoxOptions{}
+                    .withIconType (juce::MessageBoxIconType::WarningIcon)
+                    .withTitle    ("Could not restore plugin")
+                    .withMessage  (juce::String ("Open the Configure step to re-pick the plugin.\n\n")
+                                       + result.errorMessage)
+                    .withButton   ("OK", 1),
+                nullptr);
+            return;
+        }
+    }
+
     const auto ids = manager.getPluginIds();
     if (ids.empty())
         return;
@@ -422,6 +540,9 @@ bool AppShell::isPluginEditorOpen() const noexcept
 
 bool AppShell::openProject (const juce::File& dir)
 {
+    if (restoringPlugin)
+        return false;
+
     std::optional<project::Project> loaded;
     try
     {
@@ -441,31 +562,16 @@ bool AppShell::openProject (const juce::File& dir)
         return false;
     }
 
-    // Close any open PluginEditorWindow and tear down existing pages before
-    // replacing `project` or unloading/restoring plugins (zero UAF).
+    // Close any open PluginEditorWindow, unload any previously-loaded plugin
+    // from an earlier project, and tear down existing pages before replacing
+    // `project` (zero UAF).  The new project's plugin/patch is loaded lazily
+    // when the user opens the plugin editor so opening a project stays instant.
     closePluginEditor();
     clearPages();
+    for (const auto existingId : manager.getPluginIds())
+        manager.unloadPlugin (existingId);
     project = std::move (*loaded);
     recents.add (dir);
-
-    // Auto-restore the persisted plugin + patch so the user lands back where
-    // they left off, instead of having to re-pick the plugin from the
-    // Configure page every time.
-    if (project->hasPlugin())
-    {
-        const auto result = project::PluginLoader::restorePluginAndPatch (*project, manager);
-        if (! result.pluginLoaded)
-        {
-            juce::AlertWindow::showAsync (
-                juce::MessageBoxOptions{}
-                    .withIconType (juce::MessageBoxIconType::WarningIcon)
-                    .withTitle    ("Could not restore plugin")
-                    .withMessage  (juce::String ("Open the Configure step to re-pick the plugin.\n\n")
-                                       + result.errorMessage)
-                    .withButton   ("OK", 1),
-                nullptr);
-        }
-    }
 
     rebuildPagesForOpenProject();
     currentStep = initialStepForProject (*project);
@@ -483,6 +589,8 @@ bool AppShell::openProject (const juce::File& dir)
 
 bool AppShell::createProject (const juce::File& dir, const juce::String& name)
 {
+    if (restoringPlugin)
+        return false;
     try
     {
         project::ProjectScaffold::create (dir, name.toStdString());
@@ -504,7 +612,7 @@ bool AppShell::createProject (const juce::File& dir, const juce::String& name)
 bool AppShell::cloneProjectForNextPatch (const juce::File&   destination,
                                          const juce::String& newName)
 {
-    if (! project.has_value())
+    if (restoringPlugin || ! project.has_value())
         return false;
 
     try
@@ -658,6 +766,8 @@ void AppShell::showCloneForNextPatchDialog()
 
 void AppShell::closeProject()
 {
+    if (restoringPlugin)
+        return;
     closePluginEditor();
     sidebar.setProject (nullptr);
     sidebar.setPluginStatus ({});
@@ -677,7 +787,7 @@ void AppShell::closeProject()
 
 void AppShell::navigateTo (Step s)
 {
-    if (! project.has_value())
+    if (restoringPlugin || ! project.has_value())
         return;
     if (s == currentStep)
         return;
@@ -753,6 +863,17 @@ void AppShell::refreshSidebar()
             status.pluginLoaded = true;
             status.pluginName   = data->description.name;
         }
+    }
+    else if (project->hasPlugin())
+    {
+        status.pluginConfigured = true;
+        try
+        {
+            const auto p = io::YamlIO::load (project->pluginYamlFile()).as<schemas::Plugin>();
+            if (! p.name.empty())
+                status.pluginName = juce::String (p.name);
+        }
+        catch (...) {}
     }
     status.patchSaved = project->hasPatch();
     sidebar.setPluginStatus (status);
@@ -878,6 +999,8 @@ void AppShell::resized()
     }
     if (visiblePage != nullptr)
         visiblePage->setBounds (bounds);
+    if (loadingOverlay != nullptr)
+        loadingOverlay->setBounds (getLocalBounds());
 }
 
 }  // namespace vstdelayest::app

@@ -73,6 +73,10 @@ public:
      *  switch (e.g. "Clone for Next Patch…"). */
     void detachPlugin();
 
+    /** Re-read the currently loaded plugin (if any) from `HostedPluginManager`
+     *  and refresh button enabled states and status labels. */
+    void syncFromManager();
+
     void paint   (juce::Graphics& g) override;
     void resized() override;
 
