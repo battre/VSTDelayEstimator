@@ -522,7 +522,7 @@ h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em
 }
 .triage-toggle input { cursor: pointer; accent-color: var(--accent); }
 .triage-toggle:hover { color: var(--text); }
-body:not(.show-triage) .triage-only { display: none !important; }
+body:not(.show-details) .details-only { display: none !important; }
 .triage-header {
   display: flex;
   flex-wrap: wrap;
@@ -740,10 +740,10 @@ const char* renderScript()
   });
   activateTab(DATA.defaultTab || 'all');
 
-  const toggleTriageEl = document.getElementById('toggle-triage');
-  function applyTriageVisibility() {
-    const show = !!(toggleTriageEl && toggleTriageEl.checked);
-    document.body.classList.toggle('show-triage', show);
+  const toggleDetailsEl = document.getElementById('toggle-details');
+  function applyDetailsVisibility() {
+    const show = !!(toggleDetailsEl && toggleDetailsEl.checked);
+    document.body.classList.toggle('show-details', show);
     if (!show) {
       const triagePanel = document.getElementById('panel-triage');
       if (triagePanel && triagePanel.classList.contains('active')) {
@@ -751,10 +751,10 @@ const char* renderScript()
       }
     }
   }
-  if (toggleTriageEl) {
-    toggleTriageEl.addEventListener('change', applyTriageVisibility);
+  if (toggleDetailsEl) {
+    toggleDetailsEl.addEventListener('change', applyDetailsVisibility);
   }
-  applyTriageVisibility();
+  applyDetailsVisibility();
 
   // Render Needs Attention tab
   function renderTriage() {
@@ -1027,7 +1027,7 @@ const char* renderScript()
       parts.push('<div class="inst-card status-' + escHtml(g.status || 'pending') + '">');
       parts.push('<div class="triage-header">');
       parts.push('<span class="triage-title">' + titleHtml + '</span>');
-      parts.push(statusPill(g.status));
+      parts.push('<span class="details-only">' + statusPill(g.status) + '</span>');
       if (g.pluginName) {
         parts.push('<span class="triage-meta">' + escHtml(g.pluginName) + '</span>');
       }
@@ -1047,7 +1047,7 @@ const char* renderScript()
         thSortable('ciWidthMs', '95% CI', 'num') +
         thSortable('iqrMs', 'IQR', 'num') +
         thSortable('nValid', 'Valid', 'num') +
-        thSortable('flags', 'Triage', 'triage-only') +
+        thSortable('flags', 'Triage', 'details-only') +
         '</tr></thead><tbody>');
 
       rows.forEach(function(r) {
@@ -1069,7 +1069,7 @@ const char* renderScript()
         parts.push('<tr>' +
           '<td><strong>' + escHtml(r.articulation) + '</strong>'
             + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
-            + (r.detector ? '<span class="sub">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
+            + (r.detector ? '<span class="sub details-only">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
           '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
           '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
           '<td class="num mono delay-col">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
@@ -1078,7 +1078,7 @@ const char* renderScript()
           '<td class="num">' + escHtml(ciStr) + '</td>' +
           '<td class="num">' + iqrCellHtml + '</td>' +
           '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + '</td>' +
-          '<td class="triage-col triage-only">' + triageHtml + '</td>' +
+          '<td class="triage-col details-only">' + triageHtml + '</td>' +
           '</tr>');
       });
 
@@ -1528,7 +1528,7 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << "    <div class=\"kpi-card " << attentionKpiClass << "\"><div class=\"k\">Needs Attention</div><div class=\"v\">"
          << data.flaggedInstruments << "</div><div class=\"s\">" << data.flaggedArticulations
          << " flagged articulation" << (data.flaggedArticulations == 1 ? "" : "s")
-         << "</div><label class=\"triage-toggle\"><input id=\"toggle-triage\" type=\"checkbox\"> Show triage</label></div>\n"
+         << "</div><label class=\"triage-toggle\"><input id=\"toggle-details\" type=\"checkbox\"> Measurement details</label></div>\n"
          << "    <div class=\"kpi-card " << (data.failedCount > 0 ? "kpi-bad" : "") << "\"><div class=\"k\">Failed</div><div class=\"v\">"
          << data.failedCount << "</div></div>\n"
          << "    <div class=\"kpi-card\"><div class=\"k\">Needs Prep</div><div class=\"v\">"
@@ -1542,7 +1542,7 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"all\" role=\"tab\">"
          << "All Measurements <span class=\"tab-count\">"
          << data.totalArticulations << "</span></button>\n"
-         << "    <button type=\"button\" class=\"tab-btn triage-only\" data-tab=\"triage\" role=\"tab\">"
+         << "    <button type=\"button\" class=\"tab-btn details-only\" data-tab=\"triage\" role=\"tab\">"
          << "Needs Attention <span class=\"tab-count" << triageBadgeClass << "\">"
          << data.flaggedInstruments << "</span></button>\n"
          << "  </div>\n";
