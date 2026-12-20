@@ -1994,14 +1994,21 @@ private:
         }
         else
         {
-            // Sum the first two channels of the original to mono (matches the
-            // audition tab's behaviour for split monitoring; multi-out plugin
-            // bundles past channel 1 are typically silent aux sends anyway).
-            const int instCh = (monitorMode == MonitorMode::ClickLeftInstrumentRight) ? 1 : 0;
-            const int chToSum = std::min (2, origCh);
-            const float gain  = (chToSum > 0) ? (1.0f / static_cast<float> (chToSum)) : 1.0f;
+            // Sum the first two channels of the original to mono into the
+            // instrument side.  Use unity gain (L + R) for stereo (and +3 dB
+            // for mono) instead of 0.5*(L + R) so perceived loudness matches
+            // dual-channel Overlay playback (compensating for both stereo-to-
+            // mono power loss and single-ear/speaker playback), then scale
+            // down only if needed so hot correlated samples never clip.
+            const int   instCh  = (monitorMode == MonitorMode::ClickLeftInstrumentRight) ? 1 : 0;
+            const int   chToSum = std::min (2, origCh);
+            const float sumGain = (chToSum == 1) ? 1.41421356f : 1.0f;
             for (int ch = 0; ch < chToSum; ++ch)
-                playbackBuffer.addFrom (instCh, 0, analysis.audio, ch, 0, numS, gain);
+                playbackBuffer.addFrom (instCh, 0, analysis.audio, ch, 0, numS, sumGain);
+
+            const float peak = playbackBuffer.getMagnitude (instCh, 0, numS);
+            if (peak > 0.98f)
+                playbackBuffer.applyGain (instCh, 0, numS, 0.98f / peak);
         }
 
         if (const auto clickSec = clickSourceSec(); clickSec.has_value())
@@ -2011,7 +2018,7 @@ private:
             // through whatever the instrument is doing at the anchor.
             const int len    = std::max (1, static_cast<int> (0.006 * sr));
             const double f   = 1800.0;
-            const float amp  = 0.45f;
+            const float amp  = split ? 0.63f : 0.45f;
             const auto start = static_cast<int> (std::round (*clickSec * sr));
 
             // Channel mask for the click: overlay → every channel; split →
