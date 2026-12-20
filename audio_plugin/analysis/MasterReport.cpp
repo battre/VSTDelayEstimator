@@ -510,18 +510,6 @@ h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em
 }
 .inst-card.status-failed { border-left-color: var(--bad); }
 .inst-card.status-pending, .inst-card.status-skipped { border-left-color: var(--text-dim); }
-.triage-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--text-dim);
-  cursor: pointer;
-  user-select: none;
-}
-.triage-toggle input { cursor: pointer; accent-color: var(--accent); }
-.triage-toggle:hover { color: var(--text); }
 body:not(.show-details) .details-only { display: none !important; }
 .triage-header {
   display: flex;
@@ -726,11 +714,14 @@ const char* renderScript()
   // Tab switching
   const tabBtns = document.querySelectorAll('.tab-btn');
   function activateTab(tabId) {
+    const showDetails = (tabId === 'details');
+    document.body.classList.toggle('show-details', showDetails);
+    const panelId = (tabId === 'triage') ? 'panel-triage' : 'panel-all';
     tabBtns.forEach(function(b) {
       b.classList.toggle('active', b.getAttribute('data-tab') === tabId);
     });
     document.querySelectorAll('.tab-panel').forEach(function(p) {
-      p.classList.toggle('active', p.id === 'panel-' + tabId);
+      p.classList.toggle('active', p.id === panelId);
     });
   }
   tabBtns.forEach(function(b) {
@@ -739,22 +730,6 @@ const char* renderScript()
     });
   });
   activateTab(DATA.defaultTab || 'all');
-
-  const toggleDetailsEl = document.getElementById('toggle-details');
-  function applyDetailsVisibility() {
-    const show = !!(toggleDetailsEl && toggleDetailsEl.checked);
-    document.body.classList.toggle('show-details', show);
-    if (!show) {
-      const triagePanel = document.getElementById('panel-triage');
-      if (triagePanel && triagePanel.classList.contains('active')) {
-        activateTab('all');
-      }
-    }
-  }
-  if (toggleDetailsEl) {
-    toggleDetailsEl.addEventListener('change', applyDetailsVisibility);
-  }
-  applyDetailsVisibility();
 
   // Render Needs Attention tab
   function renderTriage() {
@@ -1527,8 +1502,7 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << data.doneCount << "</div></div>\n"
          << "    <div class=\"kpi-card " << attentionKpiClass << "\"><div class=\"k\">Needs Attention</div><div class=\"v\">"
          << data.flaggedInstruments << "</div><div class=\"s\">" << data.flaggedArticulations
-         << " flagged articulation" << (data.flaggedArticulations == 1 ? "" : "s")
-         << "</div><label class=\"triage-toggle\"><input id=\"toggle-details\" type=\"checkbox\"> Measurement details</label></div>\n"
+         << " flagged articulation" << (data.flaggedArticulations == 1 ? "" : "s") << "</div></div>\n"
          << "    <div class=\"kpi-card " << (data.failedCount > 0 ? "kpi-bad" : "") << "\"><div class=\"k\">Failed</div><div class=\"v\">"
          << data.failedCount << "</div></div>\n"
          << "    <div class=\"kpi-card\"><div class=\"k\">Needs Prep</div><div class=\"v\">"
@@ -1542,7 +1516,10 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"all\" role=\"tab\">"
          << "All Measurements <span class=\"tab-count\">"
          << data.totalArticulations << "</span></button>\n"
-         << "    <button type=\"button\" class=\"tab-btn details-only\" data-tab=\"triage\" role=\"tab\">"
+         << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"details\" role=\"tab\">"
+         << "Measurement Details <span class=\"tab-count\">"
+         << data.totalArticulations << "</span></button>\n"
+         << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"triage\" role=\"tab\">"
          << "Needs Attention <span class=\"tab-count" << triageBadgeClass << "\">"
          << data.flaggedInstruments << "</span></button>\n"
          << "  </div>\n";
