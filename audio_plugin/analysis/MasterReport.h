@@ -43,22 +43,35 @@ struct TriageFlag
     std::string message;
 };
 
+/** Per-velocity-layer stats for multi-velocity legato / velocity-tiered rows. */
+struct MasterVelocityLayer
+{
+    int    velocity                { 0 };
+    int    recommendedTrackDelayMs { 0 };
+    double medianMs                { 0.0 };
+    double ciLowMs                 { 0.0 };
+    double ciHighMs                { 0.0 };
+    double iqrMs                   { 0.0 };
+    int    nValid                  { 0 };
+};
+
 /** Per-articulation row in the Master Studio Dashboard. */
 struct MasterArticulationRow
 {
-    std::string              name;
-    std::string              type;  ///< "short" | "sustain" | "legato" | "trill" | "from_prefix"
-    std::string              detector;
-    double                   medianMs                { 0.0 };
-    int                      recommendedTrackDelayMs { 0 };
-    double                   ciLowMs                 { 0.0 };
-    double                   ciHighMs                { 0.0 };
-    double                   iqrMs                   { 0.0 };
-    bool                     velocityTiered          { false };
-    double                   withinVelocityIqrMs     { 0.0 };
-    std::map<int, int>       velocityTrackDelaysMs;
-    int                      nValid                  { 0 };
-    int                      nTotal                  { 0 };
+    std::string                      name;
+    std::string                      type;  ///< "short" | "sustain" | "legato" | "Legato Attack" | "Legato Transition" | "trill" | "from_prefix"
+    std::string                      detector;
+    double                           medianMs                { 0.0 };
+    int                              recommendedTrackDelayMs { 0 };
+    double                           ciLowMs                 { 0.0 };
+    double                           ciHighMs                { 0.0 };
+    double                           iqrMs                   { 0.0 };
+    bool                             velocityTiered          { false };
+    double                           withinVelocityIqrMs     { 0.0 };
+    std::map<int, int>               velocityTrackDelaysMs;
+    std::vector<MasterVelocityLayer> velocityLayers;
+    int                              nValid                  { 0 };
+    int                              nTotal                  { 0 };
     double                   upDownSpreadMs          { 0.0 };
     double                   meanYinConfidence       { 0.0 };
     int                      rrCount                 { 0 };

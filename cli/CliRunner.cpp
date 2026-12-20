@@ -1036,6 +1036,28 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
             as.velocityTiered          = agg.velocityTiered;
             as.withinVelocityIqrMs     = agg.withinVelocityIqrMs;
             as.velocityTrackDelaysMs   = rec.recommendedTrackDelayMsByVelocity;
+            if ((entry.art.type == schemas::ArticulationType::Legato || agg.velocityTiered)
+                && agg.perVelocity.size() >= 2)
+            {
+                as.velocityLayers.reserve (agg.perVelocity.size());
+                for (const auto& vb : agg.perVelocity)
+                {
+                    if (vb.n <= 0)
+                        continue;
+                    schemas::VelocityLayerSummary vl;
+                    vl.velocity                = vb.velocity;
+                    const auto dit             = rec.recommendedTrackDelayMsByVelocity.find (vb.velocity);
+                    vl.recommendedTrackDelayMs = (dit != rec.recommendedTrackDelayMsByVelocity.end())
+                                                     ? dit->second
+                                                     : -static_cast<int> (std::lround (vb.medianMs));
+                    vl.medianMs                = vb.medianMs;
+                    vl.ciLowMs                 = vb.ci95LowMs;
+                    vl.ciHighMs                = vb.ci95HighMs;
+                    vl.iqrMs                   = vb.iqrMs();
+                    vl.nValid                  = vb.n;
+                    as.velocityLayers.push_back (vl);
+                }
+            }
             as.nValid                  = agg.totalN;
             as.warnings                = rec.warnings;
 

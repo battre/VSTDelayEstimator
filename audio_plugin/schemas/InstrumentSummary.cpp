@@ -108,6 +108,23 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
             m[vel] = delay;
         node["velocity_track_delays_ms"] = m;
     }
+    if (! rhs.velocityLayers.empty())
+    {
+        Node seq (NodeType::Sequence);
+        for (const auto& vl : rhs.velocityLayers)
+        {
+            Node item (NodeType::Map);
+            item["velocity"]                   = vl.velocity;
+            item["recommended_track_delay_ms"] = vl.recommendedTrackDelayMs;
+            item["median_ms"]                  = vl.medianMs;
+            item["ci_low_ms"]                  = vl.ciLowMs;
+            item["ci_high_ms"]                 = vl.ciHighMs;
+            item["iqr_ms"]                     = vl.iqrMs;
+            item["n_valid"]                    = vl.nValid;
+            seq.push_back (item);
+        }
+        node["velocity_layers"] = seq;
+    }
     node["n_valid"]                    = rhs.nValid;
     node["n_total"]                    = rhs.nTotal;
     if (rhs.upDownSpreadMs.has_value())
@@ -162,6 +179,26 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
             return false;
         for (const auto& kv : m)
             rhs.velocityTrackDelaysMs.emplace (kv.first.as<int>(), kv.second.as<int>());
+    }
+    if (const auto vls = present ("velocity_layers"))
+    {
+        if (! vls.IsSequence())
+            return false;
+        rhs.velocityLayers.reserve (vls.size());
+        for (const auto& item : vls)
+        {
+            if (! item.IsMap())
+                return false;
+            vstdelayest::schemas::VelocityLayerSummary vl;
+            if (auto n = item["velocity"];                   n && ! n.IsNull()) vl.velocity                = n.as<int>();
+            if (auto n = item["recommended_track_delay_ms"]; n && ! n.IsNull()) vl.recommendedTrackDelayMs = n.as<int>();
+            if (auto n = item["median_ms"];                  n && ! n.IsNull()) vl.medianMs                = n.as<double>();
+            if (auto n = item["ci_low_ms"];                  n && ! n.IsNull()) vl.ciLowMs                 = n.as<double>();
+            if (auto n = item["ci_high_ms"];                 n && ! n.IsNull()) vl.ciHighMs                = n.as<double>();
+            if (auto n = item["iqr_ms"];                     n && ! n.IsNull()) vl.iqrMs                   = n.as<double>();
+            if (auto n = item["n_valid"];                    n && ! n.IsNull()) vl.nValid                  = n.as<int>();
+            rhs.velocityLayers.push_back (vl);
+        }
     }
     if (const auto n = present ("n_valid"))                    rhs.nValid                  = n.as<int>();
     if (const auto n = present ("n_total"))                    rhs.nTotal                  = n.as<int>();

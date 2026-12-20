@@ -30,28 +30,46 @@
 namespace vstdelayest::schemas
 {
 
+/** Per-velocity-layer stats for velocity-tiered / multi-velocity legato rows. */
+struct VelocityLayerSummary
+{
+    int    velocity                { 0 };
+    int    recommendedTrackDelayMs { 0 };
+    double medianMs                { 0.0 };
+    double ciLowMs                 { 0.0 };
+    double ciHighMs                { 0.0 };
+    double iqrMs                   { 0.0 };
+    int    nValid                  { 0 };
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+    friend bool operator== (const VelocityLayerSummary&, const VelocityLayerSummary&) = default;
+#pragma clang diagnostic pop
+};
+
 /** Per-articulation machine-readable summary emitted at the end of `run-one`
  *  inside `summary.yaml` for downstream consumption by MasterReport (Phase 5). */
 struct ArticulationSummary
 {
-    std::string              name;
-    ArticulationType         type { ArticulationType::Sustain };
-    std::string              typeLabel;  ///< Optional display override (e.g. "Legato Attack", "Legato Transition").
-    std::string              detector;
-    double                   medianMs                { 0.0 };
-    int                      recommendedTrackDelayMs { 0 };
-    double                   ciLowMs                 { 0.0 };
-    double                   ciHighMs                { 0.0 };
-    double                   iqrMs                   { 0.0 };
-    bool                     velocityTiered          { false };
-    double                   withinVelocityIqrMs     { 0.0 };
-    std::map<int, int>       velocityTrackDelaysMs;
-    int                      nValid                  { 0 };
-    int                      nTotal                  { 0 };
-    std::optional<double>    upDownSpreadMs;
-    std::optional<double>    meanYinConfidence;
-    int                      rrCount                 { 0 };
-    std::vector<std::string> warnings;
+    std::string                       name;
+    ArticulationType                  type { ArticulationType::Sustain };
+    std::string                       typeLabel;  ///< Optional display override (e.g. "Legato Attack", "Legato Transition").
+    std::string                       detector;
+    double                            medianMs                { 0.0 };
+    int                               recommendedTrackDelayMs { 0 };
+    double                            ciLowMs                 { 0.0 };
+    double                            ciHighMs                { 0.0 };
+    double                            iqrMs                   { 0.0 };
+    bool                              velocityTiered          { false };
+    double                            withinVelocityIqrMs     { 0.0 };
+    std::map<int, int>                velocityTrackDelaysMs;
+    std::vector<VelocityLayerSummary> velocityLayers;
+    int                               nValid                  { 0 };
+    int                               nTotal                  { 0 };
+    std::optional<double>             upDownSpreadMs;
+    std::optional<double>             meanYinConfidence;
+    int                               rrCount                 { 0 };
+    std::vector<std::string>          warnings;
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

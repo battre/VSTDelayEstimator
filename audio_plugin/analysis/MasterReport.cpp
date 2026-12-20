@@ -125,6 +125,19 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
     row.velocityTiered          = s.velocityTiered;
     row.withinVelocityIqrMs     = s.withinVelocityIqrMs;
     row.velocityTrackDelaysMs   = s.velocityTrackDelaysMs;
+    row.velocityLayers.reserve (s.velocityLayers.size());
+    for (const auto& vl : s.velocityLayers)
+    {
+        MasterVelocityLayer mvl;
+        mvl.velocity                = vl.velocity;
+        mvl.recommendedTrackDelayMs = vl.recommendedTrackDelayMs;
+        mvl.medianMs                = vl.medianMs;
+        mvl.ciLowMs                 = vl.ciLowMs;
+        mvl.ciHighMs                = vl.ciHighMs;
+        mvl.iqrMs                   = vl.iqrMs;
+        mvl.nValid                  = vl.nValid;
+        row.velocityLayers.push_back (mvl);
+    }
     row.nValid                  = s.nValid;
     row.nTotal                  = s.nTotal;
     row.upDownSpreadMs          = s.upDownSpreadMs.value_or (0.0);
@@ -366,6 +379,20 @@ std::string buildReportJson (const MasterReportData& data, const juce::File& out
                 }
             }
             js << "},";
+            js << "\"velocityLayers\":[";
+            for (std::size_t vi = 0; vi < a.velocityLayers.size(); ++vi)
+            {
+                const auto& vl = a.velocityLayers[vi];
+                if (vi > 0) js << ",";
+                js << "{\"velocity\":" << vl.velocity
+                   << ",\"recommendedTrackDelayMs\":" << vl.recommendedTrackDelayMs
+                   << ",\"medianMs\":" << jsonNumber (vl.medianMs)
+                   << ",\"ciLowMs\":" << jsonNumber (vl.ciLowMs)
+                   << ",\"ciHighMs\":" << jsonNumber (vl.ciHighMs)
+                   << ",\"iqrMs\":" << jsonNumber (vl.iqrMs)
+                   << ",\"nValid\":" << vl.nValid << "}";
+            }
+            js << "],";
             js << "\"nValid\":" << a.nValid << ",";
             js << "\"nTotal\":" << a.nTotal << ",";
             js << "\"upDownSpreadMs\":" << jsonNumber (a.upDownSpreadMs) << ",";
@@ -510,6 +537,18 @@ h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em
 }
 .inst-card.status-failed { border-left-color: var(--bad); }
 .inst-card.status-pending, .inst-card.status-skipped { border-left-color: var(--text-dim); }
+.triage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.triage-toggle input { cursor: pointer; accent-color: var(--accent); }
+.triage-toggle:hover { color: var(--text); }
 body:not(.show-details) .details-only { display: none !important; }
 .triage-header {
   display: flex;
@@ -713,7 +752,9 @@ const char* renderScript()
 
   // Tab switching
   const tabBtns = document.querySelectorAll('.tab-btn');
-  function activateTab(tabId) {
+  let activeTabId = DATA.defaultTab || 'all';
+  function activateTab(tabId, shouldRender) {
+    activeTabId = tabId;
     const showDetails = (tabId === 'details');
     document.body.classList.toggle('show-details', showDetails);
     const panelId = (tabId === 'triage') ? 'panel-triage' : 'panel-all';
@@ -723,13 +764,16 @@ const char* renderScript()
     document.querySelectorAll('.tab-panel').forEach(function(p) {
       p.classList.toggle('active', p.id === panelId);
     });
+    if (shouldRender && tabId !== 'triage') {
+      renderAllTable();
+    }
   }
   tabBtns.forEach(function(b) {
     b.addEventListener('click', function() {
-      activateTab(b.getAttribute('data-tab'));
+      activateTab(b.getAttribute('data-tab'), true);
     });
   });
-  activateTab(DATA.defaultTab || 'all');
+  activateTab(DATA.defaultTab || 'all', false);
 
   // Render Needs Attention tab
   function renderTriage() {
@@ -846,6 +890,8 @@ const char* renderScript()
           velocityTiered: !!a.velocityTiered,
           withinVelocityIqrMs: a.withinVelocityIqrMs != null ? a.withinVelocityIqrMs : 0,
           velocityTrackDelaysMs: a.velocityTrackDelaysMs || {},
+          velocityLayers: a.velocityLayers || [],
+          isPlaceholder: false,
           nValid: a.nValid,
           nTotal: a.nTotal,
           flags: combinedFlags,
@@ -877,6 +923,8 @@ const char* renderScript()
         velocityTiered: false,
         withinVelocityIqrMs: 0,
         velocityTrackDelaysMs: {},
+        velocityLayers: [],
+        isPlaceholder: true,
         nValid: 0,
         nTotal: 0,
         flags: flags,
@@ -951,12 +999,17 @@ const char* renderScript()
   }
 
   function renderAllTable() {
-    const filtered = getFilteredRows();
+    const isDetails = (activeTabId === 'details');
+    const digits = isDetails ? 1 : 0;
+    const filtered = getFilteredRows().filter(function(r) {
+      return isDetails || !r.isPlaceholder;
+    });
     currentFiltered = sortRows(filtered);
 
+    const totalRealRows = ALL_ROWS.filter(function(r) { return isDetails || !r.isPlaceholder; }).length;
     const container = document.getElementById('all-cards');
     if (filtered.length === 0) {
-      document.getElementById('row-count').textContent = '0 of ' + ALL_ROWS.length + ' rows';
+      document.getElementById('row-count').textContent = '0 of ' + totalRealRows + ' rows';
       container.innerHTML = '<div class="panel"><div class="empty-row">No measurements match the current filter.</div></div>';
       return;
     }
@@ -984,11 +1037,16 @@ const char* renderScript()
     });
 
     document.getElementById('row-count').textContent =
-      filtered.length + ' of ' + ALL_ROWS.length + ' rows · ' + groups.length + ' instrument' + (groups.length === 1 ? '' : 's');
+      filtered.length + ' of ' + totalRealRows + ' rows · ' + groups.length + ' instrument' + (groups.length === 1 ? '' : 's');
 
     function thSortable(key, label, extraClass) {
       const activeCls = (sortKey === key) ? (sortDir === 1 ? ' sort-asc' : ' sort-desc') : '';
       return '<th class="sortable' + activeCls + (extraClass ? ' ' + extraClass : '') + '" data-sort="' + key + '">' + label + '</th>';
+    }
+
+    function fmtCi(lo, hi, d) {
+      if (!isFinite(lo) || !isFinite(hi) || hi < lo || (lo === 0 && hi === 0)) return '—';
+      return fmtNum(lo, d) + '–' + fmtNum(hi, d) + ' ms';
     }
 
     const parts = [];
@@ -997,7 +1055,8 @@ const char* renderScript()
       const titleHtml = g.reportHref
         ? '<a href="' + escHtml(g.reportHref) + '">' + escHtml(title) + '</a>'
         : escHtml(title);
-      const rows = sortRows(g.rows);
+      const realRows = g.rows.filter(function(r) { return !r.isPlaceholder; });
+      const rows = sortRows(realRows);
 
       parts.push('<div class="inst-card status-' + escHtml(g.status || 'pending') + '">');
       parts.push('<div class="triage-header">');
@@ -1006,19 +1065,26 @@ const char* renderScript()
       if (g.pluginName) {
         parts.push('<span class="triage-meta">' + escHtml(g.pluginName) + '</span>');
       }
-      parts.push('<span class="triage-meta">' + rows.length + ' articulation' + (rows.length === 1 ? '' : 's') + '</span>');
+      parts.push('<span class="triage-meta">' + realRows.length + ' articulation' + (realRows.length === 1 ? '' : 's') + '</span>');
       parts.push('<div class="triage-actions">');
       if (g.reportHref) {
         parts.push('<a class="btn btn-primary" href="' + escHtml(g.reportHref) + '">Open report.html</a>');
       }
       parts.push('</div></div>');
 
+      if (rows.length === 0) {
+        parts.push('<div class="panel"><div class="empty-row">No articulations measured (' + escHtml(g.status || 'pending') + ').</div></div>');
+        parts.push('</div>');
+        return;
+      }
+
+      const delayLabel = isDetails ? 'Track Delay' : 'Track Delay (Median)';
       parts.push('<div class="panel"><table><thead><tr>' +
         thSortable('articulation', 'Articulation', '') +
         thSortable('type', 'Type', '') +
         thSortable('rrCount', 'RR', 'num') +
-        thSortable('recommendedTrackDelayMs', 'Track Delay', 'num') +
-        thSortable('medianMs', 'Median', 'num') +
+        thSortable('recommendedTrackDelayMs', delayLabel, 'num') +
+        thSortable('medianMs', 'Median', 'num details-only') +
         thSortable('ciWidthMs', '95% CI', 'num') +
         thSortable('iqrMs', 'IQR', 'num') +
         thSortable('nValid', 'Valid', 'num') +
@@ -1026,20 +1092,42 @@ const char* renderScript()
         '</tr></thead><tbody>');
 
       rows.forEach(function(r) {
-        const ciStr = r.ciWidthMs != null
-          ? (fmtNum(r.ciLowMs, 1) + '–' + fmtNum(r.ciHighMs, 1) + ' ms')
-          : '—';
+        const ciStr = fmtCi(r.ciLowMs, r.ciHighMs, digits);
         let triageHtml = '<span class="pill pill-ok">OK</span>';
         if (r.hasFlags) {
           triageHtml = r.flags.map(function(f) {
             return '<div class="flag-item">' + severityPill(f.severity) + '<span>' + escHtml(f.message) + '</span></div>';
           }).join('');
         }
-        const velDelaysHtml = r.velocityTiered ? formatVelDelaysHtml(r.velocityTrackDelaysMs) : '';
+
+        const hasLayers = r.velocityLayers && r.velocityLayers.length >= 2;
+        let velDelaysHtml = '';
+        let velMedianHtml = '';
+        let velCiHtml = '';
+        let velIqrHtml = '';
+        let velValidHtml = '';
+        if (hasLayers) {
+          velDelaysHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
+            return '<span class="vel-line">v' + vl.velocity + ': ' + escHtml(fmtDelay(vl.recommendedTrackDelayMs)) + '</span>';
+          }).join('') + '</span>';
+          velMedianHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
+            return '<span class="vel-line">' + fmtNum(vl.medianMs, digits) + ' ms</span>';
+          }).join('') + '</span>';
+          velCiHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
+            return '<span class="vel-line">' + escHtml(fmtCi(vl.ciLowMs, vl.ciHighMs, digits)) + '</span>';
+          }).join('') + '</span>';
+          velIqrHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
+            return '<span class="vel-line">' + fmtNum(vl.iqrMs, digits) + ' ms</span>';
+          }).join('') + '</span>';
+          velValidHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
+            return '<span class="vel-line">' + vl.nValid + '</span>';
+          }).join('') + '</span>';
+        } else if (r.velocityTiered) {
+          velDelaysHtml = formatVelDelaysHtml(r.velocityTrackDelaysMs);
+        }
+
         const iqrCellHtml = r.iqrMs != null
-          ? (r.velocityTiered
-              ? (fmtNum(r.withinVelocityIqrMs, 1) + ' ms<span class="sub">within-vel (pooled ' + fmtNum(r.iqrMs, 1) + ')</span>')
-              : (fmtNum(r.iqrMs, 1) + ' ms'))
+          ? (fmtNum(r.iqrMs, digits) + ' ms' + velIqrHtml)
           : '—';
         parts.push('<tr>' +
           '<td><strong>' + escHtml(r.articulation) + '</strong>'
@@ -1049,10 +1137,10 @@ const char* renderScript()
           '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
           '<td class="num mono delay-col">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
             + velDelaysHtml + '</td>' +
-          '<td class="num">' + (r.medianMs != null ? fmtNum(r.medianMs, 1) + ' ms' : '—') + '</td>' +
-          '<td class="num">' + escHtml(ciStr) + '</td>' +
+          '<td class="num details-only">' + (r.medianMs != null ? fmtNum(r.medianMs, digits) + ' ms' + velMedianHtml : '—') + '</td>' +
+          '<td class="num">' + escHtml(ciStr) + velCiHtml + '</td>' +
           '<td class="num">' + iqrCellHtml + '</td>' +
-          '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + '</td>' +
+          '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + velValidHtml + '</td>' +
           '<td class="triage-col details-only">' + triageHtml + '</td>' +
           '</tr>');
       });
