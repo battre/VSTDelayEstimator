@@ -500,6 +500,29 @@ h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em
   margin-bottom: 14px;
 }
 .triage-card.severity-error { border-left-color: var(--bad); }
+.inst-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.inst-card.status-failed { border-left-color: var(--bad); }
+.inst-card.status-pending, .inst-card.status-skipped { border-left-color: var(--text-dim); }
+.triage-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.triage-toggle input { cursor: pointer; accent-color: var(--accent); }
+.triage-toggle:hover { color: var(--text); }
+body:not(.show-triage) .triage-only { display: none !important; }
 .triage-header {
   display: flex;
   flex-wrap: wrap;
@@ -717,6 +740,22 @@ const char* renderScript()
   });
   activateTab(DATA.defaultTab || 'all');
 
+  const toggleTriageEl = document.getElementById('toggle-triage');
+  function applyTriageVisibility() {
+    const show = !!(toggleTriageEl && toggleTriageEl.checked);
+    document.body.classList.toggle('show-triage', show);
+    if (!show) {
+      const triagePanel = document.getElementById('panel-triage');
+      if (triagePanel && triagePanel.classList.contains('active')) {
+        activateTab('all');
+      }
+    }
+  }
+  if (toggleTriageEl) {
+    toggleTriageEl.addEventListener('change', applyTriageVisibility);
+  }
+  applyTriageVisibility();
+
   // Render Needs Attention tab
   function renderTriage() {
     const root = document.getElementById('triage-list');
@@ -887,7 +926,7 @@ const char* renderScript()
   populateSelect('filter-plugin', ALL_ROWS.map(function(r) { return r.pluginName; }));
   populateSelect('filter-type', ALL_ROWS.map(function(r) { return r.type; }));
 
-  let sortKey = 'library';
+  let sortKey = 'articulation';
   let sortDir = 1;
   let currentFiltered = ALL_ROWS.slice();
 
@@ -937,74 +976,130 @@ const char* renderScript()
   }
 
   function renderAllTable() {
-    currentFiltered = sortRows(getFilteredRows());
-    document.getElementById('row-count').textContent =
-      currentFiltered.length + ' of ' + ALL_ROWS.length + ' rows';
+    const filtered = getFilteredRows();
+    currentFiltered = sortRows(filtered);
 
-    const tbody = document.getElementById('all-tbody');
-    if (currentFiltered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="13" class="empty-row">No rows match the current filter.</td></tr>';
+    const container = document.getElementById('all-cards');
+    if (filtered.length === 0) {
+      document.getElementById('row-count').textContent = '0 of ' + ALL_ROWS.length + ' rows';
+      container.innerHTML = '<div class="panel"><div class="empty-row">No measurements match the current filter.</div></div>';
       return;
     }
 
-    const html = currentFiltered.map(function(r) {
-      const instCell = r.reportHref
-        ? '<a href="' + escHtml(r.reportHref) + '"><strong>' + escHtml(r.instrument) + '</strong></a>'
-        : '<strong>' + escHtml(r.instrument) + '</strong>';
-      const ciStr = r.ciWidthMs != null
-        ? (fmtNum(r.ciLowMs, 1) + '–' + fmtNum(r.ciHighMs, 1) + ' ms')
-        : '—';
-      let triageHtml = '<span class="pill pill-ok">OK</span>';
-      if (r.hasFlags) {
-        triageHtml = r.flags.map(function(f) {
-          return '<div class="flag-item">' + severityPill(f.severity) + '<span>' + escHtml(f.message) + '</span></div>';
-        }).join('');
+    // Group filtered rows by library + instrument (preserving plan order)
+    const groups = [];
+    const groupMap = Object.create(null);
+    filtered.forEach(function(r) {
+      const gKey = r.library + '\u0000' + r.instrument + '\u0000' + r.id;
+      let g = groupMap[gKey];
+      if (!g) {
+        g = {
+          library: r.library,
+          instrument: r.instrument,
+          id: r.id,
+          pluginName: r.pluginName,
+          status: r.status,
+          reportHref: r.reportHref,
+          rows: []
+        };
+        groupMap[gKey] = g;
+        groups.push(g);
       }
-      const velDelaysHtml = r.velocityTiered ? formatVelDelaysHtml(r.velocityTrackDelaysMs) : '';
-      const iqrCellHtml = r.iqrMs != null
-        ? (r.velocityTiered
-            ? (fmtNum(r.withinVelocityIqrMs, 1) + ' ms<span class="sub">within-vel (pooled ' + fmtNum(r.iqrMs, 1) + ')</span>')
-            : (fmtNum(r.iqrMs, 1) + ' ms'))
-        : '—';
-      return '<tr>' +
-        '<td>' + escHtml(r.library || '—') + '</td>' +
-        '<td>' + instCell + '</td>' +
-        '<td>' + escHtml(r.pluginName || '—') + '</td>' +
-        '<td>' + statusPill(r.status) + '</td>' +
-        '<td>' + escHtml(r.articulation)
-          + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
-          + (r.detector ? '<span class="sub">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
-        '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
-        '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
-        '<td class="num mono delay-col">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
-          + velDelaysHtml + '</td>' +
-        '<td class="num">' + (r.medianMs != null ? fmtNum(r.medianMs, 1) + ' ms' : '—') + '</td>' +
-        '<td class="num">' + escHtml(ciStr) + '</td>' +
-        '<td class="num">' + iqrCellHtml + '</td>' +
-        '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + '</td>' +
-        '<td class="triage-col">' + triageHtml + '</td>' +
-        '</tr>';
-    }).join('');
-
-    tbody.innerHTML = html;
-  }
-
-  document.querySelectorAll('#all-table th.sortable').forEach(function(th) {
-    th.addEventListener('click', function() {
-      const key = th.getAttribute('data-sort');
-      if (sortKey === key) {
-        sortDir = -sortDir;
-      } else {
-        sortKey = key;
-        sortDir = 1;
-      }
-      document.querySelectorAll('#all-table th.sortable').forEach(function(h) {
-        h.classList.remove('sort-asc', 'sort-desc');
-      });
-      th.classList.add(sortDir === 1 ? 'sort-asc' : 'sort-desc');
-      renderAllTable();
+      g.rows.push(r);
     });
-  });
+
+    document.getElementById('row-count').textContent =
+      filtered.length + ' of ' + ALL_ROWS.length + ' rows · ' + groups.length + ' instrument' + (groups.length === 1 ? '' : 's');
+
+    function thSortable(key, label, extraClass) {
+      const activeCls = (sortKey === key) ? (sortDir === 1 ? ' sort-asc' : ' sort-desc') : '';
+      return '<th class="sortable' + activeCls + (extraClass ? ' ' + extraClass : '') + '" data-sort="' + key + '">' + label + '</th>';
+    }
+
+    const parts = [];
+    groups.forEach(function(g) {
+      const title = (g.library ? g.library + ' — ' : '') + (g.instrument || g.id);
+      const titleHtml = g.reportHref
+        ? '<a href="' + escHtml(g.reportHref) + '">' + escHtml(title) + '</a>'
+        : escHtml(title);
+      const rows = sortRows(g.rows);
+
+      parts.push('<div class="inst-card status-' + escHtml(g.status || 'pending') + '">');
+      parts.push('<div class="triage-header">');
+      parts.push('<span class="triage-title">' + titleHtml + '</span>');
+      parts.push(statusPill(g.status));
+      if (g.pluginName) {
+        parts.push('<span class="triage-meta">' + escHtml(g.pluginName) + '</span>');
+      }
+      parts.push('<span class="triage-meta">' + rows.length + ' articulation' + (rows.length === 1 ? '' : 's') + '</span>');
+      parts.push('<div class="triage-actions">');
+      if (g.reportHref) {
+        parts.push('<a class="btn btn-primary" href="' + escHtml(g.reportHref) + '">Open report.html</a>');
+      }
+      parts.push('</div></div>');
+
+      parts.push('<div class="panel"><table><thead><tr>' +
+        thSortable('articulation', 'Articulation', '') +
+        thSortable('type', 'Type', '') +
+        thSortable('rrCount', 'RR', 'num') +
+        thSortable('recommendedTrackDelayMs', 'Track Delay', 'num') +
+        thSortable('medianMs', 'Median', 'num') +
+        thSortable('ciWidthMs', '95% CI', 'num') +
+        thSortable('iqrMs', 'IQR', 'num') +
+        thSortable('nValid', 'Valid', 'num') +
+        thSortable('flags', 'Triage', 'triage-only') +
+        '</tr></thead><tbody>');
+
+      rows.forEach(function(r) {
+        const ciStr = r.ciWidthMs != null
+          ? (fmtNum(r.ciLowMs, 1) + '–' + fmtNum(r.ciHighMs, 1) + ' ms')
+          : '—';
+        let triageHtml = '<span class="pill pill-ok">OK</span>';
+        if (r.hasFlags) {
+          triageHtml = r.flags.map(function(f) {
+            return '<div class="flag-item">' + severityPill(f.severity) + '<span>' + escHtml(f.message) + '</span></div>';
+          }).join('');
+        }
+        const velDelaysHtml = r.velocityTiered ? formatVelDelaysHtml(r.velocityTrackDelaysMs) : '';
+        const iqrCellHtml = r.iqrMs != null
+          ? (r.velocityTiered
+              ? (fmtNum(r.withinVelocityIqrMs, 1) + ' ms<span class="sub">within-vel (pooled ' + fmtNum(r.iqrMs, 1) + ')</span>')
+              : (fmtNum(r.iqrMs, 1) + ' ms'))
+          : '—';
+        parts.push('<tr>' +
+          '<td><strong>' + escHtml(r.articulation) + '</strong>'
+            + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
+            + (r.detector ? '<span class="sub">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
+          '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
+          '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
+          '<td class="num mono delay-col">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
+            + velDelaysHtml + '</td>' +
+          '<td class="num">' + (r.medianMs != null ? fmtNum(r.medianMs, 1) + ' ms' : '—') + '</td>' +
+          '<td class="num">' + escHtml(ciStr) + '</td>' +
+          '<td class="num">' + iqrCellHtml + '</td>' +
+          '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + '</td>' +
+          '<td class="triage-col triage-only">' + triageHtml + '</td>' +
+          '</tr>');
+      });
+
+      parts.push('</tbody></table></div>');
+      parts.push('</div>');
+    });
+
+    container.innerHTML = parts.join('');
+    container.querySelectorAll('th.sortable').forEach(function(th) {
+      th.addEventListener('click', function() {
+        const key = th.getAttribute('data-sort');
+        if (sortKey === key) {
+          sortDir = -sortDir;
+        } else {
+          sortKey = key;
+          sortDir = 1;
+        }
+        renderAllTable();
+      });
+    });
+  }
 
   ['search-input', 'filter-library', 'filter-plugin', 'filter-type', 'filter-status'].forEach(function(id) {
     const el = document.getElementById(id);
@@ -1432,7 +1527,8 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << data.doneCount << "</div></div>\n"
          << "    <div class=\"kpi-card " << attentionKpiClass << "\"><div class=\"k\">Needs Attention</div><div class=\"v\">"
          << data.flaggedInstruments << "</div><div class=\"s\">" << data.flaggedArticulations
-         << " flagged articulation" << (data.flaggedArticulations == 1 ? "" : "s") << "</div></div>\n"
+         << " flagged articulation" << (data.flaggedArticulations == 1 ? "" : "s")
+         << "</div><label class=\"triage-toggle\"><input id=\"toggle-triage\" type=\"checkbox\"> Show triage</label></div>\n"
          << "    <div class=\"kpi-card " << (data.failedCount > 0 ? "kpi-bad" : "") << "\"><div class=\"k\">Failed</div><div class=\"v\">"
          << data.failedCount << "</div></div>\n"
          << "    <div class=\"kpi-card\"><div class=\"k\">Needs Prep</div><div class=\"v\">"
@@ -1446,7 +1542,7 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"all\" role=\"tab\">"
          << "All Measurements <span class=\"tab-count\">"
          << data.totalArticulations << "</span></button>\n"
-         << "    <button type=\"button\" class=\"tab-btn\" data-tab=\"triage\" role=\"tab\">"
+         << "    <button type=\"button\" class=\"tab-btn triage-only\" data-tab=\"triage\" role=\"tab\">"
          << "Needs Attention <span class=\"tab-count" << triageBadgeClass << "\">"
          << data.flaggedInstruments << "</span></button>\n"
          << "  </div>\n";
@@ -1479,26 +1575,7 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << "        <button type=\"button\" id=\"export-csv-btn\" class=\"btn btn-primary\">Export CSV</button>\n"
          << "      </div>\n"
          << "    </div>\n"
-         << "    <div class=\"panel\">\n"
-         << "      <table id=\"all-table\">\n"
-         << "        <thead><tr>\n"
-         << "          <th class=\"sortable sort-asc\" data-sort=\"library\">Library</th>\n"
-         << "          <th class=\"sortable\" data-sort=\"instrument\">Instrument</th>\n"
-         << "          <th class=\"sortable\" data-sort=\"pluginName\">Plugin</th>\n"
-         << "          <th class=\"sortable\" data-sort=\"status\">Status</th>\n"
-         << "          <th class=\"sortable\" data-sort=\"articulation\">Articulation</th>\n"
-         << "          <th class=\"sortable\" data-sort=\"type\">Type</th>\n"
-         << "          <th class=\"sortable num\" data-sort=\"rrCount\">RR</th>\n"
-         << "          <th class=\"sortable num\" data-sort=\"recommendedTrackDelayMs\">Track Delay</th>\n"
-         << "          <th class=\"sortable num\" data-sort=\"medianMs\">Median</th>\n"
-         << "          <th class=\"sortable num\" data-sort=\"ciWidthMs\">95% CI</th>\n"
-         << "          <th class=\"sortable num\" data-sort=\"iqrMs\">IQR</th>\n"
-         << "          <th class=\"sortable num\" data-sort=\"nValid\">Valid</th>\n"
-         << "          <th class=\"sortable\" data-sort=\"flags\">Triage</th>\n"
-         << "        </tr></thead>\n"
-         << "        <tbody id=\"all-tbody\"></tbody>\n"
-         << "      </table>\n"
-         << "    </div>\n"
+         << "    <div id=\"all-cards\"></div>\n"
          << "  </section>\n";
 
     html << "</div>\n"
