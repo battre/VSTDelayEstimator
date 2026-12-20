@@ -38,6 +38,7 @@ enum class CliCommand
     RunBatch,
     Report,
     Reanalyze,
+    ProbeVelocity,
     Error
 };
 

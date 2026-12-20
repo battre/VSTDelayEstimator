@@ -142,6 +142,74 @@ struct Options
                                          const schemas::Articulation&  art,
                                          const Options&                opts = {});
 
+enum class VelocityModelKind
+{
+    Flat,
+    Zones,
+    LinearRamp,
+};
+
+struct AdaptiveVelocityModelResult
+{
+    VelocityModelKind             kind                { VelocityModelKind::Flat };
+    std::vector<VelocityZoneBand> zones;
+    double                        linearSlopeMsPerVel { 0.0 };
+    double                        linearInterceptMs   { 0.0 };
+    double                        flatRmseMs          { 0.0 };
+    double                        linearRmseMs        { 0.0 };
+    double                        step2RmseMs         { 0.0 };
+    double                        step3RmseMs         { 0.0 };
+    double                        flatBic             { 0.0 };
+    double                        linearBic           { 0.0 };
+    double                        step2Bic            { 0.0 };
+    double                        step3Bic            { 0.0 };
+    double                        rSquared            { 0.0 };
+};
+
+/** Classify a coarse (velocity, delayMs) curve as Flat, LinearRamp, or discrete
+ *  Zones (2 or 3 plateaus) via BIC model selection with a minimum step size. */
+[[nodiscard]] AdaptiveVelocityModelResult classifyVelocityCurve (
+    const std::vector<VelocityZonePoint>& points,
+    double                                minStepMs = 15.0);
+
+struct AdaptiveVelocityProbeResult
+{
+    bool                           gatePassed          { false };
+    std::string                    gateReason;
+    int                            gatePitchesProbed   { 0 };
+    int                            gateRepsPerVel      { 1 };
+    double                         gateMedianDeltaMs   { 0.0 };
+    double                         gateSignConsistency { 0.0 };
+    double                         gateMinPeakDbfs     { -200.0 };
+    std::vector<int>               sweepPitches;
+    std::vector<VelocityZonePoint> sweepPoints;
+    AdaptiveVelocityModelResult    model;
+    double                         elapsedSec          { 0.0 };
+};
+
+struct AdaptiveOptions
+{
+    int                sampleRate       { 48'000 };
+    int                blockSize        { 512 };
+    int                fixedCc1         { 80 };
+    int                fixedCc11        { 127 };
+    int                roundRobinCount  { 0 };
+    double             minStepMs        { 15.0 };
+    double             minPeakDbfs      { -62.0 };
+    bool               refineBoundaries { true };
+    bool               forceFullSweep   { false };  ///< Run Stage 1–3 even if Stage 0 gate rejects (for evaluation).
+    std::set<int>      excludedNotes;
+    std::atomic<bool>* cancelFlag       { nullptr };
+};
+
+/** Run the 3-stage adaptive velocity probe (paired-pitch gate -> multi-pitch
+ *  10-point sweep -> BIC model selection -> optional binary-search refinement). */
+[[nodiscard]] AdaptiveVelocityProbeResult probeAdaptive (
+    hosting::HostedPluginManager& manager,
+    std::uint32_t                 pluginId,
+    const schemas::Articulation&  art,
+    const AdaptiveOptions&        opts = {});
+
 }  // namespace VelocityZoneProber
 
 }  // namespace vstdelayest::measure

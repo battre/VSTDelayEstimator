@@ -287,7 +287,18 @@
     checked (on by default) and at least one selected articulation is
     <em>Legato</em>, the run first sweeps 12 velocities on a mid-range note
     and writes <code>&lt;runDir&gt;/velocity_zones.yaml</code> for the HTML
-    report's step-chart.  During a run, the remaining-time ETA uses
+    report's step-chart.  In the CLI (<code>probe_velocity_zones: true</code>),
+    velocity-sensitive <em>Short</em> and <em>Sustain</em> articulations also
+    run a <strong>3-stage adaptive velocity probe</strong>:
+    (1) a constant-budget paired per-pitch gate across 3–7 spaced pitches
+    (&ge;&nbsp;3&nbsp;st apart, peak &ge;&nbsp;&minus;62&nbsp;dBFS, paired median
+    shift &ge;&nbsp;15&nbsp;ms with cross-pitch sign consistency),
+    (2) a 10-point multi-pitch aligned coarse sweep classified by BIC into
+    <em>Flat</em>, <em>Linear Ramp</em>, or <em>2/3-Zone Steps</em>, and
+    (3) binary-search refinement to exact integer MIDI velocity boundaries when
+    discrete zones win (saving the result to <code>velocity_zones.yaml</code>
+    and setting measurement velocities to one midpoint per zone).
+    During a run, the remaining-time ETA uses
     work-weighted cell estimates with a smoothed moving average across
     Short, Sustain, Trill, and Legato cells.
   </p>
@@ -368,8 +379,9 @@
     row shows one articulation (or articulation × split key) with count,
     median delay, IQR, <strong>Spread</strong> (<em>Tight</em>,
     <em>Moderate</em>, <em>Wide</em>, or blue <strong>Velocity-tiered</strong>
-    when velocity-switched speed zones are detected — displaying
-    within-velocity IQR and inline per-velocity delays such as
+    when velocity medians differ by &gt;&nbsp;30&nbsp;ms (or
+    15–30&nbsp;ms with &ge;&nbsp;67&nbsp;% paired per-pitch sign consistency) —
+    displaying per-velocity delays such as
     <code>v40: -311 · v80: -235 · v110: -154 ms</code> instead of flagging
     a false red <em>Wide</em> spread), a distribution-free 95&nbsp;%
     confidence interval for the median, the recommended track delay,

@@ -43,7 +43,8 @@ constexpr double kWideCiThresholdMs       = 15.0;
 constexpr int    kExactBinomialMaxN              = 60;
 constexpr double kLowPitchConfidenceThreshold    = 0.65;
 constexpr int    kMinVelocityTierBucketN         = 2;
-constexpr double kVelocityTieredSpreadThresholdMs = 30.0;
+constexpr double kVelocityTieredSpreadThresholdMs = 15.0;
+constexpr double kVelocityTieredUnconditionalMs   = 30.0;
 constexpr double kOctaveMedianDivergenceMs       = 25.0;
 constexpr double kOctaveIqrDivergenceMinMs       = 30.0;
 constexpr double kOctaveIqrDivergenceFactor      = 2.0;
@@ -471,7 +472,64 @@ ArticulationAggregate aggregateArticulationSamples (
         if (validVelMedians.size() >= 2)
         {
             const auto [minIt, maxIt] = std::minmax_element (validVelMedians.begin(), validVelMedians.end());
-            out.velocityTiered = ((*maxIt - *minIt) > aggregate_detail::kVelocityTieredSpreadThresholdMs);
+            const double spreadMs = *maxIt - *minIt;
+            bool isTiered = (spreadMs > aggregate_detail::kVelocityTieredSpreadThresholdMs);
+
+            // For moderate spreads (15..30 ms), verify cross-pitch sign consistency
+            // when >= 3 pitches were measured at both the fastest and slowest
+            // velocities, preventing noisy/non-monotonic jitter from false-triggering.
+            if (isTiered && spreadMs <= aggregate_detail::kVelocityTieredUnconditionalMs)
+            {
+                int minVel = -1, maxVel = -1;
+                double minMed = std::numeric_limits<double>::infinity();
+                double maxMed = -std::numeric_limits<double>::infinity();
+                for (const auto& b : out.perVelocity)
+                {
+                    if (b.n < aggregate_detail::kMinVelocityTierBucketN)
+                        continue;
+                    if (b.medianMs < minMed) { minMed = b.medianMs; minVel = b.velocity; }
+                    if (b.medianMs > maxMed) { maxMed = b.medianMs; maxVel = b.velocity; }
+                }
+
+                if (minVel >= 0 && maxVel >= 0 && minVel != maxVel)
+                {
+                    std::map<int, std::pair<std::vector<double>, std::vector<double>>> byPitch;
+                    for (const auto& s : finiteSamples)
+                    {
+                        if (! s.midiNote.has_value())
+                            continue;
+                        if (s.velocity == minVel)
+                            byPitch[*s.midiNote].first.push_back (s.ms);
+                        else if (s.velocity == maxVel)
+                            byPitch[*s.midiNote].second.push_back (s.ms);
+                    }
+
+                    int pairedPitches = 0;
+                    int agreeingPitches = 0;
+                    for (auto& [note, pairVecs] : byPitch)
+                    {
+                        if (pairVecs.first.empty() || pairVecs.second.empty())
+                            continue;
+                        ++pairedPitches;
+                        std::sort (pairVecs.first.begin(), pairVecs.first.end());
+                        std::sort (pairVecs.second.begin(), pairVecs.second.end());
+                        const double medLo = aggregate_detail::percentile (pairVecs.first, 0.5);
+                        const double medHi = aggregate_detail::percentile (pairVecs.second, 0.5);
+                        if (medHi > medLo)
+                            ++agreeingPitches;
+                    }
+
+                    if (pairedPitches >= 3)
+                    {
+                        const double consistency = static_cast<double> (agreeingPitches)
+                                                   / static_cast<double> (pairedPitches);
+                        if (consistency < 0.67)
+                            isTiered = false;
+                    }
+                }
+            }
+
+            out.velocityTiered = isTiered;
 
             std::sort (validVelIqrs.begin(), validVelIqrs.end());
             out.withinVelocityIqrMs = aggregate_detail::percentile (validVelIqrs, 0.5);

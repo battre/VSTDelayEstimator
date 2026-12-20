@@ -17,7 +17,9 @@
 #include "VelocityZoneProber.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -752,6 +754,741 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
         profile.zones = detectVelocityZones (profile.points, opts.stepThresholdMs);
     }
     return profile;
+}
+
+namespace
+{
+
+double computeMad (const std::vector<double>& vals, double med) noexcept
+{
+    if (vals.empty())
+        return 0.0;
+    std::vector<double> dev;
+    dev.reserve (vals.size());
+    for (const double v : vals)
+        dev.push_back (std::abs (v - med));
+    return velocity_zone_detail::computeMedian (std::move (dev));
+}
+
+double computeMean (const std::vector<double>& vals, std::size_t begin, std::size_t end) noexcept
+{
+    if (end <= begin)
+        return 0.0;
+    double s = 0.0;
+    for (std::size_t i = begin; i < end; ++i)
+        s += vals[i];
+    return s / static_cast<double> (end - begin);
+}
+
+double computeRssConstant (const std::vector<double>& vals, std::size_t begin, std::size_t end, double c) noexcept
+{
+    double rss = 0.0;
+    for (std::size_t i = begin; i < end; ++i)
+    {
+        const double d = vals[i] - c;
+        rss += d * d;
+    }
+    return rss;
+}
+
+double computeBic (double rss, std::size_t n, int numParams) noexcept
+{
+    constexpr double kNoiseFloorSq = 4.0;  // sigma_min = 2.0 ms
+    const double mse = std::max (rss / static_cast<double> (n), kNoiseFloorSq);
+    return static_cast<double> (n) * std::log (mse)
+           + static_cast<double> (numParams) * std::log (static_cast<double> (n));
+}
+
+std::vector<int> pickSpacedPitches (const schemas::Articulation& art,
+                                    const std::set<int>&         excluded,
+                                    int                          desiredCount,
+                                    int                          minSemitoneSpacing = 3)
+{
+    const int lo = std::clamp (std::min (art.range.low, art.range.high), 0, 127);
+    const int hi = std::clamp (std::max (art.range.low, art.range.high), 0, 127);
+    std::vector<int> candidates;
+    for (int n = lo; n <= hi; ++n)
+    {
+        if (excluded.count (n) == 0)
+            candidates.push_back (n);
+    }
+    if (candidates.empty())
+        return { std::clamp ((lo + hi) / 2, 0, 127) };
+
+    const int target = std::max (1, desiredCount);
+    std::vector<int> chosen;
+    if (target == 1)
+    {
+        chosen.push_back (candidates[candidates.size() / 2]);
+        return chosen;
+    }
+
+    // Evenly sample across the inner 80% of the range first (avoiding extreme
+    // quiet/noisy top & bottom edge notes) while respecting minSemitoneSpacing.
+    const std::size_t margin = candidates.size() >= 8 ? candidates.size() / 10 : 0;
+    const std::size_t iLo    = margin;
+    const std::size_t iHi    = candidates.size() - 1 - margin;
+
+    for (int k = 0; k < target; ++k)
+    {
+        const double frac = (target == 1) ? 0.5 : static_cast<double> (k) / static_cast<double> (target - 1);
+        const std::size_t idx = iLo + static_cast<std::size_t> (std::lround (frac * static_cast<double> (iHi - iLo)));
+        const int note = candidates[std::min (idx, candidates.size() - 1)];
+        bool tooClose = false;
+        for (const int prev : chosen)
+        {
+            if (std::abs (note - prev) < minSemitoneSpacing)
+            {
+                tooClose = true;
+                break;
+            }
+        }
+        if (! tooClose)
+            chosen.push_back (note);
+    }
+
+    if (chosen.empty())
+        chosen.push_back (candidates[candidates.size() / 2]);
+    return chosen;
+}
+
+}  // namespace
+
+AdaptiveVelocityModelResult classifyVelocityCurve (
+    const std::vector<VelocityZonePoint>& points,
+    double                                minStepMs)
+{
+    AdaptiveVelocityModelResult res;
+
+    std::vector<VelocityZonePoint> valid;
+    for (const auto& p : points)
+    {
+        if (p.valid && std::isfinite (p.delayMs) && p.velocity >= 1 && p.velocity <= 127)
+            valid.push_back (p);
+    }
+    if (valid.size() < 4)
+        return res;
+
+    std::sort (valid.begin(), valid.end(), [] (const VelocityZonePoint& a, const VelocityZonePoint& b)
+    {
+        return a.velocity < b.velocity;
+    });
+
+    const std::size_t n = valid.size();
+    std::vector<double> vs (n), ys (n);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        vs[i] = static_cast<double> (valid[i].velocity);
+        ys[i] = valid[i].delayMs;
+    }
+
+    // 1. Flat model (k = 1)
+    const double flatMean = computeMean (ys, 0, n);
+    const double flatRss  = computeRssConstant (ys, 0, n, flatMean);
+    res.flatRmseMs = std::sqrt (flatRss / static_cast<double> (n));
+    res.flatBic    = computeBic (flatRss, n, 1);
+
+    VelocityZoneBand singleBand;
+    singleBand.minVelocity   = 1;
+    singleBand.maxVelocity   = 127;
+    singleBand.medianDelayMs = velocity_zone_detail::computeMedian (ys);
+    singleBand.sampleCount   = static_cast<int> (n);
+    res.zones = { singleBand };
+
+    if (flatRss <= 1.0e-9)
+        return res;
+
+    // 2. Continuous Linear Ramp model (k = 2)
+    const double vMean = computeMean (vs, 0, n);
+    double sxx = 0.0, sxy = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const double dv = vs[i] - vMean;
+        sxx += dv * dv;
+        sxy += dv * (ys[i] - flatMean);
+    }
+    const double slope     = (sxx > 1.0e-9) ? (sxy / sxx) : 0.0;
+    const double intercept = flatMean - slope * vMean;
+    double linRss = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const double err = ys[i] - (intercept + slope * vs[i]);
+        linRss += err * err;
+    }
+    res.linearSlopeMsPerVel = slope;
+    res.linearInterceptMs   = intercept;
+    res.linearRmseMs        = std::sqrt (linRss / static_cast<double> (n));
+    res.linearBic           = computeBic (linRss, n, 2);
+
+    const double linearSpanMs = std::abs (slope * (vs.back() - vs.front()));
+    const double linearR2     = 1.0 - (linRss / flatRss);
+    const bool   linearEligible = (linearSpanMs >= minStepMs)
+                                  && (linearR2 >= 0.60)
+                                  && (res.flatRmseMs - res.linearRmseMs >= 3.0)
+                                  && (res.flatBic - res.linearBic >= 4.0);
+
+    // 3. 2-Zone Piecewise-Constant Step model (k = 3: 2 levels + 1 split)
+    double bestStep2Rss = std::numeric_limits<double>::infinity();
+    std::size_t bestSplit2 = 0;
+    for (std::size_t s = 2; s + 2 <= n; ++s)
+    {
+        const double m1 = computeMean (ys, 0, s);
+        const double m2 = computeMean (ys, s, n);
+        std::vector<double> y1 (ys.begin(), ys.begin() + static_cast<std::ptrdiff_t> (s));
+        std::vector<double> y2 (ys.begin() + static_cast<std::ptrdiff_t> (s), ys.end());
+        const double med1 = velocity_zone_detail::computeMedian (y1);
+        const double med2 = velocity_zone_detail::computeMedian (y2);
+        const double mad1 = computeMad (y1, med1);
+        const double mad2 = computeMad (y2, med2);
+        const double jump = std::abs (med2 - med1);
+        if (jump < minStepMs || jump < 2.0 * std::max ({ mad1, mad2, 1.0 }))
+            continue;
+
+        const double rss = computeRssConstant (ys, 0, s, m1) + computeRssConstant (ys, s, n, m2);
+        if (rss < bestStep2Rss)
+        {
+            bestStep2Rss = rss;
+            bestSplit2   = s;
+        }
+    }
+    bool step2Eligible = false;
+    if (std::isfinite (bestStep2Rss))
+    {
+        res.step2RmseMs = std::sqrt (bestStep2Rss / static_cast<double> (n));
+        res.step2Bic    = computeBic (bestStep2Rss, n, 3);
+        const double r2 = 1.0 - (bestStep2Rss / flatRss);
+        step2Eligible   = (r2 >= 0.60)
+                          && (res.flatRmseMs - res.step2RmseMs >= 3.0)
+                          && (res.flatBic - res.step2Bic >= 4.0);
+    }
+
+    // 4. 3-Zone Piecewise-Constant Step model (k = 5: 3 levels + 2 splits)
+    double bestStep3Rss = std::numeric_limits<double>::infinity();
+    std::size_t bestSplit3a = 0, bestSplit3b = 0;
+    if (n >= 6)
+    {
+        for (std::size_t s1 = 2; s1 + 4 <= n; ++s1)
+        {
+            for (std::size_t s2 = s1 + 2; s2 + 2 <= n; ++s2)
+            {
+                std::vector<double> y1 (ys.begin(), ys.begin() + static_cast<std::ptrdiff_t> (s1));
+                std::vector<double> y2 (ys.begin() + static_cast<std::ptrdiff_t> (s1),
+                                        ys.begin() + static_cast<std::ptrdiff_t> (s2));
+                std::vector<double> y3 (ys.begin() + static_cast<std::ptrdiff_t> (s2), ys.end());
+                const double med1 = velocity_zone_detail::computeMedian (y1);
+                const double med2 = velocity_zone_detail::computeMedian (y2);
+                const double med3 = velocity_zone_detail::computeMedian (y3);
+                const double mad1 = computeMad (y1, med1);
+                const double mad2 = computeMad (y2, med2);
+                const double mad3 = computeMad (y3, med3);
+                const double j12  = std::abs (med2 - med1);
+                const double j23  = std::abs (med3 - med2);
+                if (j12 < minStepMs || j23 < minStepMs)
+                    continue;
+                if (j12 < 2.0 * std::max ({ mad1, mad2, 1.0 })
+                    || j23 < 2.0 * std::max ({ mad2, mad3, 1.0 }))
+                    continue;
+
+                const double rss = computeRssConstant (ys, 0, s1, computeMean (ys, 0, s1))
+                                   + computeRssConstant (ys, s1, s2, computeMean (ys, s1, s2))
+                                   + computeRssConstant (ys, s2, n, computeMean (ys, s2, n));
+                if (rss < bestStep3Rss)
+                {
+                    bestStep3Rss = rss;
+                    bestSplit3a  = s1;
+                    bestSplit3b  = s2;
+                }
+            }
+        }
+    }
+    bool step3Eligible = false;
+    if (std::isfinite (bestStep3Rss))
+    {
+        res.step3RmseMs = std::sqrt (bestStep3Rss / static_cast<double> (n));
+        res.step3Bic    = computeBic (bestStep3Rss, n, 5);
+        const double r2 = 1.0 - (bestStep3Rss / flatRss);
+        step3Eligible   = (r2 >= 0.60)
+                          && (res.flatRmseMs - res.step3RmseMs >= 3.0)
+                          && (res.flatBic - res.step3Bic >= 4.0);
+    }
+
+    auto makeBandsFromSplits = [&] (const std::vector<std::size_t>& splits) -> std::vector<VelocityZoneBand>
+    {
+        std::vector<std::size_t> bounds = { 0 };
+        for (const auto s : splits)
+            bounds.push_back (s);
+        bounds.push_back (n);
+
+        std::vector<VelocityZoneBand> bands;
+        for (std::size_t b = 0; b + 1 < bounds.size(); ++b)
+        {
+            const std::size_t loIdx = bounds[b];
+            const std::size_t hiIdx = bounds[b + 1];
+            std::vector<double> sub (ys.begin() + static_cast<std::ptrdiff_t> (loIdx),
+                                     ys.begin() + static_cast<std::ptrdiff_t> (hiIdx));
+            VelocityZoneBand band;
+            band.medianDelayMs = velocity_zone_detail::computeMedian (sub);
+            band.sampleCount   = static_cast<int> (hiIdx - loIdx);
+            band.minVelocity   = (b == 0) ? 1 : bands.back().maxVelocity + 1;
+            if (b + 2 < bounds.size())
+            {
+                const int mid = (valid[hiIdx - 1].velocity + valid[hiIdx].velocity) / 2;
+                band.maxVelocity = std::clamp (mid, band.minVelocity, 127);
+            }
+            else
+            {
+                band.maxVelocity = 127;
+            }
+            bands.push_back (band);
+        }
+        return bands;
+    };
+
+    // Pick lowest BIC among eligible non-flat models.
+    double bestBic = res.flatBic;
+    if (linearEligible && res.linearBic < bestBic)
+    {
+        bestBic      = res.linearBic;
+        res.kind     = VelocityModelKind::LinearRamp;
+        res.rSquared = linearR2;
+    }
+    if (step2Eligible && res.step2Bic < bestBic)
+    {
+        bestBic      = res.step2Bic;
+        res.kind     = VelocityModelKind::Zones;
+        res.rSquared = 1.0 - (bestStep2Rss / flatRss);
+        res.zones    = makeBandsFromSplits ({ bestSplit2 });
+    }
+    if (step3Eligible && res.step3Bic < bestBic)
+    {
+        bestBic      = res.step3Bic;
+        res.kind     = VelocityModelKind::Zones;
+        res.rSquared = 1.0 - (bestStep3Rss / flatRss);
+        res.zones    = makeBandsFromSplits ({ bestSplit3a, bestSplit3b });
+    }
+
+    return res;
+}
+
+AdaptiveVelocityProbeResult probeAdaptive (
+    hosting::HostedPluginManager& manager,
+    std::uint32_t                 pluginId,
+    const schemas::Articulation&  art,
+    const AdaptiveOptions&        opts)
+{
+    const auto tStart = std::chrono::steady_clock::now();
+    AdaptiveVelocityProbeResult out;
+
+    auto isCancelled = [&] () noexcept -> bool
+    {
+        return opts.cancelFlag != nullptr && opts.cancelFlag->load (std::memory_order_relaxed);
+    };
+
+    auto* inst = manager.getPluginInstance (pluginId);
+    if (inst == nullptr)
+    {
+        out.gateReason = "No plugin instance loaded.";
+        return out;
+    }
+
+    const int sampleRate    = std::max (8000, opts.sampleRate);
+    const int blockSize     = std::max (64, opts.blockSize);
+    const int effectiveCc1  = art.cc1Override.has_value() && ! art.cc1Override->empty()
+                                  ? art.cc1Override->front()
+                                  : opts.fixedCc1;
+    const int effectiveCc11 = art.cc11Override.has_value() && ! art.cc11Override->empty()
+                                  ? art.cc11Override->front()
+                                  : opts.fixedCc11;
+
+    auto strategy = makeStrategy (art.type);
+
+    struct SingleHitResult
+    {
+        bool   valid    { false };
+        double delayMs  { 0.0 };
+        double peakDbfs { -200.0 };
+    };
+
+    auto probeNoteAtVel = [&] (int note, int rawVel, int reps) -> SingleHitResult
+    {
+        const int vel = std::clamp (rawVel, 1, 127);
+        std::vector<double> delays;
+        std::vector<double> peaks;
+        delays.reserve (static_cast<std::size_t> (reps));
+        peaks.reserve (static_cast<std::size_t> (reps));
+
+        for (int rep = 0; rep < reps; ++rep)
+        {
+            if (isCancelled())
+                break;
+
+            Cell cell;
+            cell.articulationName = art.name;
+            cell.midiNote         = note;
+            cell.velocity         = vel;
+            cell.cc1              = effectiveCc1;
+            cell.cc11             = effectiveCc11;
+
+            StrategyConfig cfg;
+            cfg.articulation = art;
+            cfg.sampleRate   = sampleRate;
+            cfg.pdcSamples   = std::max (0, inst->getLatencySamples());
+
+            const auto strategyOut = strategy->prepare (cell, cfg);
+            const bool resetControllers = (cell.cc1 >= 0 && cell.cc11 >= 0);
+            juce::MidiBuffer fullMidi;
+            appendPanic (fullMidi, 0, resetControllers);
+
+            const int ccStart      = velocity_zone_detail::msToSamples (velocity_zone_detail::kPanicSettleMs, sampleRate);
+            appendCellCcs (fullMidi, cell, ccStart);
+            const int prefixStart  = ccStart + velocity_zone_detail::msToSamples (velocity_zone_detail::kCcSettleMs, sampleRate);
+            const int measureStart = appendPrefix (fullMidi, art, prefixStart, sampleRate);
+            for (const auto m : strategyOut.midi)
+                fullMidi.addEvent (m.getMessage(), m.samplePosition + measureStart);
+
+            const int totalSamples = measureStart + strategyOut.totalSamples;
+            const int lastMidiSample = std::max ({
+                measureStart + strategyOut.measurementNoteOnSample,
+                measureStart + strategyOut.measurementNoteOffSample,
+                fullMidi.isEmpty() ? 0 : fullMidi.getLastEventTime()
+            });
+
+            OfflineRenderer::Options renderOpts;
+            renderOpts.sampleRate             = static_cast<double> (sampleRate);
+            renderOpts.blockSize              = blockSize;
+            renderOpts.numChannels            = 2;
+            renderOpts.earlyStopMinSample     = lastMidiSample + std::max (0, cfg.pdcSamples)
+                                                + velocity_zone_detail::msToSamples (
+                                                      velocity_zone_detail::kEarlyStopMinTailMs, sampleRate);
+            renderOpts.earlyStopThresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
+            renderOpts.earlyStopHoldSamples   = velocity_zone_detail::msToSamples (
+                                                    velocity_zone_detail::kEarlyStopHoldMs, sampleRate);
+
+            const auto fullAudio = OfflineRenderer::render (manager, pluginId, fullMidi, totalSamples, renderOpts);
+            if (fullAudio.getNumSamples() >= totalSamples)
+            {
+                const int tailCheckSamples = std::min (
+                    fullAudio.getNumSamples(),
+                    velocity_zone_detail::msToSamples (static_cast<int> (velocity_zone_detail::kFlushHoldMs), sampleRate));
+                const int tailCheckStart = std::max (0, fullAudio.getNumSamples() - tailCheckSamples);
+                const float tailDbfs = features::linearToDbfs (
+                    features::rms (fullAudio, tailCheckStart, tailCheckSamples));
+                if (tailDbfs >= velocity_zone_detail::kEarlyStopThresholdDbfs)
+                {
+                    OfflineRenderer::FlushOptions flushOpts;
+                    flushOpts.sampleRate    = static_cast<double> (sampleRate);
+                    flushOpts.blockSize     = blockSize;
+                    flushOpts.numChannels   = 2;
+                    flushOpts.thresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
+                    flushOpts.holdMs        = velocity_zone_detail::kFlushHoldMs;
+                    flushOpts.maxFlushMs    = velocity_zone_detail::kFlushMaxMs;
+                    OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+                }
+            }
+
+            StrategyConfig extractCfg = cfg;
+            extractCfg.pdcSamples     = std::max (0, inst->getLatencySamples());
+            const int sliceLen        = fullAudio.getNumSamples() - measureStart;
+            const auto stereoAudio    = velocity_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
+            const auto metrics        = strategy->extract (stereoAudio, strategyOut, extractCfg);
+            const auto metricsRead    = velocity_zone_detail::toMetricsRead (metrics);
+
+            if (! analysis::isSilentCell (metricsRead))
+            {
+                if (const auto d = analysis::pickPrimaryMetric (art, metricsRead);
+                    d.has_value() && std::isfinite (*d))
+                {
+                    delays.push_back (*d);
+                    peaks.push_back (static_cast<double> (metrics.peakDbfs.value_or (-200.0f)));
+                }
+            }
+        }
+
+        SingleHitResult hr;
+        if (! delays.empty())
+        {
+            hr.valid    = true;
+            hr.delayMs  = velocity_zone_detail::computeMedian (delays);
+            hr.peakDbfs = velocity_zone_detail::computeMedian (peaks);
+        }
+        return hr;
+    };
+
+    // ── Stage 0: Constant-budget paired per-pitch gate ──────────────────────
+    const int rr = opts.roundRobinCount > 0 ? opts.roundRobinCount : 2;
+    const int reps = std::clamp (rr, 1, 4);
+    const int numGatePitches = std::clamp (static_cast<int> (std::lround (12.0 / static_cast<double> (reps))), 3, 7);
+    const auto gatePitches = pickSpacedPitches (art, opts.excludedNotes, numGatePitches, 3);
+
+    out.gatePitchesProbed = static_cast<int> (gatePitches.size());
+    out.gateRepsPerVel    = reps;
+
+    static constexpr int kGateVels[3] = { 40, 80, 110 };
+    struct PitchRow
+    {
+        int    note { 60 };
+        double d[3] { 0.0, 0.0, 0.0 };
+        double minPeakDbfs { -200.0 };
+        bool   ok { false };
+    };
+
+    std::vector<PitchRow> validRows;
+    double globalMinPeak = 0.0;
+    bool   haveAnyPeak   = false;
+
+    for (const int p : gatePitches)
+    {
+        if (isCancelled())
+            break;
+
+        PitchRow row;
+        row.note = p;
+        row.ok   = true;
+        double rowMinPeak = 0.0;
+        for (int vi = 0; vi < 3; ++vi)
+        {
+            const auto hr = probeNoteAtVel (p, kGateVels[vi], reps);
+            if (! hr.valid || hr.peakDbfs < opts.minPeakDbfs)
+            {
+                row.ok = false;
+                if (hr.valid)
+                {
+                    rowMinPeak = (vi == 0) ? hr.peakDbfs : std::min (rowMinPeak, hr.peakDbfs);
+                    globalMinPeak = haveAnyPeak ? std::min (globalMinPeak, hr.peakDbfs) : hr.peakDbfs;
+                    haveAnyPeak = true;
+                }
+                break;
+            }
+            row.d[vi] = hr.delayMs;
+            rowMinPeak = (vi == 0) ? hr.peakDbfs : std::min (rowMinPeak, hr.peakDbfs);
+            globalMinPeak = haveAnyPeak ? std::min (globalMinPeak, hr.peakDbfs) : hr.peakDbfs;
+            haveAnyPeak = true;
+        }
+        row.minPeakDbfs = rowMinPeak;
+        if (row.ok)
+            validRows.push_back (row);
+    }
+
+    out.gateMinPeakDbfs = haveAnyPeak ? globalMinPeak : -200.0;
+
+    // Check best velocity pair (among 40/80, 80/110, 40/110) for paired shift & sign consistency.
+    if (validRows.size() < 2)
+    {
+        out.gatePassed = false;
+        out.gateReason = "Too few loud/valid pitches (" + std::to_string (validRows.size())
+                         + " >= " + std::to_string (static_cast<int> (opts.minPeakDbfs)) + " dBFS).";
+    }
+    else
+    {
+        static constexpr std::pair<int, int> kPairs[3] = { { 0, 2 }, { 0, 1 }, { 1, 2 } };
+        double bestAbsMed = -1.0;
+        double bestMed    = 0.0;
+        double bestCons   = 0.0;
+        int    bestStrong = 0;
+        bool   bestOpposed = false;
+
+        for (const auto [a, b] : kPairs)
+        {
+            std::vector<double> deltas;
+            deltas.reserve (validRows.size());
+            for (const auto& r : validRows)
+                deltas.push_back (r.d[b] - r.d[a]);
+            const double med = velocity_zone_detail::computeMedian (deltas);
+            const double sign = (med >= 0.0) ? 1.0 : -1.0;
+            int agree = 0, strong = 0;
+            bool opposed = false;
+            for (const double del : deltas)
+            {
+                if (del * sign > 0.0)
+                    ++agree;
+                if (del * sign >= 12.0)
+                    ++strong;
+                if (del * sign < -5.0)
+                    opposed = true;
+            }
+            const double cons = static_cast<double> (agree) / static_cast<double> (deltas.size());
+            if (std::abs (med) > bestAbsMed)
+            {
+                bestAbsMed  = std::abs (med);
+                bestMed     = med;
+                bestCons    = cons;
+                bestStrong  = strong;
+                bestOpposed = opposed;
+            }
+        }
+
+        out.gateMedianDeltaMs   = bestMed;
+        out.gateSignConsistency = bestCons;
+
+        const bool spreadOk = (bestAbsMed >= opts.minStepMs);
+        const bool consOk   = (validRows.size() == 3)
+                                  ? (bestStrong >= 2 && ! bestOpposed)
+                                  : (bestCons >= 0.70);
+        if (spreadOk && consOk)
+        {
+            out.gatePassed = true;
+            out.gateReason = "Passed paired-pitch gate.";
+        }
+        else if (! spreadOk)
+        {
+            out.gatePassed = false;
+            out.gateReason = "Paired median shift below threshold.";
+        }
+        else
+        {
+            out.gatePassed = false;
+            out.gateReason = "Inconsistent shift direction across pitches (likely per-note/RR noise).";
+        }
+    }
+
+    if (! out.gatePassed && ! opts.forceFullSweep)
+    {
+        out.elapsedSec = std::chrono::duration<double> (std::chrono::steady_clock::now() - tStart).count();
+        return out;
+    }
+
+    // ── Stage 1: Multi-pitch coarse 10-point sweep ──────────────────────────
+    const int desiredSweepPitches = (rr <= 1) ? 3 : (rr == 2 ? 2 : 1);
+    std::vector<int> sweepPitches;
+    // Prefer loudest valid pitches from Stage 0, spread across the list.
+    if (! validRows.empty())
+    {
+        const std::size_t m = validRows.size();
+        const int count = std::min (desiredSweepPitches, static_cast<int> (m));
+        for (int k = 0; k < count; ++k)
+        {
+            const std::size_t idx = (count == 1)
+                                        ? (m / 2)
+                                        : static_cast<std::size_t> (std::lround (
+                                              static_cast<double> (k) * static_cast<double> (m - 1)
+                                              / static_cast<double> (count - 1)));
+            sweepPitches.push_back (validRows[idx].note);
+        }
+    }
+    else
+    {
+        sweepPitches = pickSpacedPitches (art, opts.excludedNotes, desiredSweepPitches, 3);
+    }
+    out.sweepPitches = sweepPitches;
+
+    static const std::vector<int> kCoarseVels = { 10, 22, 35, 48, 60, 72, 85, 98, 110, 122 };
+    const std::size_t P = sweepPitches.size();
+    const std::size_t V = kCoarseVels.size();
+
+    std::vector<std::vector<SingleHitResult>> grid (P, std::vector<SingleHitResult> (V));
+    std::vector<double> pitchMedians (P, 0.0);
+    std::vector<double> allValidDelays;
+
+    for (std::size_t pi = 0; pi < P; ++pi)
+    {
+        std::vector<double> pVals;
+        for (std::size_t vi = 0; vi < V; ++vi)
+        {
+            if (isCancelled())
+                break;
+            grid[pi][vi] = probeNoteAtVel (sweepPitches[pi], kCoarseVels[vi], reps);
+            if (grid[pi][vi].valid && grid[pi][vi].peakDbfs >= opts.minPeakDbfs)
+            {
+                pVals.push_back (grid[pi][vi].delayMs);
+                allValidDelays.push_back (grid[pi][vi].delayMs);
+            }
+        }
+        if (! pVals.empty())
+            pitchMedians[pi] = velocity_zone_detail::computeMedian (pVals);
+    }
+
+    const double grandMed = allValidDelays.empty() ? 0.0 : velocity_zone_detail::computeMedian (allValidDelays);
+
+    out.sweepPoints.reserve (V);
+    for (std::size_t vi = 0; vi < V; ++vi)
+    {
+        std::vector<double> aligned;
+        for (std::size_t pi = 0; pi < P; ++pi)
+        {
+            if (grid[pi][vi].valid && grid[pi][vi].peakDbfs >= opts.minPeakDbfs)
+                aligned.push_back (grid[pi][vi].delayMs - pitchMedians[pi] + grandMed);
+        }
+        VelocityZonePoint pt;
+        pt.velocity = kCoarseVels[vi];
+        if (! aligned.empty())
+        {
+            pt.delayMs = velocity_zone_detail::computeMedian (aligned);
+            pt.valid   = true;
+        }
+        out.sweepPoints.push_back (pt);
+    }
+
+    // ── Stage 2: Model Selection (Flat vs LinearRamp vs 2/3-Zone Steps) ─────
+    out.model = classifyVelocityCurve (out.sweepPoints, opts.minStepMs);
+
+    // ── Stage 3: Binary-search boundary refinement if Zones won ─────────────
+    if (opts.refineBoundaries && out.model.kind == VelocityModelKind::Zones
+        && out.model.zones.size() >= 2 && ! isCancelled())
+    {
+        auto probeAlignedVel = [&] (int rawVel) -> VelocityZonePoint
+        {
+            std::vector<double> aligned;
+            for (std::size_t pi = 0; pi < P; ++pi)
+            {
+                const auto hr = probeNoteAtVel (sweepPitches[pi], rawVel, reps);
+                if (hr.valid && hr.peakDbfs >= opts.minPeakDbfs)
+                    aligned.push_back (hr.delayMs - pitchMedians[pi] + grandMed);
+            }
+            VelocityZonePoint pt;
+            pt.velocity = std::clamp (rawVel, 1, 127);
+            if (! aligned.empty())
+            {
+                pt.delayMs = velocity_zone_detail::computeMedian (aligned);
+                pt.valid   = true;
+            }
+            return pt;
+        };
+
+        // Refine each zone boundary via 4-step binary search between adjacent coarse points.
+        for (std::size_t zi = 0; zi + 1 < out.model.zones.size(); ++zi)
+        {
+            const double leftLevel  = out.model.zones[zi].medianDelayMs;
+            const double rightLevel = out.model.zones[zi + 1].medianDelayMs;
+            const double midLevel   = 0.5 * (leftLevel + rightLevel);
+
+            // Bracket: last sweep point <= maxVelocity, first sweep point > maxVelocity
+            int loV = 1, hiV = 127;
+            for (const auto& pt : out.sweepPoints)
+            {
+                if (! pt.valid) continue;
+                if (pt.velocity <= out.model.zones[zi].maxVelocity)
+                    loV = std::max (loV, pt.velocity);
+                else if (hiV == 127)
+                    hiV = pt.velocity;
+            }
+
+            for (int iter = 0; iter < 4 && (hiV - loV) > 1 && ! isCancelled(); ++iter)
+            {
+                const int midV = (loV + hiV) / 2;
+                const auto pt  = probeAlignedVel (midV);
+                out.sweepPoints.push_back (pt);
+                if (! pt.valid)
+                    break;
+
+                const bool belongsLeft = (std::abs (pt.delayMs - leftLevel)
+                                          <= std::abs (pt.delayMs - rightLevel));
+                if (belongsLeft)
+                    loV = midV;
+                else
+                    hiV = midV;
+                (void) midLevel;
+            }
+
+            out.model.zones[zi].maxVelocity     = loV;
+            out.model.zones[zi + 1].minVelocity = std::min (127, loV + 1);
+        }
+
+        std::sort (out.sweepPoints.begin(), out.sweepPoints.end(),
+                   [] (const VelocityZonePoint& a, const VelocityZonePoint& b) { return a.velocity < b.velocity; });
+    }
+
+    out.elapsedSec = std::chrono::duration<double> (std::chrono::steady_clock::now() - tStart).count();
+    return out;
 }
 
 }  // namespace VelocityZoneProber

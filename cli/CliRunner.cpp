@@ -800,6 +800,49 @@ CliArgs parseCliArgs (const std::vector<std::string>& args)
         return parsed;
     }
 
+    if (cmd == "probe-velocity")
+    {
+        parsed.command = CliCommand::ProbeVelocity;
+        if (args.size() < 2)
+        {
+            parsed.command      = CliCommand::Error;
+            parsed.errorMessage = "Usage: vstdelayest-cli probe-velocity <project-dir> [--only art1,art2] [--force]";
+            return parsed;
+        }
+        parsed.projectDir = args[1];
+        for (std::size_t i = 2; i < args.size(); ++i)
+        {
+            const auto& flag = args[i];
+            if (flag == "--force")
+            {
+                parsed.force = true;
+            }
+            else if (flag == "--only")
+            {
+                if (i + 1 >= args.size())
+                {
+                    parsed.command      = CliCommand::Error;
+                    parsed.errorMessage = "--only requires comma-separated articulation names";
+                    return parsed;
+                }
+                std::stringstream ss (args[++i]);
+                std::string tok;
+                while (std::getline (ss, tok, ','))
+                {
+                    if (! tok.empty())
+                        parsed.onlyIds.push_back (tok);
+                }
+            }
+            else
+            {
+                parsed.command      = CliCommand::Error;
+                parsed.errorMessage = "Unknown probe-velocity option: " + flag;
+                return parsed;
+            }
+        }
+        return parsed;
+    }
+
     parsed.command      = CliCommand::Error;
     parsed.errorMessage = "Unknown command: " + cmd;
     return parsed;
@@ -2018,6 +2061,85 @@ int runOne (const CliArgs& args, std::ostream& out, std::ostream& err)
                 }
             }
 
+            if (doVelocityZoneProbe && art.type != schemas::ArticulationType::Legato && rangeFound)
+            {
+                const auto& effVels = art.velocitiesOverride.has_value()
+                                          ? *art.velocitiesOverride
+                                          : proj->data().measurementDefaults.velocities;
+                if (effVels.size() > 1)
+                {
+                    out << "[run-one] Probing adaptive velocity dependence for '" << art.name << "'...\n";
+                    try
+                    {
+                        measure::VelocityZoneProber::AdaptiveOptions aopts;
+                        aopts.sampleRate       = sampleRate;
+                        aopts.blockSize        = std::max (64, blockSize);
+                        aopts.roundRobinCount  = art.roundRobin.has_value() ? art.roundRobin->count : 0;
+                        aopts.minStepMs        = 15.0;
+                        aopts.minPeakDbfs      = -62.0;
+                        aopts.refineBoundaries = true;
+                        aopts.forceFullSweep   = false;
+                        aopts.excludedNotes    = keyswitchNotes;
+
+                        const auto ares = measure::VelocityZoneProber::probeAdaptive (
+                            manager, restore.pluginId, art, aopts);
+
+                        if (ares.gatePassed
+                            && ares.model.kind == measure::VelocityZoneProber::VelocityModelKind::Zones
+                            && ares.model.zones.size() >= 2)
+                        {
+                            out << "  adaptive velocity zones: ";
+                            for (std::size_t zi = 0; zi < ares.model.zones.size(); ++zi)
+                            {
+                                const auto& z = ares.model.zones[zi];
+                                if (zi > 0) out << ", ";
+                                out << "v" << z.minVelocity << "-" << z.maxVelocity
+                                    << " (~" << std::fixed << std::setprecision (0) << z.medianDelayMs << " ms)";
+                            }
+                            out << "\n";
+
+                            measure::VelocityZoneProfile vzProfile;
+                            vzProfile.articulationKey  = measure::sanitiseArticulationKey (art.name);
+                            vzProfile.articulationName = art.name;
+                            vzProfile.probeNote        = ares.sweepPitches.empty() ? 60 : ares.sweepPitches.front();
+                            vzProfile.startNote        = vzProfile.probeNote;
+                            vzProfile.points           = ares.sweepPoints;
+                            vzProfile.zones            = ares.model.zones;
+                            velocityZoneProfiles.push_back (std::move (vzProfile));
+
+                            const auto repVels = measure::representativeVelocitiesForZones (ares.model.zones);
+                            if (repVels.size() >= 2)
+                            {
+                                art.velocitiesOverride = repVels;
+                                modified = true;
+                                out << "  set measurement velocities from zones: [";
+                                for (std::size_t vi = 0; vi < repVels.size(); ++vi)
+                                {
+                                    if (vi > 0) out << ", ";
+                                    out << repVels[vi];
+                                }
+                                out << "]\n";
+                            }
+                        }
+                        else if (ares.gatePassed
+                                 && ares.model.kind == measure::VelocityZoneProber::VelocityModelKind::LinearRamp)
+                        {
+                            out << "  continuous velocity ramp detected (slope="
+                                << std::fixed << std::setprecision (2) << ares.model.linearSlopeMsPerVel
+                                << " ms/vel); keeping multi-velocity sweep.\n";
+                        }
+                        else
+                        {
+                            out << "  velocity timing flat (" << ares.gateReason << ")\n";
+                        }
+                    }
+                    catch (const std::exception& e)
+                    {
+                        out << "  adaptive velocity probe warning: " << e.what() << "\n";
+                    }
+                }
+            }
+
             if (doVelocityZoneProbe && art.type == schemas::ArticulationType::Legato && rangeFound)
             {
                 out << "[run-one] Probing velocity zones for '" << art.name << "'...\n";
@@ -2767,6 +2889,129 @@ int runReanalyze (const CliArgs& args, std::ostream& out, std::ostream& err)
     return runReport (args, out, err);
 }
 
+int runProbeVelocity (const CliArgs& args, std::ostream& out, std::ostream& err)
+{
+    const auto projDir = resolveRelativePath (args.projectDir, juce::File::getCurrentWorkingDirectory());
+    if (! projDir.getChildFile ("project.yaml").existsAsFile())
+    {
+        err << "[probe-velocity] project.yaml not found in " << projDir.getFullPathName().toStdString() << "\n";
+        return 1;
+    }
+
+    auto proj = project::ProjectIO::load (projDir);
+    proj.refresh();
+
+    hosting::HostedPluginManager manager;
+    manager.prepareToPlay (48'000.0, 512);
+
+    const auto restore = project::PluginLoader::restorePluginAndPatch (proj, manager, /*allowBatchPlanFallback*/ true);
+    if (! restore.pluginLoaded)
+    {
+        err << "[probe-velocity] Failed to restore plugin: " << restore.errorMessage.toStdString() << "\n";
+        return 1;
+    }
+
+    std::vector<std::pair<juce::File, schemas::Articulation>> loadedArts;
+    std::set<int> keyswitchNotes;
+    for (const auto& f : proj.articulationFiles())
+    {
+        auto art = io::YamlIO::load (f).as<schemas::Articulation>();
+        if (art.name.empty())
+            art.name = f.getFileNameWithoutExtension().toStdString();
+        for (const auto& ev : art.prefix.events)
+            if (const auto* ne = std::get_if<schemas::NoteEvent> (&ev);
+                ne != nullptr && ne->note >= 0 && ne->note <= 127)
+                keyswitchNotes.insert (ne->note);
+        loadedArts.emplace_back (f, std::move (art));
+    }
+
+    waitForSamplePreloadSettle (manager, restore.pluginId, restore.description.name.toStdString(),
+                                loadedArts, keyswitchNotes, 48'000, 512, out);
+
+    auto matchesOnly = [&] (const std::string& name) -> bool
+    {
+        if (args.onlyIds.empty())
+            return true;
+        for (const auto& pat : args.onlyIds)
+            if (juce::String (name).equalsIgnoreCase (juce::String (pat)))
+                return true;
+        return false;
+    };
+
+    for (const auto& [f, art] : loadedArts)
+    {
+        if (! matchesOnly (art.name))
+            continue;
+
+        measure::VelocityZoneProber::AdaptiveOptions aopts;
+        aopts.sampleRate      = 48'000;
+        aopts.blockSize       = 512;
+        aopts.roundRobinCount = art.roundRobin.has_value() ? art.roundRobin->count : 0;
+        aopts.minStepMs       = 15.0;
+        aopts.minPeakDbfs     = -62.0;
+        aopts.refineBoundaries = true;
+        aopts.forceFullSweep  = args.force;
+        aopts.excludedNotes   = keyswitchNotes;
+
+        const auto res = measure::VelocityZoneProber::probeAdaptive (manager, restore.pluginId, art, aopts);
+
+        const char* kindStr = "Flat";
+        if (res.model.kind == measure::VelocityZoneProber::VelocityModelKind::Zones)
+            kindStr = "Zones";
+        else if (res.model.kind == measure::VelocityZoneProber::VelocityModelKind::LinearRamp)
+            kindStr = "LinearRamp";
+
+        out << "\n=== " << proj.data().name << " / " << art.name
+            << " (" << schemas::toString (art.type) << ", RR=" << aopts.roundRobinCount << ") ===\n";
+        out << "  Stage 0 gate: " << (res.gatePassed ? "PASS" : "REJECT")
+            << " (" << res.gateReason << ")"
+            << " | pitches=" << res.gatePitchesProbed
+            << " x reps=" << res.gateRepsPerVel
+            << " | medDelta=" << std::fixed << std::setprecision (1) << res.gateMedianDeltaMs << " ms"
+            << " | signCons=" << std::setprecision (0) << (res.gateSignConsistency * 100.0) << "%"
+            << " | minPeak=" << std::setprecision (1) << res.gateMinPeakDbfs << " dBFS\n";
+        if (! res.sweepPoints.empty())
+        {
+            out << "  Stage 1 sweep (pitches:";
+            for (const int p : res.sweepPitches) out << " " << p;
+            out << "):\n    ";
+            for (const auto& pt : res.sweepPoints)
+            {
+                if (pt.valid)
+                    out << "v" << pt.velocity << ":" << std::setprecision (1) << pt.delayMs << " ";
+                else
+                    out << "v" << pt.velocity << ":--- ";
+            }
+            out << "\n";
+            out << "  Stage 2 model: " << kindStr
+                << " | R2=" << std::setprecision (2) << res.model.rSquared
+                << " | RMSE(flat=" << std::setprecision (1) << res.model.flatRmseMs
+                << ", lin=" << res.model.linearRmseMs
+                << ", s2=" << res.model.step2RmseMs
+                << ", s3=" << res.model.step3RmseMs << ")"
+                << " | BIC(flat=" << res.model.flatBic
+                << ", lin=" << res.model.linearBic
+                << ", s2=" << res.model.step2Bic
+                << ", s3=" << res.model.step3Bic << ")\n";
+            if (res.model.kind == measure::VelocityZoneProber::VelocityModelKind::Zones)
+            {
+                out << "  Zones:";
+                for (const auto& z : res.model.zones)
+                    out << " [v" << z.minVelocity << "-" << z.maxVelocity << ": " << std::setprecision (1) << z.medianDelayMs << " ms]";
+                out << "\n";
+            }
+            else if (res.model.kind == measure::VelocityZoneProber::VelocityModelKind::LinearRamp)
+            {
+                out << "  Ramp: slope=" << std::setprecision (3) << res.model.linearSlopeMsPerVel
+                    << " ms/vel, intercept=" << std::setprecision (1) << res.model.linearInterceptMs << " ms\n";
+            }
+        }
+        out << "  Elapsed: " << std::setprecision (2) << res.elapsedSec << " s\n";
+    }
+
+    return 0;
+}
+
 int runCli (const std::vector<std::string>& args, std::ostream& out, std::ostream& err)
 {
     const auto parsed = parseCliArgs (args);
@@ -2797,6 +3042,9 @@ int runCli (const std::vector<std::string>& args, std::ostream& out, std::ostrea
 
         case CliCommand::Reanalyze:
             return runReanalyze (parsed, out, err);
+
+        case CliCommand::ProbeVelocity:
+            return runProbeVelocity (parsed, out, err);
     }
     return 1;
 }

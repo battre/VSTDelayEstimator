@@ -403,3 +403,60 @@ TEST (VelocityZoneProber, BatchInstrumentProbeVelocityZonesYamlRoundTrip)
     ASSERT_EQ (decoded.instruments.size(), 1u);
     EXPECT_FALSE (decoded.instruments[0].probeVelocityZones);
 }
+
+TEST (VelocityZoneProber, AdaptiveClassifierDistinguishesFlatRampAndDiscreteZones)
+{
+    using vstdelayest::measure::VelocityZoneProber::VelocityModelKind;
+    using vstdelayest::measure::VelocityZoneProber::classifyVelocityCurve;
+
+    // 1. Flat / jittery curve -> Flat
+    {
+        const std::vector<VelocityZonePoint> pts {
+            { 10, 68.0, true }, { 22, 74.0, true }, { 35, 69.0, true }, { 48, 76.0, true },
+            { 60, 71.0, true }, { 72, 66.0, true }, { 85, 73.0, true }, { 98, 70.0, true },
+            { 110, 75.0, true }, { 122, 69.0, true },
+        };
+        const auto m = classifyVelocityCurve (pts, 15.0);
+        EXPECT_EQ (m.kind, VelocityModelKind::Flat);
+    }
+
+    // 2. Smooth linear ramp (y = 110 - 0.4 * v, 45 ms span) -> LinearRamp
+    {
+        const std::vector<VelocityZonePoint> pts {
+            { 10, 106.0, true }, { 22, 101.2, true }, { 35, 96.0, true }, { 48, 90.8, true },
+            { 60, 86.0, true },  { 72, 81.2, true },  { 85, 76.0, true }, { 98, 70.8, true },
+            { 110, 66.0, true }, { 122, 61.2, true },
+        };
+        const auto m = classifyVelocityCurve (pts, 15.0);
+        EXPECT_EQ (m.kind, VelocityModelKind::LinearRamp);
+        EXPECT_NEAR (m.linearSlopeMsPerVel, -0.4, 0.02);
+    }
+
+    // 3. Sharp 2-zone step (16 ms jump between v72 and v85) -> Zones (2)
+    {
+        const std::vector<VelocityZonePoint> pts {
+            { 10, 72.5, true }, { 22, 72.5, true }, { 35, 72.5, true }, { 48, 72.5, true },
+            { 60, 72.5, true }, { 72, 71.5, true }, { 85, 56.5, true }, { 98, 56.5, true },
+            { 110, 56.5, true }, { 122, 56.5, true },
+        };
+        const auto m = classifyVelocityCurve (pts, 15.0);
+        EXPECT_EQ (m.kind, VelocityModelKind::Zones);
+        ASSERT_EQ (m.zones.size(), 2u);
+        EXPECT_EQ (m.zones[0].minVelocity, 1);
+        EXPECT_EQ (m.zones[0].maxVelocity, 78);
+        EXPECT_EQ (m.zones[1].minVelocity, 79);
+        EXPECT_EQ (m.zones[1].maxVelocity, 127);
+    }
+
+    // 4. Sharp 3-zone step (120 ms / 90 ms / 60 ms) -> Zones (3)
+    {
+        const std::vector<VelocityZonePoint> pts {
+            { 10, 120.0, true }, { 22, 121.0, true }, { 35, 119.5, true },
+            { 48, 90.0, true },  { 60, 89.5, true },  { 72, 90.5, true },
+            { 85, 60.0, true },  { 98, 60.5, true },  { 110, 59.5, true }, { 122, 60.0, true },
+        };
+        const auto m = classifyVelocityCurve (pts, 15.0);
+        EXPECT_EQ (m.kind, VelocityModelKind::Zones);
+        ASSERT_EQ (m.zones.size(), 3u);
+    }
+}
