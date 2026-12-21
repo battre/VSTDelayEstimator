@@ -116,7 +116,7 @@ struct Options
 {
     int              sampleRate { 48'000 };
     int              blockSize  { 512 };
-    std::vector<int> velocities { 10, 20, 30, 45, 60, 65, 75, 85, 95, 101, 115, 127 };
+    std::vector<int> velocities { 3, 10, 20, 30, 45, 60, 65, 75, 85, 95, 101, 115, 127 };
     int              fixedCc1   { 80 };
     int              fixedCc11  { 127 };
     double           stepThresholdMs { 30.0 };

@@ -615,7 +615,7 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
 
     std::vector<int> velocities = opts.velocities;
     if (velocities.empty())
-        velocities = { 10, 20, 30, 45, 60, 65, 75, 85, 95, 101, 115, 127 };
+        velocities = { 3, 10, 20, 30, 45, 60, 65, 75, 85, 95, 101, 115, 127 };
 
     profile.points.reserve (velocities.size());
 
@@ -1371,7 +1371,7 @@ AdaptiveVelocityProbeResult probeAdaptive (
     }
     out.sweepPitches = sweepPitches;
 
-    static const std::vector<int> kCoarseVels = { 10, 22, 35, 48, 60, 72, 85, 98, 110, 122 };
+    static const std::vector<int> kCoarseVels = { 3, 10, 22, 35, 48, 60, 72, 85, 98, 110, 122 };
     const std::size_t P = sweepPitches.size();
     const std::size_t V = kCoarseVels.size();
 
