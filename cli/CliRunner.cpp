@@ -1004,6 +1004,66 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
         samplesByKey[parsed->articulationKey].push_back (sample);
     }
 
+    // Load velocity_zones.yaml (runDir first, falling back to project root) so
+    // velocity-tiered summary layers carry their detected MIDI [min, max] bounds.
+    std::unordered_map<std::string, std::vector<measure::VelocityZoneBand>> zonesByKey;
+    {
+        auto vzFile = runDir.getChildFile ("velocity_zones.yaml");
+        if (! vzFile.existsAsFile())
+            vzFile = project.root().getChildFile ("velocity_zones.yaml");
+        if (vzFile.existsAsFile())
+        {
+            for (const auto& prof : measure::loadVelocityZonesFile (vzFile))
+            {
+                if (prof.zones.size() >= 2)
+                    zonesByKey[prof.articulationKey] = prof.zones;
+            }
+        }
+    }
+
+    auto buildVelocityLayers = [&] (const std::string&                     artKey,
+                                    const analysis::ArticulationAggregate& agg,
+                                    const analysis::Recommendation&        rec)
+        -> std::vector<schemas::VelocityLayerSummary>
+    {
+        std::vector<schemas::VelocityLayerSummary> layers;
+        if (agg.perVelocity.size() < 2)
+            return layers;
+
+        const auto zIt = zonesByKey.find (artKey);
+        layers.reserve (agg.perVelocity.size());
+        for (const auto& vb : agg.perVelocity)
+        {
+            if (vb.n <= 0)
+                continue;
+            schemas::VelocityLayerSummary vl;
+            vl.velocity = vb.velocity;
+            if (zIt != zonesByKey.end())
+            {
+                for (const auto& band : zIt->second)
+                {
+                    if (vb.velocity >= band.minVelocity && vb.velocity <= band.maxVelocity)
+                    {
+                        vl.minVelocity = band.minVelocity;
+                        vl.maxVelocity = band.maxVelocity;
+                        break;
+                    }
+                }
+            }
+            const auto dit             = rec.recommendedTrackDelayMsByVelocity.find (vb.velocity);
+            vl.recommendedTrackDelayMs = (dit != rec.recommendedTrackDelayMsByVelocity.end())
+                                             ? dit->second
+                                             : -static_cast<int> (std::lround (vb.medianMs));
+            vl.medianMs                = vb.medianMs;
+            vl.ciLowMs                 = vb.ci95LowMs;
+            vl.ciHighMs                = vb.ci95HighMs;
+            vl.iqrMs                   = vb.iqrMs();
+            vl.nValid                  = vb.n;
+            layers.push_back (vl);
+        }
+        return layers;
+    };
+
     for (const auto& key : orderedKeys)
     {
         const auto& entry = byKey.at (key);
@@ -1039,6 +1099,8 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
                 atkSum.velocityTiered          = atkAgg.velocityTiered;
                 atkSum.withinVelocityIqrMs     = atkAgg.withinVelocityIqrMs;
                 atkSum.velocityTrackDelaysMs   = atkRec.recommendedTrackDelayMsByVelocity;
+                if (atkAgg.velocityTiered)
+                    atkSum.velocityLayers      = buildVelocityLayers (key, atkAgg, atkRec);
                 atkSum.nValid                  = atkAgg.totalN;
                 atkSum.warnings                = atkRec.warnings;
 
@@ -1079,28 +1141,8 @@ schemas::InstrumentSummary analyzeAndSummarizeRun (
             as.velocityTiered          = agg.velocityTiered;
             as.withinVelocityIqrMs     = agg.withinVelocityIqrMs;
             as.velocityTrackDelaysMs   = rec.recommendedTrackDelayMsByVelocity;
-            if ((entry.art.type == schemas::ArticulationType::Legato || agg.velocityTiered)
-                && agg.perVelocity.size() >= 2)
-            {
-                as.velocityLayers.reserve (agg.perVelocity.size());
-                for (const auto& vb : agg.perVelocity)
-                {
-                    if (vb.n <= 0)
-                        continue;
-                    schemas::VelocityLayerSummary vl;
-                    vl.velocity                = vb.velocity;
-                    const auto dit             = rec.recommendedTrackDelayMsByVelocity.find (vb.velocity);
-                    vl.recommendedTrackDelayMs = (dit != rec.recommendedTrackDelayMsByVelocity.end())
-                                                     ? dit->second
-                                                     : -static_cast<int> (std::lround (vb.medianMs));
-                    vl.medianMs                = vb.medianMs;
-                    vl.ciLowMs                 = vb.ci95LowMs;
-                    vl.ciHighMs                = vb.ci95HighMs;
-                    vl.iqrMs                   = vb.iqrMs();
-                    vl.nValid                  = vb.n;
-                    as.velocityLayers.push_back (vl);
-                }
-            }
+            if (entry.art.type == schemas::ArticulationType::Legato || agg.velocityTiered)
+                as.velocityLayers      = buildVelocityLayers (key, agg, rec);
             as.nValid                  = agg.totalN;
             as.warnings                = rec.warnings;
 

@@ -265,44 +265,6 @@ std::string formatInlineVelocityDelays (const ArticulationReportRow& r)
     return out;
 }
 
-std::string formatInlineVelocityZoneDelays (const ArticulationReportRow&          r,
-                                            const measure::VelocityZoneProfile*   vzProf)
-{
-    if (vzProf == nullptr || vzProf->zones.size() < 2)
-        return {};
-
-    std::string out;
-    int shown = 0;
-    for (const auto& z : vzProf->zones)
-    {
-        std::vector<double> zoneVals;
-        for (const auto& obs : r.observations)
-        {
-            if (! obs.isOutlier
-                && obs.velocity >= z.minVelocity
-                && obs.velocity <= z.maxVelocity)
-            {
-                zoneVals.push_back (obs.ms);
-            }
-        }
-        if (zoneVals.empty())
-            continue;
-
-        const int rec = -static_cast<int> (std::lround (computeBasicStats (zoneVals).median));
-        if (shown > 0)
-            out += " \xc2\xb7 ";  // middle dot
-        out += "v" + std::to_string (z.minVelocity);
-        if (z.maxVelocity != z.minVelocity)
-            out += "\xe2\x80\x93" + std::to_string (z.maxVelocity);  // en-dash
-        out += ": " + fmtDelayNoUnit (rec);
-        ++shown;
-    }
-    if (shown < 2)
-        return {};
-    out += " ms";
-    return out;
-}
-
 juce::String noteName (int midiNote)
 {
     return juce::MidiMessage::getMidiNoteName (
@@ -517,13 +479,16 @@ struct OverviewVelLayer
     int         recDelayMs { 0 };
 };
 
-/** Collect per-velocity-layer stats for a Legato Transition row (2+ layers). */
+/** Collect per-velocity-layer stats for any Legato Transition or velocity-tiered
+ *  articulation row (2+ layers), labeling each layer as e.g. `v46 (1–91)` when
+ *  detected velocity-zone bounds are available. */
 std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
     const ArticulationReportRow&        r,
     const measure::VelocityZoneProfile* vzProf)
 {
     std::vector<OverviewVelLayer> layers;
-    if (r.type != schemas::ArticulationType::Legato || r.isLegatoAttack || r.stats.n <= 0)
+    const bool isLegatoTransition = (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack);
+    if (r.stats.n <= 0 || (! isLegatoTransition && ! r.recommendation.velocityTiered))
         return layers;
 
     if (vzProf != nullptr && vzProf->zones.size() >= 2)
@@ -531,11 +496,13 @@ std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
         for (const auto& z : vzProf->zones)
         {
             std::vector<double> vals;
+            std::set<int>       zoneVels;
             int outCnt = 0;
             for (const auto& obs : r.observations)
             {
                 if (obs.velocity < z.minVelocity || obs.velocity > z.maxVelocity)
                     continue;
+                zoneVels.insert (obs.velocity);
                 if (obs.isOutlier)
                     ++outCnt;
                 else
@@ -544,9 +511,12 @@ std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
             if (vals.empty())
                 continue;
             const auto st = computeBasicStats (vals);
-            std::string lbl = "v" + std::to_string (z.minVelocity);
+            std::string rangeStr = std::to_string (z.minVelocity);
             if (z.maxVelocity != z.minVelocity)
-                lbl += "\xe2\x80\x93" + std::to_string (z.maxVelocity);
+                rangeStr += "\xe2\x80\x93" + std::to_string (z.maxVelocity);
+            std::string lbl = (zoneVels.size() == 1)
+                                  ? ("v" + std::to_string (*zoneVels.begin()) + " (" + rangeStr + ")")
+                                  : ("v" + rangeStr);
             layers.push_back ({ std::move (lbl), st, outCnt,
                                 -static_cast<int> (std::lround (st.median)) });
         }
@@ -579,6 +549,19 @@ std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
     if (layers.size() < 2)
         layers.clear();
     return layers;
+}
+
+juce::String renderVelocityLinesHtml (const std::vector<OverviewVelLayer>& layers)
+{
+    if (layers.empty())
+        return {};
+    juce::String out;
+    out << "<span class=\"sub vel-inline\">";
+    for (const auto& lv : layers)
+        out << "<span class=\"vel-line\">" << escapeHtmlStd (lv.label) << ": "
+            << escapeHtml (fmtDelay (lv.recDelayMs)) << "</span>";
+    out << "</span>";
+    return out;
 }
 
 /** Render an inline SVG forest / range plot comparing all articulation rows. */
@@ -1230,8 +1213,9 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
   border-color: var(--accent);
 }
 .filter-count { margin-left: auto; font-size: 12px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
-.vel-inline { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: normal; line-height: 1.35; }
-td.num .vel-inline { max-width: 145px; margin-left: auto; }
+.vel-inline { color: var(--accent); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; white-space: normal; line-height: 1.4; }
+.vel-line { display: block; white-space: nowrap; }
+td.num .vel-inline { margin-left: auto; }
 tr.overview-subrow td {
   background: rgba(255, 255, 255, 0.015);
   padding-top: 6px;
@@ -1284,6 +1268,16 @@ details.nested-table > table { border-top: 1px solid var(--border); }
 .vz-boundary { stroke: var(--text-dim); stroke-width: 1.25; stroke-dasharray: 4 3; }
 .vz-boundary-label { fill: var(--gold); font-size: 10px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .vz-point { fill: var(--accent); stroke: var(--surface); stroke-width: 1.2; }
+.report-footer {
+  margin-top: 32px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-dim);
+  text-align: center;
+}
+.report-footer a { color: var(--accent); text-decoration: none; }
+.report-footer a:hover { text-decoration: underline; }
 @media print {
   :root {
     --bg: #ffffff;
@@ -2279,7 +2273,12 @@ juce::String buildReportHtml (const project::Project&  project,
                 const int d = atk.chosenDelayMs.value_or (atk.recommendation.recommendedTrackDelayMs);
                 html << "<span class=\"" << (atk.chosenDelayMs.has_value() ? "delay-chosen" : "delay-val")
                      << "\">" << escapeHtml (fmtDelay (d)) << "</span>";
-                if (atk.recommendation.velocityTiered)
+                const auto atkLayers = collectLegatoVelocityLayers (atk, findVelocityZoneProfile (atk));
+                if (! atkLayers.empty())
+                {
+                    html << renderVelocityLinesHtml (atkLayers);
+                }
+                else if (atk.recommendation.velocityTiered)
                 {
                     const auto velLine = formatInlineVelocityDelays (atk);
                     if (! velLine.empty())
@@ -2293,10 +2292,14 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</td>\n  <td>";
             if (tr.stats.n > 0)
             {
-                const auto vzLine = formatInlineVelocityZoneDelays (tr, findVelocityZoneProfile (tr));
-                if (! vzLine.empty())
+                const auto trLayers = collectLegatoVelocityLayers (tr, findVelocityZoneProfile (tr));
+                if (! trLayers.empty())
                 {
-                    html << "<span class=\"delay-val\">" << escapeHtmlStd (vzLine) << "</span>";
+                    html << "<span class=\"delay-val\">";
+                    for (const auto& lv : trLayers)
+                        html << "<span class=\"vel-line\">" << escapeHtmlStd (lv.label) << ": "
+                             << escapeHtml (fmtDelay (lv.recDelayMs)) << "</span>";
+                    html << "</span>";
                     if (tr.chosenDelayMs.has_value())
                         html << "<span class=\"sub\">chosen: " << escapeHtml (fmtDelay (*tr.chosenDelayMs)) << "</span>";
                 }
@@ -2394,14 +2397,15 @@ juce::String buildReportHtml (const project::Project&  project,
              << (rrStr.isNotEmpty() ? ("<span class=\"sub\">" + rrStr + "</span>") : juce::String())
              << "</td>\n";
 
+        const auto layers = collectLegatoVelocityLayers (r, findVelocityZoneProfile (r));
+
         if (r.stats.n > 0)
         {
             html << "  <td class=\"num delay-val\">"
                  << escapeHtml (fmtDelay (r.recommendation.recommendedTrackDelayMs));
-            const auto vzLine = formatInlineVelocityZoneDelays (r, findVelocityZoneProfile (r));
-            if (! vzLine.empty())
+            if (! layers.empty())
             {
-                html << "<span class=\"sub vel-inline\">" << escapeHtmlStd (vzLine) << "</span>";
+                html << renderVelocityLinesHtml (layers);
             }
             else if (r.recommendation.velocityTiered)
             {
@@ -2428,7 +2432,7 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</td>\n"
                  << "  <td class=\"num\">" << fmt1 (r.stats.iqr()) << " ms"
                  << "<span class=\"sub\">" << fmt1 (r.stats.q1) << "&#8211;" << fmt1 (r.stats.q3) << "</span>";
-            if (r.recommendation.velocityTiered)
+            if (r.recommendation.velocityTiered && layers.empty())
                 html << "<span class=\"sub\">within-vel: " << fmt1 (r.recommendation.withinVelocityIqrMs) << " ms</span>";
             html << "</td>\n"
                  << "  <td class=\"num\">&#177;" << fmt1 (r.stats.sd) << " ms</td>\n"
@@ -2446,10 +2450,9 @@ juce::String buildReportHtml (const project::Project&  project,
         html << "  <td>" << escapeHtmlStd (r.detectorLabel) << "</td>\n"
              << "</tr>\n";
 
-        // For Legato Transition rows with 2+ velocity layers, emit indented
-        // per-velocity-layer sub-rows so Rec. Delay, Median, IQR, SD, N, and
-        // Spread are immediately visible per velocity layer in Delay Overview.
-        const auto layers = collectLegatoVelocityLayers (r, findVelocityZoneProfile (r));
+        // For Legato Transition and velocity-tiered Short/Sustain rows with 2+
+        // velocity layers, emit indented per-velocity-layer sub-rows so Rec. Delay,
+        // Median, IQR, SD, N, and Spread are immediately visible per velocity layer.
         for (const auto& lv : layers)
         {
             html << "<tr class=\"overview-subrow\" data-parent-idx=\"" << i << "\">\n"
@@ -2894,7 +2897,10 @@ juce::String buildReportHtml (const project::Project&  project,
          << "IQR (p75 &minus; p25) and sample SD (&plusmn;) summarize inlier spread after MAD/Tukey outlier filtering.</p>\n"
          << "</div>\n</details>\n";
 
-    html << "</div>\n"
+    html << "<footer class=\"report-footer\">Generated by "
+         << "<a href=\"https://github.com/battre/VSTDelayEstimator\" target=\"_blank\" rel=\"noopener\">"
+         << "https://github.com/battre/VSTDelayEstimator</a></footer>\n"
+         << "</div>\n"
          << renderReportScript (project.name().toStdString(), cheatsheetClusters, legatoPairs, rows)
          << "</body>\n</html>\n";
     return html;

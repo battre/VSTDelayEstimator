@@ -115,6 +115,11 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
         {
             Node item (NodeType::Map);
             item["velocity"]                   = vl.velocity;
+            if (vl.minVelocity > 0 && vl.maxVelocity >= vl.minVelocity)
+            {
+                item["min_velocity"]           = vl.minVelocity;
+                item["max_velocity"]           = vl.maxVelocity;
+            }
             item["recommended_track_delay_ms"] = vl.recommendedTrackDelayMs;
             item["median_ms"]                  = vl.medianMs;
             item["ci_low_ms"]                  = vl.ciLowMs;
@@ -191,6 +196,8 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
                 return false;
             vstdelayest::schemas::VelocityLayerSummary vl;
             if (auto n = item["velocity"];                   n && ! n.IsNull()) vl.velocity                = n.as<int>();
+            if (auto n = item["min_velocity"];               n && ! n.IsNull()) vl.minVelocity             = n.as<int>();
+            if (auto n = item["max_velocity"];               n && ! n.IsNull()) vl.maxVelocity             = n.as<int>();
             if (auto n = item["recommended_track_delay_ms"]; n && ! n.IsNull()) vl.recommendedTrackDelayMs = n.as<int>();
             if (auto n = item["median_ms"];                  n && ! n.IsNull()) vl.medianMs                = n.as<double>();
             if (auto n = item["ci_low_ms"];                  n && ! n.IsNull()) vl.ciLowMs                 = n.as<double>();

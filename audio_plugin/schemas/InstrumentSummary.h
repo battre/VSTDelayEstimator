@@ -34,6 +34,8 @@ namespace vstdelayest::schemas
 struct VelocityLayerSummary
 {
     int    velocity                { 0 };
+    int    minVelocity             { 0 };  ///< Optional detected zone lower bound (1..127); 0 if unknown.
+    int    maxVelocity             { 0 };  ///< Optional detected zone upper bound (1..127); 0 if unknown.
     int    recommendedTrackDelayMs { 0 };
     double medianMs                { 0.0 };
     double ciLowMs                 { 0.0 };

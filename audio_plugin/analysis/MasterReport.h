@@ -47,6 +47,8 @@ struct TriageFlag
 struct MasterVelocityLayer
 {
     int    velocity                { 0 };
+    int    minVelocity             { 0 };
+    int    maxVelocity             { 0 };
     int    recommendedTrackDelayMs { 0 };
     double medianMs                { 0.0 };
     double ciLowMs                 { 0.0 };
