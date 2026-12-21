@@ -49,6 +49,25 @@ struct VelocityLayerSummary
 #pragma clang diagnostic pop
 };
 
+/** Per-CC1-layer stats for CC1-dependent / CC1-tiered rows. */
+struct Cc1LayerSummary
+{
+    int    cc1                     { 0 };
+    int    minCc1                  { -1 }; ///< Optional detected zone lower bound (0..127); -1 if unknown.
+    int    maxCc1                  { -1 }; ///< Optional detected zone upper bound (0..127); -1 if unknown.
+    int    recommendedTrackDelayMs { 0 };
+    double medianMs                { 0.0 };
+    double ciLowMs                 { 0.0 };
+    double ciHighMs                { 0.0 };
+    double iqrMs                   { 0.0 };
+    int    nValid                  { 0 };
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+    friend bool operator== (const Cc1LayerSummary&, const Cc1LayerSummary&) = default;
+#pragma clang diagnostic pop
+};
+
 /** Per-articulation machine-readable summary emitted at the end of `run-one`
  *  inside `summary.yaml` for downstream consumption by MasterReport (Phase 5). */
 struct ArticulationSummary
@@ -66,6 +85,7 @@ struct ArticulationSummary
     double                            withinVelocityIqrMs     { 0.0 };
     std::map<int, int>                velocityTrackDelaysMs;
     std::vector<VelocityLayerSummary> velocityLayers;
+    std::vector<Cc1LayerSummary>      cc1Layers;
     int                               nValid                  { 0 };
     int                               nTotal                  { 0 };
     std::optional<double>             upDownSpreadMs;

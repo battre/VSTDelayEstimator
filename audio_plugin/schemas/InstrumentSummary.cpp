@@ -130,6 +130,28 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
         }
         node["velocity_layers"] = seq;
     }
+    if (! rhs.cc1Layers.empty())
+    {
+        Node seq (NodeType::Sequence);
+        for (const auto& cl : rhs.cc1Layers)
+        {
+            Node item (NodeType::Map);
+            item["cc1"]                        = cl.cc1;
+            if (cl.minCc1 >= 0 && cl.maxCc1 >= cl.minCc1)
+            {
+                item["min_cc1"]                = cl.minCc1;
+                item["max_cc1"]                = cl.maxCc1;
+            }
+            item["recommended_track_delay_ms"] = cl.recommendedTrackDelayMs;
+            item["median_ms"]                  = cl.medianMs;
+            item["ci_low_ms"]                  = cl.ciLowMs;
+            item["ci_high_ms"]                 = cl.ciHighMs;
+            item["iqr_ms"]                     = cl.iqrMs;
+            item["n_valid"]                    = cl.nValid;
+            seq.push_back (item);
+        }
+        node["cc1_layers"] = seq;
+    }
     node["n_valid"]                    = rhs.nValid;
     node["n_total"]                    = rhs.nTotal;
     if (rhs.upDownSpreadMs.has_value())
@@ -205,6 +227,28 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
             if (auto n = item["iqr_ms"];                     n && ! n.IsNull()) vl.iqrMs                   = n.as<double>();
             if (auto n = item["n_valid"];                    n && ! n.IsNull()) vl.nValid                  = n.as<int>();
             rhs.velocityLayers.push_back (vl);
+        }
+    }
+    if (const auto cls = present ("cc1_layers"))
+    {
+        if (! cls.IsSequence())
+            return false;
+        rhs.cc1Layers.reserve (cls.size());
+        for (const auto& item : cls)
+        {
+            if (! item.IsMap())
+                return false;
+            vstdelayest::schemas::Cc1LayerSummary cl;
+            if (auto n = item["cc1"];                        n && ! n.IsNull()) cl.cc1                     = n.as<int>();
+            if (auto n = item["min_cc1"];                    n && ! n.IsNull()) cl.minCc1                  = n.as<int>();
+            if (auto n = item["max_cc1"];                    n && ! n.IsNull()) cl.maxCc1                  = n.as<int>();
+            if (auto n = item["recommended_track_delay_ms"]; n && ! n.IsNull()) cl.recommendedTrackDelayMs = n.as<int>();
+            if (auto n = item["median_ms"];                  n && ! n.IsNull()) cl.medianMs                = n.as<double>();
+            if (auto n = item["ci_low_ms"];                  n && ! n.IsNull()) cl.ciLowMs                 = n.as<double>();
+            if (auto n = item["ci_high_ms"];                 n && ! n.IsNull()) cl.ciHighMs                = n.as<double>();
+            if (auto n = item["iqr_ms"];                     n && ! n.IsNull()) cl.iqrMs                   = n.as<double>();
+            if (auto n = item["n_valid"];                    n && ! n.IsNull()) cl.nValid                  = n.as<int>();
+            rhs.cc1Layers.push_back (cl);
         }
     }
     if (const auto n = present ("n_valid"))                    rhs.nValid                  = n.as<int>();

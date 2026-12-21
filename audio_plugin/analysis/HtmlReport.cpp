@@ -34,6 +34,7 @@
 #include "Recommend.h"
 #include "../io/YamlIO.h"
 #include "../measure/Cell.h"
+#include "../measure/Cc1ZoneProber.h"
 #include "../measure/VelocityZoneProber.h"
 #include "../schemas/Articulation.h"
 #include "../schemas/Manifest.h"
@@ -562,6 +563,103 @@ juce::String renderVelocityLinesHtml (const std::vector<OverviewVelLayer>& layer
             << escapeHtml (fmtDelay (lv.recDelayMs)) << "</span>";
     out << "</span>";
     return out;
+}
+
+const analysis::AxisSpreadWarning* findCc1SpreadWarning (const ArticulationReportRow& r) noexcept
+{
+    for (const auto& w : r.aggregate.axisSpreadWarnings)
+        if (w.axis == "cc1")
+            return &w;
+    return nullptr;
+}
+
+std::vector<OverviewVelLayer> collectCc1Layers (const ArticulationReportRow& r,
+                                                const measure::Cc1ZoneProfile* czProf = nullptr)
+{
+    std::map<int, std::vector<double>> valsByCc1;
+    std::map<int, int>                 outByCc1;
+    for (const auto& obs : r.observations)
+    {
+        if (! obs.cc1.has_value() || *obs.cc1 < 0)
+            continue;
+        if (obs.isOutlier)
+            ++outByCc1[*obs.cc1];
+        else
+            valsByCc1[*obs.cc1].push_back (obs.ms);
+    }
+
+    std::vector<OverviewVelLayer> layers;
+    if (czProf != nullptr && czProf->zones.size() >= 2)
+    {
+        for (const auto& z : czProf->zones)
+        {
+            std::vector<double> vals;
+            int outCnt = 0;
+            std::set<int> zoneCc1s;
+            for (const auto& obs : r.observations)
+            {
+                if (! obs.cc1.has_value() || *obs.cc1 < z.minCc1 || *obs.cc1 > z.maxCc1)
+                    continue;
+                zoneCc1s.insert (*obs.cc1);
+                if (obs.isOutlier)
+                    ++outCnt;
+                else
+                    vals.push_back (obs.ms);
+            }
+            if (vals.empty())
+                continue;
+            const auto st = computeBasicStats (vals);
+            std::string rangeStr = std::to_string (z.minCc1);
+            if (z.maxCc1 != z.minCc1)
+                rangeStr += "\xe2\x80\x93" + std::to_string (z.maxCc1);
+            std::string lbl = (zoneCc1s.size() == 1)
+                                  ? ("CC1=" + std::to_string (*zoneCc1s.begin()) + " (" + rangeStr + ")")
+                                  : ("CC1 " + rangeStr);
+            layers.push_back ({ std::move (lbl), st, outCnt,
+                                -static_cast<int> (std::lround (st.median)) });
+        }
+    }
+
+    if (layers.size() < 2)
+    {
+        layers.clear();
+        for (const auto& [ccVal, vals] : valsByCc1)
+        {
+            if (vals.empty())
+                continue;
+            const auto st = computeBasicStats (vals);
+            layers.push_back ({ "CC1=" + std::to_string (ccVal), st, outByCc1[ccVal],
+                                -static_cast<int> (std::lround (st.median)) });
+        }
+    }
+    if (layers.size() < 2)
+        layers.clear();
+    return layers;
+}
+
+juce::String renderCc1LinesHtml (const ArticulationReportRow& r,
+                                 const measure::Cc1ZoneProfile* czProf = nullptr)
+{
+    return renderVelocityLinesHtml (collectCc1Layers (r, czProf));
+}
+
+juce::String renderVelocityZoneStepSvg (const measure::VelocityZoneProfile& prof);
+
+juce::String renderCc1ZoneStepSvg (const measure::Cc1ZoneProfile& prof)
+{
+    measure::VelocityZoneProfile vp;
+    vp.articulationKey  = prof.articulationKey;
+    vp.articulationName = prof.articulationName;
+    vp.probeNote        = prof.probeNote;
+    vp.startNote        = prof.startNote;
+    for (const auto& p : prof.points)
+        vp.points.push_back ({ p.cc1, p.delayMs, p.valid });
+    for (const auto& z : prof.zones)
+        vp.zones.push_back ({ z.minCc1, z.maxCc1, z.medianDelayMs, z.sampleCount });
+    auto svg = renderVelocityZoneStepSvg (vp);
+    return svg.replace ("MIDI Velocity", "MIDI CC1")
+              .replace ("v0", "CC1=0")
+              .replace (">v", ">CC1=");
 }
 
 /** Render an inline SVG forest / range plot comparing all articulation rows. */
@@ -1946,6 +2044,32 @@ juce::String buildReportHtml (const project::Project&  project,
         return nullptr;
     };
 
+    auto cc1ZoneProfiles = measure::loadCc1ZonesFile (
+        runDir.getChildFile ("cc1_zones.yaml"));
+    if (cc1ZoneProfiles.empty())
+        cc1ZoneProfiles = measure::loadCc1ZonesFile (
+            project.root().getChildFile ("cc1_zones.yaml"));
+    std::map<std::string, const measure::Cc1ZoneProfile*> czByKey;
+    std::map<std::string, const measure::Cc1ZoneProfile*> czByName;
+    for (const auto& prof : cc1ZoneProfiles)
+    {
+        if (! prof.articulationKey.empty())
+            czByKey[prof.articulationKey] = &prof;
+        if (! prof.articulationName.empty())
+            czByName[prof.articulationName] = &prof;
+    }
+
+    auto findCc1ZoneProfile = [&] (const ArticulationReportRow& r)
+        -> const measure::Cc1ZoneProfile*
+    {
+        const auto key = measure::sanitiseArticulationKey (r.name);
+        if (const auto it = czByKey.find (key); it != czByKey.end())
+            return it->second;
+        if (const auto it = czByName.find (r.name); it != czByName.end())
+            return it->second;
+        return nullptr;
+    };
+
     // Load articulation definitions indexed by sanitised key.
     std::vector<schemas::Articulation> artOrder;
     std::map<std::string, std::size_t> keyToArtIndex;
@@ -2386,12 +2510,17 @@ juce::String buildReportHtml (const project::Project&  project,
         const juce::String dataName = (juce::String::fromUTF8 (r.name.c_str()) + " "
                                        + juce::String::fromUTF8 (r.typeLabel.c_str())).toLowerCase();
 
+        const auto* czProf = findCc1ZoneProfile (r);
+        const bool hasCc1Spread = (findCc1SpreadWarning (r) != nullptr)
+                                  || (czProf != nullptr && czProf->zones.size() >= 2);
         html << "<tr class=\"overview-row\" data-row-idx=\"" << i
              << "\" data-name=\"" << escapeHtml (dataName)
              << "\" data-type=\"" << rowFilterType (r)
              << "\" data-flagged=\"" << (rowIsFlagged (r) ? "1" : "0")
              << "\" data-cs=\"" << (isConSordinoName (r.name) ? "1" : "0") << "\">\n"
-             << "  <td><a href=\"#art-" << i << "\">" << escapeHtmlStd (r.name) << "</a></td>\n"
+             << "  <td><a href=\"#art-" << i << "\">" << escapeHtmlStd (r.name) << "</a>"
+             << (hasCc1Spread ? " <span class=\"badge badge-type\">CC1-dependent</span>" : "")
+             << "</td>\n"
              << "  <td><span class=\"badge badge-type\">" << escapeHtmlStd (r.typeLabel) << "</span></td>\n"
              << "  <td>" << rangeStr
              << (rrStr.isNotEmpty() ? ("<span class=\"sub\">" + rrStr + "</span>") : juce::String())
@@ -2413,6 +2542,8 @@ juce::String buildReportHtml (const project::Project&  project,
                 if (! velLine.empty())
                     html << "<span class=\"sub vel-inline\">" << escapeHtmlStd (velLine) << "</span>";
             }
+            if (hasCc1Spread)
+                html << renderCc1LinesHtml (r, czProf);
             if (r.recommendation.octaveDivergenceDetected && r.recommendation.nonOctaveMedianMs.has_value())
             {
                 const int nonOctDelay = -static_cast<int> (std::lround (*r.recommendation.nonOctaveMedianMs));
@@ -2453,7 +2584,12 @@ juce::String buildReportHtml (const project::Project&  project,
         // For Legato Transition and velocity-tiered Short/Sustain rows with 2+
         // velocity layers, emit indented per-velocity-layer sub-rows so Rec. Delay,
         // Median, IQR, SD, N, and Spread are immediately visible per velocity layer.
-        for (const auto& lv : layers)
+        // Likewise, for CC1-dependent rows without velocity sub-rows, emit indented
+        // per-CC1 sub-rows with full Median, IQR, SD, N, and Spread.
+        const auto subRows = ! layers.empty()
+                                 ? layers
+                                 : (hasCc1Spread ? collectCc1Layers (r, czProf) : std::vector<OverviewVelLayer>{});
+        for (const auto& lv : subRows)
         {
             html << "<tr class=\"overview-subrow\" data-parent-idx=\"" << i << "\">\n"
                  << "  <td class=\"vel-tier-cell\">&#8627; " << escapeHtmlStd (lv.label) << "</td>\n"
@@ -2803,6 +2939,67 @@ juce::String buildReportHtml (const project::Project&  project,
                          << "* Probe Delay is measured on a single transition (" << probePairStr
                          << ") to locate velocity-zone boundaries and is not representative of the full pitch/interval range. "
                          << "Rec. Delay is computed from all full-scale measured cells within each velocity zone.</p>\n";
+                }
+                html << "</div>\n";
+            }
+        }
+
+        // 2c. CC1-Zone Boundary Probe step-chart (when cc1_zones.yaml has a profile)
+        if (const auto* czProf = findCc1ZoneProfile (r);
+            czProf != nullptr && (! czProf->zones.empty() || ! czProf->points.empty()))
+        {
+            const auto stepSvg = renderCc1ZoneStepSvg (*czProf);
+            if (stepSvg.isNotEmpty())
+            {
+                html << "<div>\n<h3>CC1-Zone Boundary Probe</h3>\n";
+                juce::String probeMeta;
+                probeMeta << "Probed " << escapeHtml (noteName (czProf->probeNote));
+                if (! czProf->zones.empty())
+                    probeMeta << " &#8226; " << static_cast<int> (czProf->zones.size())
+                              << (czProf->zones.size() == 1 ? " zone detected" : " zones detected");
+                html << "<p class=\"sub\" style=\"margin:0 0 6px\">" << probeMeta << "</p>\n"
+                     << stepSvg;
+                if (! czProf->zones.empty())
+                {
+                    html << "<table><thead><tr><th>CC1 Zone</th>"
+                         << "<th class=\"num\">Probe Delay*</th>"
+                         << "<th class=\"num\">Full-Scale Median</th>"
+                         << "<th class=\"num\">Rec. Delay</th>"
+                         << "</tr></thead><tbody>\n";
+                    for (const auto& z : czProf->zones)
+                    {
+                        std::vector<double> zoneVals;
+                        for (const auto& obs : r.observations)
+                        {
+                            if (! obs.isOutlier && obs.cc1.has_value()
+                                && *obs.cc1 >= z.minCc1 && *obs.cc1 <= z.maxCc1)
+                            {
+                                zoneVals.push_back (obs.ms);
+                            }
+                        }
+
+                        html << "<tr><td>CC1 " << z.minCc1;
+                        if (z.maxCc1 != z.minCc1)
+                            html << "&#8211;" << z.maxCc1;
+                        html << "</td>"
+                             << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms"
+                             << "<span class=\"sub\">(" << z.sampleCount << " probed)</span></td>";
+
+                        if (! zoneVals.empty())
+                        {
+                            const auto zStats = computeBasicStats (zoneVals);
+                            const int  rec    = -static_cast<int> (std::lround (zStats.median));
+                            html << "<td class=\"num\">" << fmt1 (zStats.median) << " ms"
+                                 << "<span class=\"sub\">(N=" << zStats.n << ")</span></td>"
+                                 << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                        }
+                        else
+                        {
+                            html << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>"
+                                 << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td></tr>\n";
+                        }
+                    }
+                    html << "</tbody></table>\n";
                 }
                 html << "</div>\n";
             }

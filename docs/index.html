@@ -187,7 +187,7 @@
     <li><strong>Auto-classification &amp; filtering</strong> — slots are automatically classified as <em>Short</em>, <em>Sustain</em>, <em>Legato</em>, or <em>Trill (2 notes)</em> (editable per row), with live substring filtering and <em>Select All / None / Visible</em> controls.</li>
     <li><strong>Sampling profiles, step size &amp; dynamics overrides</strong> — pick a built-in <strong>Profile</strong> (<em>Full</em>, <em>Balanced</em>, <em>Survey (fast)</em>) or any custom named profile from <code>profiles.yaml</code> to pre-fill note density, velocities, CC1/CC11, repetition caps, and legato intervals (defaulting to <code>{ 2, 5, 7 }</code> semitones).  You can also override playable-range <strong>Step</strong> (semitones, or <em>Auto</em>) and comma-separated <strong>Velocities</strong>, <strong>CC1</strong>, and <strong>CC11</strong> lists manually.  Use <code>-1</code> for CC1 or CC11 to leave that controller untouched; slots whose prefix already sets CC1/CC11 are protected automatically, and the <strong>CC1 Off for Shorts</strong> button sets <code>Off (-1)</code> on every Short row in one click (useful when CC1 switches short articulations).</li>
     <li><strong>Per-articulation playable-range probing &amp; 2-note trill fallback</strong> — when a plugin is loaded, runs a fast coarse-then-binary-search probe (~15–22 short offline renders per articulation, automatically excluding keyswitch pitches) to detect each articulation's exact playable note range.  If a single-note probe produces silence, the importer automatically retries as a <strong>2-note trill</strong> and switches the articulation to <em>Trill (2 notes)</em> if it speaks.</li>
-    <li><strong>Automatic round-robin &amp; Legato velocity-zone probing</strong> — optionally probes each articulation's round-robin count at its midpoint pitch (storing both <code>round_robin:</code> and suggested <code>repetitions</code> in the YAML) and, when <strong>Probe velocity zones (Legato)</strong> is checked, sweeps 12 velocities on a mid-range note for Legato slots to detect discrete velocity-switched speed/portamento zones and save them to <code>&lt;project&gt;/velocity_zones.yaml</code>.</li>
+    <li><strong>Automatic round-robin &amp; Legato velocity-zone probing</strong> — optionally probes each articulation's round-robin count at its midpoint pitch (storing both <code>round_robin:</code> and suggested <code>repetitions</code> in the YAML) and, when <strong>Probe velocity zones (Legato)</strong> is checked, sweeps 13 velocities (starting at <code>3</code> to catch ultra-low 1–5 glissando/portamento layers) on a mid-range note for Legato slots to detect discrete velocity-switched speed/portamento zones and save them to <code>&lt;project&gt;/velocity_zones.yaml</code>.</li>
     <li><strong>RR-aware Velocity / CC1 auto-pruning</strong> — per-row <strong>Vel</strong> and <strong>CC1</strong> dropdowns (<em>Auto</em>, <em>All</em>, <em>Max</em>, and <em>Off (-1)</em> for CC1) paired with the <em>Auto-prune Vel / CC1</em> checkbox probe 3 notes with repeated hits (and 2-note overlapping slurs for Legato velocity) to detect unused dynamic axes while accounting for round-robin variance.  Unused axes collapse to their maximum value (saving 3×–6× measurement cells); when in doubt, all values are kept.</li>
     <li><strong>Mute output &amp; transactional Save / Cancel</strong> — live output is muted during probing (with reverb-tail flushing before unmuting).  Clicking <strong>Import Selected</strong> stages all probed results in memory and reports the total planned sample count without modifying disk; click <strong>Save</strong> to write the selected articulations (in <em>Add / update</em> or <em>Replace</em> mode) or <strong>Cancel</strong> at any time to discard without touching previously configured articulations.</li>
   </ul>
@@ -285,7 +285,8 @@
     you can measure subsets of articulations incrementally and analyze
     them together.  When <strong>Probe velocity zones (Legato)</strong> is
     checked (on by default) and at least one selected articulation is
-    <em>Legato</em>, the run first sweeps 12 velocities on a mid-range note
+    <em>Legato</em>, the run first sweeps 13 velocities (starting at
+    <code>3</code>) on a mid-range note
     and writes <code>&lt;runDir&gt;/velocity_zones.yaml</code> for the HTML
     report's step-chart.  In the CLI (<code>probe_velocity_zones: true</code>),
     velocity-sensitive <em>Short</em> and <em>Sustain</em> articulations also
@@ -293,11 +294,18 @@
     (1) a constant-budget paired per-pitch gate across 3–7 spaced pitches
     (&ge;&nbsp;3&nbsp;st apart, peak &ge;&nbsp;&minus;62&nbsp;dBFS, paired median
     shift &ge;&nbsp;15&nbsp;ms with cross-pitch sign consistency),
-    (2) a 10-point multi-pitch aligned coarse sweep classified by BIC into
+    (2) an 11-point multi-pitch aligned coarse sweep (starting at velocity
+    <code>3</code>) classified by BIC into
     <em>Flat</em>, <em>Linear Ramp</em>, or <em>2/3-Zone Steps</em>, and
     (3) binary-search refinement to exact integer MIDI velocity boundaries when
     discrete zones win (saving the result to <code>velocity_zones.yaml</code>
     and setting measurement velocities to one midpoint per zone).
+    Likewise, when multiple <code>cc1</code> values are configured, the CLI
+    runs an RR-cycle-aligned <strong>3-stage adaptive CC1-zone probe</strong>
+    (<code>Cc1ZoneProber</code>) to distinguish discrete CC1 articulation
+    switches (e.g. performance shorts) from smooth dynamic ramps or RR jitter,
+    saving exact CC1 boundaries to <code>&lt;runDir&gt;/cc1_zones.yaml</code>
+    and <code>cc1_layers</code> in <code>summary.yaml</code>.
     During a run, the remaining-time ETA uses
     work-weighted cell estimates with a smoothed moving average across
     Short, Sustain, Trill, and Legato cells.
@@ -519,10 +527,12 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     with <strong>IQR</strong> / within-velocity IQR and <strong>SD</strong>,
     a visual forest comparison chart, suggested track-delay groups, and
     collapsible per-articulation drilldowns (velocity-stratified pitch,
-    direction, and interval breakdowns when velocity-tiered, an inline
-    <strong>Velocity-Zone Step Chart</strong> loaded from
-    <code>&lt;runDir&gt;/velocity_zones.yaml</code> or falling back to
-    <code>&lt;project&gt;/velocity_zones.yaml</code>, round-robin jitter,
+    direction, and interval breakdowns when velocity-tiered, indented per-CC1
+    overview sub-rows for CC1-dependent articulations, inline
+    <strong>Velocity-Zone</strong> and <strong>CC1-Zone Step Charts</strong>
+    loaded from <code>&lt;runDir&gt;/velocity_zones.yaml</code> /
+    <code>cc1_zones.yaml</code> or falling back to
+    <code>&lt;project&gt;/</code>, round-robin jitter,
     and top outliers).
   </p>
   <p>
@@ -1763,9 +1773,20 @@ vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;
         <td>Velocity-zone probe YAML</td>
         <td><code>…/runs/&lt;run-id&gt;/velocity_zones.yaml</code> (or
             <code>&lt;project&gt;/velocity_zones.yaml</code>)</td>
-        <td>Discovered Legato velocity-zone step points and boundary bands
-            rendered as an inline SVG step-chart in <code>report.html</code>
-            (falls back to project root if absent from the run directory).</td>
+        <td>Discovered velocity-zone step points and boundary bands
+            rendered as an inline SVG step-chart and indented sub-rows in
+            <code>report.html</code> (falls back to project root if absent from
+            the run directory).</td>
+      </tr>
+      <tr>
+        <td>CC1-zone probe YAML</td>
+        <td><code>…/runs/&lt;run-id&gt;/cc1_zones.yaml</code> (or
+            <code>&lt;project&gt;/cc1_zones.yaml</code>)</td>
+        <td>Discovered discrete CC1-zone step points and boundary bands
+            (from <code>Cc1ZoneProber</code>) rendered as an inline SVG
+            step-chart and indented CC1-range sub-rows in
+            <code>report.html</code> (and stacked <code>cc1_layers</code> in
+            <code>master_report.html</code>).</td>
       </tr>
       <tr>
         <td>User sampling profiles</td>

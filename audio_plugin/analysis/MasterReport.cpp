@@ -140,6 +140,21 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
         mvl.nValid                  = vl.nValid;
         row.velocityLayers.push_back (mvl);
     }
+    row.cc1Layers.reserve (s.cc1Layers.size());
+    for (const auto& cl : s.cc1Layers)
+    {
+        MasterCc1Layer mcl;
+        mcl.cc1                     = cl.cc1;
+        mcl.minCc1                  = cl.minCc1;
+        mcl.maxCc1                  = cl.maxCc1;
+        mcl.recommendedTrackDelayMs = cl.recommendedTrackDelayMs;
+        mcl.medianMs                = cl.medianMs;
+        mcl.ciLowMs                 = cl.ciLowMs;
+        mcl.ciHighMs                = cl.ciHighMs;
+        mcl.iqrMs                   = cl.iqrMs;
+        mcl.nValid                  = cl.nValid;
+        row.cc1Layers.push_back (mcl);
+    }
     row.nValid                  = s.nValid;
     row.nTotal                  = s.nTotal;
     row.upDownSpreadMs          = s.upDownSpreadMs.value_or (0.0);
@@ -395,6 +410,22 @@ std::string buildReportJson (const MasterReportData& data, const juce::File& out
                    << ",\"ciHighMs\":" << jsonNumber (vl.ciHighMs)
                    << ",\"iqrMs\":" << jsonNumber (vl.iqrMs)
                    << ",\"nValid\":" << vl.nValid << "}";
+            }
+            js << "],";
+            js << "\"cc1Layers\":[";
+            for (std::size_t ci = 0; ci < a.cc1Layers.size(); ++ci)
+            {
+                const auto& cl = a.cc1Layers[ci];
+                if (ci > 0) js << ",";
+                js << "{\"cc1\":" << cl.cc1
+                   << ",\"minCc1\":" << cl.minCc1
+                   << ",\"maxCc1\":" << cl.maxCc1
+                   << ",\"recommendedTrackDelayMs\":" << cl.recommendedTrackDelayMs
+                   << ",\"medianMs\":" << jsonNumber (cl.medianMs)
+                   << ",\"ciLowMs\":" << jsonNumber (cl.ciLowMs)
+                   << ",\"ciHighMs\":" << jsonNumber (cl.ciHighMs)
+                   << ",\"iqrMs\":" << jsonNumber (cl.iqrMs)
+                   << ",\"nValid\":" << cl.nValid << "}";
             }
             js << "],";
             js << "\"nValid\":" << a.nValid << ",";
@@ -905,6 +936,7 @@ const char* renderScript()
           withinVelocityIqrMs: a.withinVelocityIqrMs != null ? a.withinVelocityIqrMs : 0,
           velocityTrackDelaysMs: a.velocityTrackDelaysMs || {},
           velocityLayers: a.velocityLayers || [],
+          cc1Layers: a.cc1Layers || [],
           isPlaceholder: false,
           nValid: a.nValid,
           nTotal: a.nTotal,
@@ -938,6 +970,7 @@ const char* renderScript()
         withinVelocityIqrMs: 0,
         velocityTrackDelaysMs: {},
         velocityLayers: [],
+        cc1Layers: [],
         isPlaceholder: true,
         nValid: 0,
         nTotal: 0,
@@ -1142,17 +1175,49 @@ const char* renderScript()
           velDelaysHtml = formatVelDelaysHtml(r.velocityTrackDelaysMs);
         }
 
+        const hasCc1Layers = !hasLayers && r.cc1Layers && r.cc1Layers.length >= 2;
+        const cc1Flag = (r.flags || []).find(function(f) {
+          return f && f.message && f.message.indexOf('CC1 spread:') !== -1;
+        });
+        const cc1Dependent = hasCc1Layers || !!cc1Flag;
+        let cc1DetailHtml = '';
+        if (hasCc1Layers) {
+          velDelaysHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+            const rangeStr = (cl.minCc1 >= 0 && cl.maxCc1 >= cl.minCc1)
+              ? (' (' + cl.minCc1 + '–' + cl.maxCc1 + ')') : '';
+            return '<span class="vel-line">CC1=' + cl.cc1 + rangeStr + ': ' + escHtml(fmtDelay(cl.recommendedTrackDelayMs)) + '</span>';
+          }).join('') + '</span>';
+          velMedianHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+            return '<span class="vel-line">' + fmtNum(cl.medianMs, digits) + ' ms</span>';
+          }).join('') + '</span>';
+          velCiHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+            return '<span class="vel-line">' + escHtml(fmtCi(cl.ciLowMs, cl.ciHighMs, digits)) + '</span>';
+          }).join('') + '</span>';
+          velIqrHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+            return '<span class="vel-line">' + fmtNum(cl.iqrMs, digits) + ' ms</span>';
+          }).join('') + '</span>';
+          velValidHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+            return '<span class="vel-line">' + cl.nValid + '</span>';
+          }).join('') + '</span>';
+        } else if (cc1Flag) {
+          const msg = cc1Flag.message;
+          const idx = msg.indexOf('CC1 spread:');
+          cc1DetailHtml = '<span class="sub"><span class="vel-line">'
+            + escHtml(msg.slice(idx)) + '</span></span>';
+        }
+
         const iqrCellHtml = r.iqrMs != null
           ? (fmtNum(r.iqrMs, digits) + ' ms' + velIqrHtml)
           : '—';
         parts.push('<tr>' +
           '<td><strong>' + escHtml(r.articulation) + '</strong>'
             + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
+            + (cc1Dependent ? ' <span class="pill pill-info">CC1-dependent</span>' : '')
             + (r.detector ? '<span class="sub details-only">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
           '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
           '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
           '<td class="num mono delay-col">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
-            + velDelaysHtml + '</td>' +
+            + velDelaysHtml + cc1DetailHtml + '</td>' +
           '<td class="num details-only">' + (r.medianMs != null ? fmtNum(r.medianMs, digits) + ' ms' + velMedianHtml : '—') + '</td>' +
           '<td class="num">' + escHtml(ciStr) + velCiHtml + '</td>' +
           '<td class="num">' + iqrCellHtml + '</td>' +

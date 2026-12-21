@@ -71,11 +71,16 @@ GUI's **Capture Sprint**:
   `batch_plan.yaml` (`profiles:`), user-global `profiles.yaml`, or Capture
   Sprint's **`Edit…`** Manage Profiles dialog (also selectable in the GUI's
   *Import Expr. Map…* dialog).
-- **Legato velocity-zone probing (`VelocityZoneProber`)** — optionally sweeps
-  12 velocities on a mid-range note for Legato articulations (in *Import Expr.
-  Map…*, *Measure*, and `vstdelayest-cli`) to map discrete velocity-switched
-  speed/portamento zones, saving `velocity_zones.yaml` and rendering an inline
-  SVG step-chart in `report.html`.
+- **Velocity- & CC1-zone probing (`VelocityZoneProber`, `Cc1ZoneProber`)** —
+  optionally sweeps 13 velocities (starting at `3` to catch ultra-low `1–5`
+  glissando/portamento zones) for Legato articulations (plus adaptive velocity
+  probing for Short/Sustain), saving `velocity_zones.yaml`. When multiple `cc1`
+  values are configured, `vstdelayest-cli` also runs an RR-cycle-aligned
+  3-stage adaptive **CC1-zone probe** (paired-pitch gate → 11-point sweep →
+  BIC model selection → binary-search boundary refinement), saving
+  `cc1_zones.yaml` and `cc1_layers` in `summary.yaml` and rendering per-CC1
+  overview sub-rows and inline SVG step-charts in `report.html` and
+  `master_report.html`.
 - **Upgraded HTML reports (`report.html`)** — self-contained offline reports
   featuring a one-glance **DAW Cheatsheet** (copyable track-delay table),
   **paired Legato Summary** (Note-1 attack + Note-2 transition side-by-side),

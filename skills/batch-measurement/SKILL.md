@@ -118,7 +118,7 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
 - `probe_range` (`bool`, default `true`): Auto-probe playable note range per articulation.
 - `probe_round_robins` (`bool`, default `true`): Auto-probe round-robin count.
 - `probe_dynamics` (`bool`, default `true`): Auto-prune unused velocity / CC1 axes.
-- `probe_velocity_zones` (`bool`, default `true`): Sweep 12 velocities on a mid-range note for Legato articulations to detect discrete velocity-switched speed/portamento zones and save `<run_dir>/velocity_zones.yaml` (rendered as an inline SVG step-chart in `report.html`).
+- `probe_velocity_zones` (`bool`, default `true`): Sweep 13 velocities (starting at `3` to catch ultra-low `1–5` glissando/portamento zones) on a mid-range note for Legato articulations (plus adaptive velocity probing for Short/Sustain) and save `<run_dir>/velocity_zones.yaml`. When multiple `cc1` values are configured, also runs adaptive **CC1-zone probing** (`Cc1ZoneProber`, using full RR cycles per probe point to eliminate cyclic RR phase noise) to detect discrete CC1 layer switches, adapt `cc1` to zone midpoints, and save `<run_dir>/cc1_zones.yaml` (both rendered as inline SVG step-charts and indented sub-rows in `report.html`).
 - `setup_notes` (`string`, optional): Concise human-readable checklist displayed in **Capture Sprint** and `master_report.html`.
 - *CLI-managed metadata (do not hand-edit):* `last_run_dir`, `last_error`, `last_duration_sec`, `last_updated_utc`.
 
@@ -213,7 +213,7 @@ instruments:
    # Run specific instrument IDs only (use --force to re-measure already-done items)
    vstdelayest-cli run-batch /path/to/DelayMeasurements/batch_plan.yaml --only lib_strings_vln1,lib_brass_horns --force
    ```
-   Each instrument runs in an isolated child process (`run-one`), updates `batch_plan.yaml` atomically on completion/failure, writes `<project_dir>/latest_summary.yaml`, `<run_dir>/velocity_zones.yaml` (when Legato velocity zones are probed), and `<run_dir>/report.html`, and refreshes `master_report.html` automatically.
+   Each instrument runs in an isolated child process (`run-one`), updates `batch_plan.yaml` atomically on completion/failure, writes `<project_dir>/latest_summary.yaml`, `<run_dir>/velocity_zones.yaml` (when velocity zones are probed), `<run_dir>/cc1_zones.yaml` (when discrete CC1 zones are detected), and `<run_dir>/report.html`, and refreshes `master_report.html` automatically.
 
 ---
 
@@ -226,7 +226,7 @@ When the user returns after a batch run and asks for a summary or QA review:
 Read:
 1. `batch_plan.yaml` — check `status`, `last_duration_sec`, `last_error`, `last_run_dir`, and `project_dir` for every instrument.
 2. `master_report.html` (optional quick check; contains the embedded JSON summary).
-3. Per-instrument `<project_dir>/latest_summary.yaml` (or `<last_run_dir>/summary.yaml`) — contains per-articulation `name`, `type`, `detector`, `median_ms`, `recommended_track_delay_ms`, `ci_low_ms`, `ci_high_ms`, `iqr_ms`, `velocity_tiered`, `within_velocity_iqr_ms`, `velocity_track_delays_ms`, `n_valid`, `n_total`, `up_down_spread_ms`, `mean_yin_confidence`, `rr_count`, and `warnings` (plus `<run_dir>/velocity_zones.yaml` when Legato velocity-zone probing ran).
+3. Per-instrument `<project_dir>/latest_summary.yaml` (or `<last_run_dir>/summary.yaml`) — contains per-articulation `name`, `type`, `detector`, `median_ms`, `recommended_track_delay_ms`, `ci_low_ms`, `ci_high_ms`, `iqr_ms`, `velocity_tiered`, `within_velocity_iqr_ms`, `velocity_track_delays_ms`, `velocity_layers`, `cc1_layers`, `n_valid`, `n_total`, `up_down_spread_ms`, `mean_yin_confidence`, `rr_count`, and `warnings` (plus `<run_dir>/velocity_zones.yaml` and `<run_dir>/cc1_zones.yaml` when zone probing ran).
 
 ### Step 2: Apply Exact `MasterReport` Triage Thresholds
 
@@ -250,7 +250,7 @@ Flag instruments and articulations using the exact thresholds from `audio_plugin
 Present a concise, scannable briefing with these four sections:
 
 1. **Run Scorecard:** Total instruments, Done, Failed, Needs Prep, Skipped, Total Articulations, Flagged Instruments / Articulations, and total elapsed time.
-2. **Velocity-Tiered & Discovered Zones Highlights:** Summarize any `velocity_tiered: true` articulations using their per-velocity track delays (`velocity_track_delays_ms`) and discovered zone boundaries from `<run_dir>/velocity_zones.yaml` (cross-checking against any vendor-manual expectations noted in `setup_notes`). Do not treat clean velocity-tiered legatos as noisy outliers.
+2. **Velocity-Tiered, CC1-Dependent & Discovered Zones Highlights:** Summarize any `velocity_tiered: true` articulations using `velocity_track_delays_ms` / `velocity_layers` and `<run_dir>/velocity_zones.yaml`, plus any CC1-dependent articulations using `cc1_layers` and `<run_dir>/cc1_zones.yaml` (cross-checking against any vendor-manual expectations noted in `setup_notes`). Do not treat clean velocity-tiered legatos or discrete CC1-switched shorts as noisy outliers.
 3. **Failed / Timed-Out Instruments:** Table of `id`, `instrument`, `last_error`, and the exact copyable retry command:
    ```bash
    vstdelayest-cli run-batch /path/to/batch_plan.yaml --retry-failed --timeout-min 45

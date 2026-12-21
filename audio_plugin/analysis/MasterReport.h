@@ -57,6 +57,20 @@ struct MasterVelocityLayer
     int    nValid                  { 0 };
 };
 
+/** Per-CC1-layer stats for CC1-dependent / CC1-tiered rows. */
+struct MasterCc1Layer
+{
+    int    cc1                     { 0 };
+    int    minCc1                  { -1 };
+    int    maxCc1                  { -1 };
+    int    recommendedTrackDelayMs { 0 };
+    double medianMs                { 0.0 };
+    double ciLowMs                 { 0.0 };
+    double ciHighMs                { 0.0 };
+    double iqrMs                   { 0.0 };
+    int    nValid                  { 0 };
+};
+
 /** Per-articulation row in the Master Studio Dashboard. */
 struct MasterArticulationRow
 {
@@ -72,6 +86,7 @@ struct MasterArticulationRow
     double                           withinVelocityIqrMs     { 0.0 };
     std::map<int, int>               velocityTrackDelaysMs;
     std::vector<MasterVelocityLayer> velocityLayers;
+    std::vector<MasterCc1Layer>      cc1Layers;
     int                              nValid                  { 0 };
     int                              nTotal                  { 0 };
     double                   upDownSpreadMs          { 0.0 };
