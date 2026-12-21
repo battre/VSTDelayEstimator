@@ -173,7 +173,7 @@ struct BatchPlan
     int                                         schemaVersion     { 1 };
     std::string                                 name;
     std::string                                 outputRoot;
-    int                                         defaultTimeoutMin { 30 };
+    int                                         defaultTimeoutMin { 90 };
     std::map<std::string, SamplingProfileConfig> profiles;
     std::vector<BatchInstrument>                instruments;
 

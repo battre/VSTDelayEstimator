@@ -83,7 +83,7 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
 - `schema_version` (`int`, required, `>= 1`): Currently `1`.
 - `name` (`string`): Human-readable plan title (also used as the title of `master_report.html`).
 - `output_root` (`string`): Base directory for relative `project_dir` entries (resolved relative to the plan file's directory if relative).
-- `default_timeout_min` (`int`, `> 0`, default `30`): Per-instrument watchdog timeout in minutes.
+- `default_timeout_min` (`int`, `> 0`, default `90`): Per-instrument watchdog timeout in minutes.
 - `profiles` (`map<string, SamplingProfileConfig>`, optional): Named custom sampling profiles referenced by instruments (`target_notes`, `note_step`, `velocities`, `cc1`, `cc11`, `max_repetitions`, `warmup_repetitions`, `legato_intervals`, `legato_directions`).
 - `instruments` (`sequence`): List of instrument entries.
 
@@ -128,7 +128,7 @@ Every field below matches `audio_plugin/schemas/BatchPlan.h` and `BatchPlan.cpp`
 schema_version: 1
 name: Studio Template Delay Sweep
 output_root: /path/to/DelayMeasurements/projects
-default_timeout_min: 30
+default_timeout_min: 90
 profiles:
   three_tier_legato:
     target_notes: 5

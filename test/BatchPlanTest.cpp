@@ -167,7 +167,7 @@ instruments:
 )";
     const auto plan = batchPlanFromYaml (minimalYaml);
     EXPECT_EQ (plan.schemaVersion, 1);
-    EXPECT_EQ (plan.defaultTimeoutMin, 30);
+    EXPECT_EQ (plan.defaultTimeoutMin, 90);
     ASSERT_EQ (plan.instruments.size(), 1u);
     const auto& inst = plan.instruments[0];
     EXPECT_EQ (inst.priority, 2);
