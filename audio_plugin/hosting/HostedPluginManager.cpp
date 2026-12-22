@@ -371,16 +371,16 @@ void HostedPluginManager::processLiveBlock (juce::AudioBuffer<float>& outBuffer,
         // the plugin to one channel only.  Bits set in the mask name the
         // host output channels the plugin should reach (bit 0 = L,
         // bit 1 = R).  When exactly one bit is set, the plugin's two
-        // outputs are summed to mono and folded into that single host
-        // channel so users don't lose half the stereo image — the
-        // overlay case is a straight per-channel mix.
+        // outputs are summed to mono at unity gain (L + R, or +3 dB for
+        // mono) so single-channel loudness matches dual-channel Overlay
+        // playback, with a peak guard so hot correlated samples never clip.
         const int srcCh = std::min (blockView.getNumChannels(), 2);
         const int mask  = liveChannelMask.load (std::memory_order_acquire);
         const bool toL  = (mask & 0b01) != 0;
         const bool toR  = (mask & 0b10) != 0;
         const bool mixToMono = toL != toR;  // exactly one of L or R
 
-        const float monoGain = srcCh > 1 ? 0.5f : 1.0f;
+        const float monoGain = srcCh > 1 ? 1.0f : 1.41421356f;
         for (int dst = 0; dst < outChannels; ++dst)
         {
             if (dst < 2 && ((mask >> dst) & 1) == 0)
@@ -388,11 +388,12 @@ void HostedPluginManager::processLiveBlock (juce::AudioBuffer<float>& outBuffer,
 
             if (mixToMono)
             {
-                // Sum every available plugin output channel into this
-                // destination with 1/N gain.
                 for (int src = 0; src < srcCh; ++src)
                     outBuffer.addFrom (dst, 0, blockView, src, 0,
                                           numSamples, monoGain);
+                const float peak = outBuffer.getMagnitude (dst, 0, numSamples);
+                if (peak > 0.98f)
+                    outBuffer.applyGain (dst, 0, numSamples, 0.98f / peak);
             }
             else
             {

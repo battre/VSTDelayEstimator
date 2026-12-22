@@ -311,13 +311,14 @@ void AuditionEngine::emitClick (juce::AudioBuffer<float>& outBuffer,
     const auto mode = monitorMode.load (std::memory_order_acquire);
     const bool toCh0 = (mode != MonitorMode::ClickRightInstrumentLeft);
     const bool toCh1 = (mode != MonitorMode::ClickLeftInstrumentRight);
+    const float amp  = (toCh0 != toCh1) ? (kClickAmplitude * 1.41421356f) : kClickAmplitude;
 
     for (int s = 0; s < toRender; ++s)
     {
         const float phase  = static_cast<float> (clickPhase * phaseInc);
         const float remain = static_cast<float> (clickRemainingSamples - s);
         const float env    = remain / static_cast<float> (std::max (1, clickTotal));
-        const float sample = std::sin (phase) * env * kClickAmplitude;
+        const float sample = std::sin (phase) * env * amp;
         if (numCh > 0 && toCh0) outBuffer.addSample (0, offsetInBlock + s, sample);
         if (numCh > 1 && toCh1) outBuffer.addSample (1, offsetInBlock + s, sample);
         ++clickPhase;
