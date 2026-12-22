@@ -137,6 +137,7 @@ private:
     juce::ToggleButton muteToggle               { "Mute output" };
     juce::ToggleButton autoAnalyzeToggle        { "Auto-analyze when finished" };
     juce::ToggleButton probeVelocityZonesToggle { "Probe velocity zones (Legato)" };
+    juce::ToggleButton overwriteCellsToggle     { "Overwrite existing cells" };
     juce::Label      progressLabel;
     juce::ProgressBar progressBar { progressValue };
     double           progressValue { 0.0 };

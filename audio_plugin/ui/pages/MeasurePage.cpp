@@ -182,6 +182,16 @@ MeasurePage::MeasurePage (hosting::HostedPluginManager& m, project::Project& p)
         "velocity_zones.yaml in the run folder for HTML report step-charts.");
     addAndMakeVisible (probeVelocityZonesToggle);
 
+    // Overwrite toggle: default OFF so merging into an existing run folder
+    // resumes by skipping cells already marked done in manifest.yaml.  Tick to
+    // re-measure and overwrite selected articulations in place.
+    overwriteCellsToggle.setColour (juce::ToggleButton::textColourId, theme::textDim());
+    overwriteCellsToggle.setToggleState (false, juce::dontSendNotification);
+    overwriteCellsToggle.setTooltip (
+        "Re-measure and overwrite cells that are already marked done in the selected output "
+        "folder's manifest.yaml (useful when re-measuring a single articulation into an existing run).");
+    addAndMakeVisible (overwriteCellsToggle);
+
     progressLabel.setColour (juce::Label::textColourId, theme::textDim());
     progressLabel.setFont (juce::FontOptions (12.0f));
     addAndMakeVisible (progressLabel);
@@ -257,6 +267,8 @@ void MeasurePage::resized()
     autoAnalyzeToggle       .setBounds (row4.removeFromLeft (215));
     row4.removeFromLeft (14);
     probeVelocityZonesToggle.setBounds (row4.removeFromLeft (235));
+    row4.removeFromLeft (14);
+    overwriteCellsToggle    .setBounds (row4.removeFromLeft (195));
     bounds.removeFromTop (10);
 
     progressLabel.setBounds (bounds.removeFromTop (20));
@@ -578,23 +590,24 @@ void MeasurePage::start()
 {
     if (pipeline != nullptr) return;
 
+    auto arts = resolveSelectedArticulations();
+    if (arts.empty())
+    {
+        statusLabel.setText (app::utf8 (u8"Nothing to measure — pick at least one articulation."),
+                              juce::dontSendNotification);
+        return;
+    }
+
+    const bool forceOverwrite = overwriteCellsToggle.getToggleState();
     const auto outDirText = outDirEditor.getText().trim();
     const auto resolvedOut = resolveOutputDirForStart (
         outDirText.isEmpty() ? juce::File{} : juce::File (outDirText),
         project.root(),
-        mergeIntoBrowsedDir);
+        mergeIntoBrowsedDir || forceOverwrite);
     const juce::File outDir = resolvedOut.dir;
     outDirEditor.setText (outDir.getFullPathName(), juce::dontSendNotification);
     activeOutDir = outDir;
     mergeIntoBrowsedDir = false;
-
-    auto arts = resolveSelectedArticulations();
-    if (arts.empty())
-    {
-        statusLabel.setText ("Nothing to measure — pick at least one articulation.",
-                              juce::dontSendNotification);
-        return;
-    }
 
     const auto pluginId   = firstLoadedPluginId();
     measure::Pipeline::Settings s;
@@ -604,6 +617,7 @@ void MeasurePage::start()
     s.pluginId            = pluginId;
     s.sampleRate          = static_cast<int> (manager.getCurrentSampleRate());
     s.blockSize           = manager.getCurrentBlockSize();
+    s.force               = forceOverwrite;
     if (auto* d = manager.getPluginData (s.pluginId))
     {
         s.pluginName    = d->name.toStdString();
@@ -621,7 +635,8 @@ void MeasurePage::start()
     {
         log.appendLine (app::utf8 (u8"Merging into existing run folder: ")
                         + outDir.getFullPathName()
-                        + " (completed cells will be skipped)");
+                        + (forceOverwrite ? " (overwriting existing cells)"
+                                          : " (completed cells will be skipped)"));
     }
     log.appendLine ("Run output: " + outDir.getFullPathName());
     log.appendLine (juce::String (static_cast<int> (arts.size())) + " articulation(s) selected:");
