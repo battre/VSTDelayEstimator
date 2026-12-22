@@ -753,6 +753,7 @@ juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& 
     }
 
     // Rows
+    bool hasAnyChosen = false;
     int cursorY = topPad;
     for (const auto& pr : plotRows)
     {
@@ -795,6 +796,7 @@ juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& 
             // Chosen delay diamond (if set)
             if (pr.chosenDelayMs.has_value())
             {
+                hasAnyChosen = true;
                 const double xCh = xFor (static_cast<double> (std::abs (*pr.chosenDelayMs)));
                 svg << "  <polygon points=\""
                     << fmt1 (xCh) << "," << fmt1 (y - 6.0) << " "
@@ -819,10 +821,13 @@ juce::String renderOverviewForestSvg (const std::vector<ArticulationReportRow>& 
         << "    <rect x=\"84\" y=\"-8\" width=\"14\" height=\"10\" rx=\"2\" class=\"iqr-box\"/>\n"
         << "    <text x=\"102\" y=\"0\" class=\"axis-text\">IQR (p25&#8211;p75)</text>\n"
         << "    <circle cx=\"206\" cy=\"-3\" r=\"4\" class=\"median-dot\"/>\n"
-        << "    <text x=\"214\" y=\"0\" class=\"axis-text\">Median</text>\n"
-        << "    <polygon points=\"274,-8 279,-3 274,2 269,-3\" class=\"chosen-diamond\"/>\n"
-        << "    <text x=\"284\" y=\"0\" class=\"axis-text\">Chosen</text>\n"
-        << "  </g>\n"
+        << "    <text x=\"214\" y=\"0\" class=\"axis-text\">Median</text>\n";
+    if (hasAnyChosen)
+    {
+        svg << "    <polygon points=\"274,-8 279,-3 274,2 269,-3\" class=\"chosen-diamond\"/>\n"
+            << "    <text x=\"284\" y=\"0\" class=\"axis-text\">Chosen</text>\n";
+    }
+    svg << "  </g>\n"
         << "</svg>\n";
     return svg;
 }
