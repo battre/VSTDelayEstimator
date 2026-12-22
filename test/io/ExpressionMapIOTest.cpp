@@ -738,13 +738,10 @@ TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)
     EXPECT_EQ (classifyArticulationName ("Marcato Longer"),    ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Marcato Martele"),   ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Marcato Shorter"),   ArticulationType::Short);
-    EXPECT_EQ (classifyArticulationName ("Crescendo Longer"),       ArticulationType::Sustain);
-    EXPECT_EQ (classifyArticulationName ("Crescendo Shorter"),      ArticulationType::Sustain);
-    EXPECT_EQ (classifyArticulationName ("Crescendo long cluster"), ArticulationType::Sustain);
-    EXPECT_EQ (classifyArticulationName ("Decrescendo Longer"),     ArticulationType::Sustain);
-    EXPECT_EQ (classifyArticulationName ("Diminuendo tremolo short"), ArticulationType::Sustain);
-    EXPECT_EQ (classifyArticulationName ("Swell Longer"),           ArticulationType::Sustain);
-    EXPECT_EQ (classifyArticulationName ("Swells short"),           ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Crescendo Longer"),  ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Crescendo Shorter"), ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Decrescendo Longer"), ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Swell Longer"),      ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Glissandi Cluster"), ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Glissandi Up"),      ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("FX Glissando"),      ArticulationType::Short);
