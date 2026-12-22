@@ -673,6 +673,8 @@ th {
 }
 th.sortable { cursor: pointer; }
 th.sortable:hover { color: var(--text); }
+th[title] { text-decoration: underline dotted var(--text-dim); text-underline-offset: 3px; }
+th[title]:not(.sortable) { cursor: help; }
 th.sort-asc::after { content: " \25B2"; color: var(--accent); }
 th.sort-desc::after { content: " \25BC"; color: var(--accent); }
 td.num, th.num { text-align: right; white-space: nowrap; }
@@ -865,9 +867,14 @@ const char* renderScript()
       const flaggedArts = (inst.articulations || []).filter(function(a) { return a.hasFlags; });
       if (flaggedArts.length > 0) {
         parts.push('<div class="panel"><table><thead><tr>' +
-          '<th>Articulation</th><th>Type</th><th class="num">Track Delay</th>' +
-          '<th class="num">Median</th><th class="num">95% CI</th><th class="num">IQR</th>' +
-          '<th class="num">Valid</th><th>Flags</th></tr></thead><tbody>');
+          '<th>Articulation</th><th>Type</th>' +
+          '<th class="num" title="Recommended DAW negative track delay (-round(median onset)). Negative values shift MIDI earlier so notes land on the beat.">Track Delay</th>' +
+          '<th class="num" title="Median measured onset delay in milliseconds across all valid inlier cells (50th percentile).">Median</th>' +
+          '<th class="num" title="95% bootstrap confidence interval for the median onset delay. Narrower intervals indicate higher precision.">95% CI</th>' +
+          '<th class="num" title="Interquartile range (p75 minus p25) of valid inlier onsets. Measures typical note-to-note timing spread while ignoring extreme outliers.">IQR</th>' +
+          '<th class="num" title="Valid inlier cells out of total measured cells (valid / total) after filtering silent or outlier takes.">Valid</th>' +
+          '<th title="Automated QA warnings (e.g. wide CI, high IQR, low valid rate, or pitch/direction spread) that may warrant inspection.">Flags</th>' +
+          '</tr></thead><tbody>');
         flaggedArts.forEach(function(a) {
           const hasCi = isFinite(a.ciLowMs) && isFinite(a.ciHighMs)
             && a.ciHighMs >= a.ciLowMs && (a.ciHighMs !== 0 || a.ciLowMs !== 0);
@@ -1086,9 +1093,10 @@ const char* renderScript()
     document.getElementById('row-count').textContent =
       filtered.length + ' of ' + totalRealRows + ' rows · ' + groups.length + ' instrument' + (groups.length === 1 ? '' : 's');
 
-    function thSortable(key, label, extraClass) {
+    function thSortable(key, label, extraClass, tip) {
       const activeCls = (sortKey === key) ? (sortDir === 1 ? ' sort-asc' : ' sort-desc') : '';
-      return '<th class="sortable' + activeCls + (extraClass ? ' ' + extraClass : '') + '" data-sort="' + key + '">' + label + '</th>';
+      const tipAttr = tip ? (' title="' + escHtml(tip) + '"') : '';
+      return '<th class="sortable' + activeCls + (extraClass ? ' ' + extraClass : '') + '" data-sort="' + key + '"' + tipAttr + '>' + label + '</th>';
     }
 
     function fmtCi(lo, hi, d) {
@@ -1127,15 +1135,15 @@ const char* renderScript()
 
       const delayLabel = isDetails ? 'Track Delay' : 'Track Delay (Median)';
       parts.push('<div class="panel"><table><thead><tr>' +
-        thSortable('articulation', 'Articulation', '') +
-        thSortable('type', 'Type', '') +
-        thSortable('rrCount', 'RR', 'num') +
-        thSortable('recommendedTrackDelayMs', delayLabel, 'num') +
-        thSortable('medianMs', 'Median', 'num details-only') +
-        thSortable('ciWidthMs', '95% CI', 'num') +
-        thSortable('iqrMs', 'IQR', 'num') +
-        thSortable('nValid', 'Valid', 'num') +
-        thSortable('flags', 'Triage', 'details-only') +
+        thSortable('articulation', 'Articulation', '', '') +
+        thSortable('type', 'Type', '', '') +
+        thSortable('rrCount', 'RR', 'num', 'Detected round-robin count (number of alternating sample variations per note).') +
+        thSortable('recommendedTrackDelayMs', delayLabel, 'num', 'Recommended DAW negative track delay (-round(median onset)). Negative values shift MIDI earlier so notes land on the beat. For velocity-tiered articulations, per-velocity delays and MIDI ranges are listed below.') +
+        thSortable('medianMs', 'Median', 'num details-only', 'Median measured onset delay in milliseconds across all valid inlier cells (50th percentile).') +
+        thSortable('ciWidthMs', '95% CI', 'num', '95% bootstrap confidence interval for the median onset delay. Narrower intervals indicate higher statistical precision.') +
+        thSortable('iqrMs', 'IQR', 'num', 'Interquartile range (p75 minus p25) of valid inlier onsets. Measures typical note-to-note timing spread while ignoring extreme outliers.') +
+        thSortable('nValid', 'Valid', 'num', 'Valid inlier cells out of total measured cells (valid / total) after filtering silent or outlier takes.') +
+        thSortable('flags', 'Triage', 'details-only', 'Automated QA warnings (e.g. wide CI, high IQR, low valid rate, or pitch/direction spread) that may warrant inspection.') +
         '</tr></thead><tbody>');
 
       rows.forEach(function(r) {

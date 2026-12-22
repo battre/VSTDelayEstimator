@@ -1133,6 +1133,7 @@ h3 { margin: 16px 0 8px; font-size: 14px; font-weight: 600; color: var(--accent)
 }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { padding: 8px 8px; text-align: left; border-bottom: 1px solid var(--border); }
+th[title] { cursor: help; text-decoration: underline dotted var(--text-dim); text-underline-offset: 3px; }
 th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); white-space: nowrap; }
 td.num, th.num { text-align: right; white-space: nowrap; }
 tr:last-child td { border-bottom: none; }
@@ -1525,9 +1526,12 @@ juce::String renderPitchDependenceInner (const std::map<int, std::vector<double>
     out << renderGroupedSvg (pitchGroups, "Delay by pitch");
 
     juce::String tbl;
-    tbl << "<table><thead><tr><th>Note</th><th class=\"num\">N</th>"
-        << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
-        << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
+    tbl << "<table><thead><tr><th>Note</th>"
+        << "<th class=\"num\" title=\"Number of valid inlier cells measured for this pitch.\">N</th>"
+        << "<th class=\"num\" title=\"Median measured onset delay in milliseconds (50th percentile).\">Median</th>"
+        << "<th class=\"num\" title=\"Interquartile range (p75 minus p25) of valid inlier onsets in milliseconds.\">IQR</th>"
+        << "<th class=\"num\" title=\"Sample standard deviation of valid inlier onset delays in milliseconds.\">SD</th>"
+        << "</tr></thead><tbody>\n";
     for (const auto& [lbl, st] : pitchGroups)
     {
         tbl << "<tr><td>" << escapeHtml (lbl) << "</td>"
@@ -1575,9 +1579,12 @@ juce::String renderLegatoDirIntervalInner (
     juce::String out;
     if (! byDir.empty())
     {
-        out << "<table><thead><tr><th>Direction</th><th class=\"num\">N</th>"
-            << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
-            << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
+        out << "<table><thead><tr><th>Direction</th>"
+            << "<th class=\"num\" title=\"Number of valid inlier transitions in this direction.\">N</th>"
+            << "<th class=\"num\" title=\"Median measured transition delay in milliseconds (50th percentile).\">Median</th>"
+            << "<th class=\"num\" title=\"Interquartile range (p75 minus p25) of valid inlier transition delays.\">IQR</th>"
+            << "<th class=\"num\" title=\"Sample standard deviation of valid inlier transition delays.\">SD</th>"
+            << "</tr></thead><tbody>\n";
         for (const auto& [dir, vals] : byDir)
         {
             const auto st = computeBasicStats (vals);
@@ -1591,9 +1598,12 @@ juce::String renderLegatoDirIntervalInner (
     }
     if (byInterval.size() >= 2)
     {
-        out << "<table style=\"margin-top:10px\"><thead><tr><th>Interval</th><th class=\"num\">N</th>"
-            << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
-            << "<th class=\"num\">SD</th></tr></thead><tbody>\n";
+        out << "<table style=\"margin-top:10px\"><thead><tr><th>Interval</th>"
+            << "<th class=\"num\" title=\"Number of valid inlier transitions for this interval size.\">N</th>"
+            << "<th class=\"num\" title=\"Median measured transition delay in milliseconds (50th percentile).\">Median</th>"
+            << "<th class=\"num\" title=\"Interquartile range (p75 minus p25) of valid inlier transition delays.\">IQR</th>"
+            << "<th class=\"num\" title=\"Sample standard deviation of valid inlier transition delays.\">SD</th>"
+            << "</tr></thead><tbody>\n";
         for (const auto& [semi, vals] : byInterval)
         {
             const auto st = computeBasicStats (vals);
@@ -2382,8 +2392,8 @@ juce::String buildReportHtml (const project::Project&  project,
         html << "<h2>Legato Summary (Phrase Start &#8594; Connected Notes)</h2>\n"
              << "<div class=\"panel\">\n<table>\n<thead>\n<tr>\n"
              << "  <th>Articulation</th>\n"
-             << "  <th class=\"num\">Phrase Start (Note 1)</th>\n"
-             << "  <th>Connected Transition (Note 2)</th>\n"
+             << "  <th class=\"num\" title=\"Recommended negative track delay for the first note of a legato phrase (played from silence).\">Phrase Start (Note 1)</th>\n"
+             << "  <th title=\"Recommended negative track delay for overlapping legato transitions (Note 2 triggered while Note 1 is held).\">Connected Transition (Note 2)</th>\n"
              << "</tr>\n</thead>\n<tbody>\n";
         for (const auto& [atkIdx, trIdx] : legatoPairs)
         {
@@ -2483,15 +2493,15 @@ juce::String buildReportHtml (const project::Project&  project,
          << "<div class=\"panel\">\n<table>\n<thead>\n<tr>\n"
          << "  <th>Articulation</th>\n"
          << "  <th>Type</th>\n"
-         << "  <th>Range / RR</th>\n"
-         << "  <th class=\"num\">Rec. Delay</th>\n"
-         << "  <th class=\"num\">Chosen</th>\n"
-         << "  <th class=\"num\">Median</th>\n"
-         << "  <th class=\"num\">IQR (p25&#8211;p75)</th>\n"
-         << "  <th class=\"num\">SD (&#177;)</th>\n"
-         << "  <th class=\"num\">N</th>\n"
-         << "  <th>Spread</th>\n"
-         << "  <th>Detector</th>\n"
+         << "  <th title=\"Detected playable MIDI note range and round-robin (RR) sample variation count.\">Range / RR</th>\n"
+         << "  <th class=\"num\" title=\"Recommended DAW negative track delay (-round(median onset)). Negative values shift MIDI earlier so notes land on the beat.\">Rec. Delay</th>\n"
+         << "  <th class=\"num\" title=\"User-selected track delay saved during auditioning in the app (if set).\">Chosen</th>\n"
+         << "  <th class=\"num\" title=\"Median measured onset delay in milliseconds across all valid inlier cells (50th percentile), with p10-p90 range below.\">Median</th>\n"
+         << "  <th class=\"num\" title=\"Interquartile range (75th minus 25th percentile) of valid inlier onsets. Measures typical note-to-note timing spread while ignoring extreme outliers.\">IQR (p25&#8211;p75)</th>\n"
+         << "  <th class=\"num\" title=\"Sample standard deviation of valid inlier onset delays in milliseconds.\">SD (&#177;)</th>\n"
+         << "  <th class=\"num\" title=\"Number of valid inlier cells included in the statistics (filtered outliers shown as a badge if any).\">N</th>\n"
+         << "  <th title=\"Consistency rating based on inlier IQR: Tight (&lt;15 ms), Moderate (15-35 ms), Wide (&gt;35 ms), or Velocity-tiered.\">Spread</th>\n"
+         << "  <th title=\"Onset detection algorithm and parameters used to measure this articulation.\">Detector</th>\n"
          << "</tr>\n</thead>\n<tbody>\n";
 
     for (std::size_t i = 0; i < rows.size(); ++i)
@@ -2851,9 +2861,13 @@ juce::String buildReportHtml (const project::Project&  project,
 
             html << "<div>\n<h3>Velocity Dependence</h3>\n"
                  << renderGroupedSvg (velGroups, "Delay by velocity")
-                 << "<table><thead><tr><th>Velocity</th><th class=\"num\">N</th>"
-                 << "<th class=\"num\">Median</th><th class=\"num\">IQR</th>"
-                 << "<th class=\"num\">SD</th><th class=\"num\">Rec.</th></tr></thead><tbody>\n";
+                 << "<table><thead><tr><th>Velocity</th>"
+                 << "<th class=\"num\" title=\"Number of valid inlier cells at this velocity.\">N</th>"
+                 << "<th class=\"num\" title=\"Median measured onset delay in milliseconds (50th percentile).\">Median</th>"
+                 << "<th class=\"num\" title=\"Interquartile range (p75 minus p25) of valid inlier onsets in milliseconds.\">IQR</th>"
+                 << "<th class=\"num\" title=\"Sample standard deviation of valid inlier onset delays in milliseconds.\">SD</th>"
+                 << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(median onset)) for this velocity.\">Rec.</th>"
+                 << "</tr></thead><tbody>\n";
             for (const auto& [v, vals] : byVel)
             {
                 const auto st = computeBasicStats (vals);
@@ -2890,9 +2904,9 @@ juce::String buildReportHtml (const project::Project&  project,
                 if (! vzProf->zones.empty())
                 {
                     html << "<table><thead><tr><th>Velocity Zone</th>"
-                         << "<th class=\"num\">Probe Delay*</th>"
-                         << "<th class=\"num\">Full-Scale Median</th>"
-                         << "<th class=\"num\">Rec. Delay</th>"
+                         << "<th class=\"num\" title=\"Onset delay measured on a single pitch/transition during boundary probing (used to find zone splits, not for final delay).\">Probe Delay*</th>"
+                         << "<th class=\"num\" title=\"Median onset delay across all full-scale measured cells within this velocity zone.\">Full-Scale Median</th>"
+                         << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(full-scale median)) for this velocity zone.\">Rec. Delay</th>"
                          << "</tr></thead><tbody>\n";
                     for (const auto& z : vzProf->zones)
                     {
@@ -2962,9 +2976,9 @@ juce::String buildReportHtml (const project::Project&  project,
                 if (! czProf->zones.empty())
                 {
                     html << "<table><thead><tr><th>CC1 Zone</th>"
-                         << "<th class=\"num\">Probe Delay*</th>"
-                         << "<th class=\"num\">Full-Scale Median</th>"
-                         << "<th class=\"num\">Rec. Delay</th>"
+                         << "<th class=\"num\" title=\"Onset delay measured on a single pitch during CC1 boundary probing.\">Probe Delay*</th>"
+                         << "<th class=\"num\" title=\"Median onset delay across all full-scale measured cells within this CC1 zone.\">Full-Scale Median</th>"
+                         << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(full-scale median)) for this CC1 zone.\">Rec. Delay</th>"
                          << "</tr></thead><tbody>\n";
                     for (const auto& z : czProf->zones)
                     {
@@ -3056,8 +3070,11 @@ juce::String buildReportHtml (const project::Project&  project,
         if (showN > 0)
         {
             html << "<div>\n<h3>Largest Deviations from Median</h3>\n"
-                 << "<table><thead><tr><th>Cell</th><th>Note</th><th class=\"num\">Vel</th>"
-                 << "<th class=\"num\">Measured</th><th class=\"num\">Delta</th></tr></thead><tbody>\n";
+                 << "<table><thead><tr><th>Cell</th><th>Note</th>"
+                 << "<th class=\"num\" title=\"MIDI velocity used for this cell.\">Vel</th>"
+                 << "<th class=\"num\" title=\"Detected onset delay in milliseconds for this individual cell.\">Measured</th>"
+                 << "<th class=\"num\" title=\"Signed difference between this cell's measured onset and the articulation median.\">Delta</th>"
+                 << "</tr></thead><tbody>\n";
             for (std::size_t k = 0; k < showN; ++k)
             {
                 const auto* obs = ranked[k];
