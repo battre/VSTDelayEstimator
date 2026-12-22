@@ -13,7 +13,7 @@ concurrency:
 jobs:
   macos:
     name: macOS Build & Test
-    runs-on: macos-15
+    runs-on: macos-latest
 
     steps:
       - name: Checkout
