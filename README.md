@@ -22,13 +22,17 @@ The app drives you through seven steps:
 2. **Articulations** — describe each articulation: keyswitch prefix, playable
    range, type (short / sustain / legato).
 3. **Checks** — sanity-check the patch with a metronome, an adaptive
-   round-robin probe (sends the keyswitch prefix once before the first hit
-   so plugins that reset RRs on keyswitch—such as SINE Player—advance
-   naturally, renders up to 12 hits, stops after 4 strikes, and writes
-   `count` + `cyclic / random / inconclusive` ordering to a `round_robin:`
-   block in the articulation YAML), and a prefix-silence detection.
+   round-robin probe (renders a discarded warmup hit, sends the keyswitch
+   prefix once before the first hit so plugins that reset RRs on
+   keyswitch—such as SINE Player—advance naturally, uses a 900 ms tail and
+   400 ms peak-anchored FFT comparison window for high-latency libraries,
+   renders up to 12 hits, stops after 4 strikes, and writes `count` +
+   `cyclic / random / inconclusive` ordering to a `round_robin:` block in the
+   articulation YAML), and a prefix-silence detection.
 4. **Plan** — define a measurement plan (which articulations × which
-   velocities × how many repetitions).
+   velocities × how many repetitions). During CLI probing, sparse
+   articulations (e.g. `RR = 1` sustains) automatically densify their pitch
+   step (down to every semitone) to aim for ≥ 50 samples per articulation.
 5. **Measure** — render every cell of the plan offline through the hosted
    plugin and capture per-cell features (time-to-peak, time-to-90 %-sustain,
    pitch arrival, release time).
@@ -61,6 +65,7 @@ GUI's **Capture Sprint**:
                             [--timeout-min M] [--only id1,id2] [--dry-run] \
                             [--no-probe] [--cli-bin <path>]
   vstdelayest-cli report batch_plan.yaml [--out master_report.html]
+  vstdelayest-cli reanalyze batch_plan.yaml [--only id1,id2] [--force] [--out master_report.html]
   ```
 
 - **Expression map import & sampling profiles** — imports articulations,
@@ -99,17 +104,22 @@ GUI's **Capture Sprint**:
   needing custom snapshots or UI tweaks before measurement, mark entries with
   `loader: needs_manual_prep` and `status: needs_prep` in `batch_plan.yaml`.
   Open the Standalone app and click **`WelcomePage` → `Capture Sprint…`**, load
-  your `batch_plan.yaml`, dial in each patch following its `setup_notes`, and
-  press **`⌘S` / `Ctrl+S`** — Capture Sprint saves the full modified plugin
-  state (`plugin.yaml` + `patch.yaml`), flips the entry to
-  `loader: saved_patch` + `status: pending`, and auto-advances to the next
-  instrument so `vstdelayest-cli run-batch` can measure the entire batch
-  unattended.
+  your `batch_plan.yaml`, toggle which articulations to measure or adjust
+  their types in the compact **Articulations** table, dial in each patch
+  following its `setup_notes`, and press **`⌘S` / `Ctrl+S`** — Capture Sprint
+  saves the full modified plugin state (`plugin.yaml` + `patch.yaml`), flips
+  the entry to `loader: saved_patch` + `status: pending`, and auto-advances to
+  the next instrument so `vstdelayest-cli run-batch` can measure the entire
+  batch unattended.
 - **Master Studio Dashboard (`master_report.html`)** — self-contained offline
-  HTML dashboard aggregating every instrument and articulation with a
-  *Needs Attention* exception triage view (silent cells, low valid rate, wide
-  95% CI, high IQR, UP/DOWN legato spread, low YIN confidence, single-RR
-  shorts) and a searchable *All Measurements* table with CSV export.
+  HTML dashboard aggregating every instrument and articulation across three
+  tabs: **All Measurements** (clean, rounded per-instrument delay cards with
+  velocity/CC1 zone bounds like `v46 (1–91): -174 ms`, column-header hover
+  tooltips, search/filters, and CSV export), **Measurement Details** (full
+  precision, detector names, status, and triage flags), and **Needs
+  Attention** (exception triage with a **Warning level** selector: `WARN &
+  ERROR` by default, `ERROR only`, or `All (incl. FYI)` to include benign
+  low-rate outliers, moderate CIs, and normal acoustic register spreads).
 - **Exporting HTML-only reports for sharing (`scripts/export_html_reports.py`)** —
   copies only `master_report.html` and the per-instrument `report.html` files it
   links to from one or more batch directories into a clean output folder,
@@ -310,7 +320,7 @@ If `cmake` isn't found, install it separately from
 **4. Clone the repository.**
 
 ```cmd
-git clone https://github.com/<your-fork>/VSTDelayEstimator.git
+git clone https://github.com/battre/VSTDelayEstimator.git
 cd VSTDelayEstimator
 ```
 
@@ -420,8 +430,7 @@ pipeline glue end-to-end.
   structure.
 - `cmake/` — CompilerWarnings + CPM bootstrap.
 - `libs/` — vendor source pulled in by CPM (JUCE, yaml-cpp, googletest).
-- `assets/` — placeholder app icons; replace with real artwork before
-  shipping.
+- `assets/` — application icons (`icon_1024.png`, `icon_256.png`).
 
 ## Plugin hosting
 
@@ -447,7 +456,7 @@ both **how the MIDI note is played** and **how the onset is detected**:
 |------|-----------|------------------|---------------------|--------------------------------|---------------|
 | **Short** | 100 ms (+1 s tail) | `rms_derivative` (steepest energy rise) | No | No | Staccato, spiccato, pizzicato, marcato, stabs (including *Stabs Long*), upbeats, half-note-down, clusters, rips, playable runs, and one-shot swells / crescendos / glissandi / Shepard tones. |
 | **Sustain** | 3,000 ms (+0.6 s rel) | `perceptual_attack_time` (attack into steady body) | No *(YIN is info-only)* | Yes | Longs, sustains, sustained chords (*Chords Major/Minor/Open*), tremolos, trills (1-note), harmonics, piano, organ, and **note-off-gated** swells/crescendos that cut off if released after 100 ms. |
-| **Legato** | 2-note overlap (50 ms) | `harmonic_energy_balance` (YIN pitch transition) | Yes | No | Monophonic 2-note slurred / bowed / portamento / glissando transitions. |
+| **Legato** | 2-note overlap (50 ms) | `targeted_spectral_flux` (harmonic flux around note 2) | No *(YIN is info-only)* | No | Monophonic 2-note slurred / bowed / crossfaded / portamento / glissando transitions. |
 | **Trill** | 2-note simultaneous hold | `perceptual_attack_time` | No | Yes | Libraries that require holding two keys (e.g., C + D) simultaneously to trigger a trill (auto-detected during range probing). |
 
 **Practical tips:**
@@ -530,8 +539,9 @@ its own default.
 | **Pitch arrival** | Stable.  Returns the first frame where the pitch is within ±N cents of note 2 and stays there for the sustain window.  Defaults match PRD §4.5 (±20 ¢, 50 ms). | Reports stabilisation, not transition.  Inherent latency from the YIN window (2048 samples at measure time; the cell inspector re-runs on a 512-sample window to track fast slides without aliasing).  A wobble that briefly dips out of the band suppresses arrival entirely. |
 | **Pitch departure** | First frame whose pitch deviates from note 1 by more than the tolerance — or the first loss of pitch confidence once note 1 has been seen, which is the most common signature of a fast slur where YIN drops out during the slide. | Sensitive to vibrato on the held note 1, and to intonation drift on patches that aren't perfectly tuned. |
 | **Pitch midpoint crossing** | First frame whose pitch is closer to note 2 than to note 1 (in cents).  Robust geometric anchor — no stability or tolerance knobs to tune.  Bridges across low-confidence frames (the pitch is still meaningful during a YIN-confidence dip, it just isn't *certain*). | Requires the pitch to actually slide between the two notes.  Patches that crossfade without sliding return nothing. |
-| **Pitch slope peak** (recommended) | Finds the peak of \|Δcents/Δt\| across the slide and fires at the first frame reaching a fraction of that peak (default 30 %).  Threshold scales with the slide's prominence rather than absolute cents tolerances.  Robust against wobbles and intonation drift. | Same "needs an actual pitch slide" caveat as the midpoint crossing detector. |
-| **Targeted spectral flux** | STFT half-wave-rectified magnitude flux accumulated only in narrow bands around note 2's first few harmonics.  Catches sample-library "transition layer" crossfades that have no pitch slide.  Doesn't rely on pitch detection at all. | Heavier (FFT per hop, 2048 samples by default).  Sensitive to the number of harmonics + bandwidth choice — defaults work for tonal sources, may need widening for inharmonic patches. |
+| **Pitch slope peak** | Finds the peak of \|Δcents/Δt\| across the slide and fires at the first frame reaching a fraction of that peak (default 30 %).  Threshold scales with the slide's prominence rather than absolute cents tolerances.  Robust against wobbles and intonation drift. | Same "needs an actual pitch slide" caveat as the midpoint crossing detector. |
+| **Targeted spectral flux** (recommended default) | STFT half-wave-rectified magnitude flux accumulated only in narrow bands around note 2's first few harmonics.  Works consistently across crossfaded, glided, and ensemble legatos without relying on monophonic pitch detection. | Heavier (FFT per hop, 2048 samples by default).  Sensitive to the number of harmonics + bandwidth choice — defaults work for tonal sources, may need widening for inharmonic patches. |
+| **Harmonic energy balance** | Compares harmonic energy around note 2 against the combined note 1 + note 2 harmonic energy, firing when note 2 crosses the balance threshold (default 50 %).  Handles smooth crossfades well. | Can fire slightly later than Targeted Spectral Flux on slow overlapping transitions. |
 
 All pitch-based detectors share an **octave-error filter** that
 suppresses YIN's subharmonic / super-harmonic glitches (≥ 1.5× jumps
@@ -543,7 +553,7 @@ the slope curve and drag the midpoint crossing off the true transition.
 
 1. Pick a detector on the Articulations form per articulation, or
    leave the page-level *Legato onset* combo on *Auto* and the project
-   will use a sensible per-articulation default (pitch slope peak).
+   will use a sensible per-articulation default (targeted spectral flux).
 2. Run measurement.
 3. On the Analyze tab, switch the *Legato onset* combo to compare
    detectors instantly on the same recording — the pitch frames are
@@ -576,14 +586,13 @@ the slope curve and drag the midpoint crossing off the true transition.
   live-monitoring side-effect that keeps Kontakt's UI tracking — check
   *Options → Audio/MIDI Settings* in the Standalone if you hear nothing.
 - The Audition page renders the click + phrase live; a glitch-free
-  `LoopPlayer` based on a swappable-buffer `AudioTransportSource`
-  (WP-19's original scope) is still pending.
+  `LoopPlayer` based on a swappable-buffer `AudioTransportSource` is still
+  pending.
 - Project duplication runs synchronously on the message thread — large
   sample collections will briefly stall the UI.
 - macOS TCC will prompt for *Files & Folders* permission the first time
   the plugin scan worker reads from `/Library/Audio/Plug-Ins/VST3/`.
-- App icon, code-signing identity, notarisation, and CI are not yet
-  wired up.
+- Code-signing identity, notarisation, and CI are not yet wired up.
 
 ## License
 
