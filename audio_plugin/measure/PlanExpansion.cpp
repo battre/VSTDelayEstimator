@@ -314,4 +314,34 @@ std::string formatDurationEstimate (double seconds)
     return std::to_string (hours) + "h " + std::to_string (mins) + "m";
 }
 
+bool densifyRangeStepForMinSamples (schemas::Articulation&              articulation,
+                                    const schemas::MeasurementDefaults& defaults,
+                                    int                                 minTargetSamples)
+{
+    if (minTargetSamples <= 0 || articulation.range.step <= 1)
+        return false;
+    if (articulation.range.low >= articulation.range.high)
+        return false;
+
+    const int currentCells = estimateArticulationRun (articulation, defaults).measurementCells;
+    if (currentCells >= minTargetSamples)
+        return false;
+
+    const int originalStep = articulation.range.step;
+    int bestStep = 1;
+    for (int candidate = originalStep - 1; candidate >= 1; --candidate)
+    {
+        articulation.range.step = candidate;
+        const int cells = estimateArticulationRun (articulation, defaults).measurementCells;
+        if (cells >= minTargetSamples)
+        {
+            bestStep = candidate;
+            break;
+        }
+    }
+
+    articulation.range.step = bestStep;
+    return articulation.range.step < originalStep;
+}
+
 }  // namespace vstdelayest::measure

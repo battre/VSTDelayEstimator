@@ -189,6 +189,46 @@ TEST (MeasureEstimate, FormatDurationEstimateCoversAllRanges)
     EXPECT_EQ (formatDurationEstimate (3900.0), "1h 5m");
 }
 
+TEST (MeasureEstimate, DensifyRangeStepForMinSamplesTargetsFiftySamples)
+{
+    using namespace vstdelayest;
+
+    schemas::MeasurementDefaults defaults;
+    defaults.velocities        = { 80 };
+    defaults.cc1Values         = { 80 };
+    defaults.cc11Values        = { 127 };
+    defaults.repetitions       = 1;
+    defaults.warmupRepetitions = 1;
+
+    // Narrow RR=1 sustain (e.g. Harmonics 55..79, step 3 -> 9 cells):
+    // drops all the way to step 1 (25 cells, finest possible).
+    auto harmonics = makeSustainArticulation ("Harmonics", 55, 79, 3);
+    EXPECT_TRUE (measure::densifyRangeStepForMinSamples (harmonics, defaults, 50));
+    EXPECT_EQ (harmonics.range.step, 1);
+    EXPECT_EQ (measure::estimateArticulationRun (harmonics, defaults).measurementCells, 25);
+
+    // Standard RR=1 sustain (55..97, step 3 -> 15 cells): drops to step 1 (43 cells).
+    auto longArt = makeSustainArticulation ("Long", 55, 97, 3);
+    EXPECT_TRUE (measure::densifyRangeStepForMinSamples (longArt, defaults, 50));
+    EXPECT_EQ (longArt.range.step, 1);
+    EXPECT_EQ (measure::estimateArticulationRun (longArt, defaults).measurementCells, 43);
+
+    // Wide range with 2 velocities (21..108, step 6 -> 15 * 2 = 30 cells):
+    // picks largest step reaching >= 50 (step 3 -> 30 * 2 = 60 cells).
+    auto wideArt = makeSustainArticulation ("Piano", 21, 108, 6);
+    wideArt.velocitiesOverride = { 40, 110 };
+    EXPECT_TRUE (measure::densifyRangeStepForMinSamples (wideArt, defaults, 50));
+    EXPECT_EQ (wideArt.range.step, 3);
+    EXPECT_EQ (measure::estimateArticulationRun (wideArt, defaults).measurementCells, 60);
+
+    // Multi-RR articulation already >= 50 cells is left untouched.
+    auto spiccato = makeShortArticulation ("Spiccato", 55, 97, 3);
+    spiccato.velocitiesOverride  = { 40, 80, 110 };
+    spiccato.repetitionsOverride = 4;
+    EXPECT_FALSE (measure::densifyRangeStepForMinSamples (spiccato, defaults, 50));
+    EXPECT_EQ (spiccato.range.step, 3);
+}
+
 // ── Auto-new-folder resolution on Start ─────────────────────────────────────
 
 TEST (MeasureOutputDir, PreservesNonexistentAndEmptyCustomDirs)

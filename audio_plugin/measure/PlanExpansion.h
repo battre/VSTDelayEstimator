@@ -85,4 +85,17 @@ inline constexpr double kDefaultOfflineSpeedFactor = 60.0;
  *  (e.g. "0s", "<1s", "45s", "1m 20s", "1h 5m"). */
 [[nodiscard]] std::string formatDurationEstimate (double seconds);
 
+/** Decrease @a articulation.range.step (down to 1) when the articulation
+ *  would otherwise collect fewer than @a minTargetSamples measurement cells
+ *  (e.g. RR = 1 sustains or narrow-range patches).
+ *
+ *  Picks the largest step in [1, currentStep] whose exact measurement-cell
+ *  count (via @ref estimateArticulationRun) is >= @a minTargetSamples, or 1
+ *  if even step = 1 yields fewer than @a minTargetSamples.
+ *
+ *  @return true if @a articulation.range.step was decreased. */
+bool densifyRangeStepForMinSamples (schemas::Articulation&              articulation,
+                                    const schemas::MeasurementDefaults& defaults,
+                                    int                                 minTargetSamples = 50);
+
 }  // namespace vstdelayest::measure

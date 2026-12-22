@@ -52,12 +52,13 @@
 #include "../audio_plugin/hosting/VstPresetLoader.h"
 #include "../audio_plugin/io/ExpressionMapIO.h"
 #include "../audio_plugin/io/YamlIO.h"
-#include "../audio_plugin/measure/Cell.h"
 #include "../audio_plugin/measure/Cc1ZoneProber.h"
+#include "../audio_plugin/measure/Cell.h"
 #include "../audio_plugin/measure/DynamicsProber.h"
 #include "../audio_plugin/measure/MidiBuilders.h"
 #include "../audio_plugin/measure/OfflineRenderer.h"
 #include "../audio_plugin/measure/Pipeline.h"
+#include "../audio_plugin/measure/PlanExpansion.h"
 #include "../audio_plugin/measure/RangeProber.h"
 #include "../audio_plugin/measure/VelocityZoneProber.h"
 #include "../audio_plugin/project/PatchIO.h"
@@ -957,9 +958,10 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
     }
   }
 
-  auto buildCc1Layers = [&](const std::string &artKey,
-                            const std::vector<analysis::ArticulationSample> &samps,
-                            const analysis::ArticulationAggregate &agg)
+  auto buildCc1Layers =
+      [&](const std::string &artKey,
+          const std::vector<analysis::ArticulationSample> &samps,
+          const analysis::ArticulationAggregate &agg)
       -> std::vector<schemas::Cc1LayerSummary> {
     std::vector<schemas::Cc1LayerSummary> layers;
     bool hasCc1Spread = (cc1ZonesByKey.count(artKey) > 0);
@@ -2262,6 +2264,31 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
+      // When probing is enabled and the articulation would yield fewer than 50
+      // measurement samples (common for RR=1 sustains or narrow-range patches),
+      // decrease range.step (down to 1) to aim for >= 50 samples.
+      const bool isSurveyProfile =
+          batchInst != nullptr &&
+          schemas::normalizeSamplingProfileName(batchInst->samplingProfile) ==
+              "survey";
+      const bool hasExplicitStepOverride =
+          batchInst != nullptr && batchInst->stepOverride > 0;
+      if (!args.noProbe && rangeFound && !isSurveyProfile &&
+          !hasExplicitStepOverride) {
+        const int oldStep = art.range.step;
+        if (measure::densifyRangeStepForMinSamples(
+                art, proj->data().measurementDefaults, 50)) {
+          modified = true;
+          const int newCells =
+              measure::estimateArticulationRun(
+                  art, proj->data().measurementDefaults)
+                  .measurementCells;
+          out << "  densified pitch step " << oldStep << " -> "
+              << art.range.step << " (target >= 50 samples; now " << newCells
+              << ")\n";
+        }
+      }
+
       if (modified)
         io::YamlIO::saveAtomic(artFile, YAML::Node(art));
 
@@ -2312,10 +2339,10 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
           finishedArtName = artName;
         }
       }
-      const double pct =
-          totalCells > 0 ? (100.0 * static_cast<double>(completedCells) /
-                            static_cast<double>(totalCells))
-                         : 100.0;
+      const double pct = totalCells > 0
+                             ? (100.0 * static_cast<double>(completedCells) /
+                                static_cast<double>(totalCells))
+                             : 100.0;
       if (!finishedArtName.empty()) {
         out << "[run-one] Articulation " << completedArticulations << "/"
             << totalArticulations << " '" << finishedArtName << "' complete ("
