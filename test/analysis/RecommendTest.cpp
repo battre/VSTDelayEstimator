@@ -777,17 +777,17 @@ TEST (AggregateAndRecommend, VelocityTieredDetectionAndWithinVelocityIqr)
         EXPECT_EQ   (rec.recommendedTrackDelayMsByVelocity.at (110), -155);
     }
 
-    // 2. Moderate velocity spread (20 ms <= 30 ms) -> NOT velocity-tiered.
+    // 2. Small velocity spread (10 ms < 15 ms threshold) -> NOT velocity-tiered.
     {
-        std::vector<ArticulationSample> moderate;
+        std::vector<ArticulationSample> smallSpread;
         for (double v : { 99.0, 100.0, 101.0 })
-            moderate.push_back (makeSample (40, v));
-        for (double v : { 119.0, 120.0, 121.0 })
-            moderate.push_back (makeSample (110, v));
+            smallSpread.push_back (makeSample (40, v));
+        for (double v : { 109.0, 110.0, 111.0 })
+            smallSpread.push_back (makeSample (110, v));
 
-        const auto agg = aggregateArticulationSamples (moderate);
+        const auto agg = aggregateArticulationSamples (smallSpread);
         EXPECT_FALSE (agg.velocityTiered);
-        EXPECT_NEAR  (agg.velocitySpreadMs(), 20.0, 1e-9);
+        EXPECT_NEAR  (agg.velocitySpreadMs(), 10.0, 1e-9);
         EXPECT_NEAR  (agg.withinVelocityIqrMs, 1.0, 1e-9);
     }
 

@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS Build & Test
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Cache CPM dependencies
+        uses: actions/cache@v4
+        with:
+          path: libs
+          key: cpm-libs-${{ runner.os }}-${{ hashFiles('CMakeLists.txt', 'cmake/cpm.cmake') }}
+
+      - name: Configure CMake (Debug)
+        run: |
+          cmake -B build-ci -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_OSX_ARCHITECTURES=arm64
+
+      - name: Build all targets
+        run: |
+          cmake --build build-ci \
+            --target VSTDelayEstimatorTest vstdelayest-cli VSTDelayEstimator_Standalone VSTDelayEstimator_VST3 \
+            -j$(sysctl -n hw.ncpu)
+
+      - name: Run unit tests
+        run: ./build-ci/test/VSTDelayEstimatorTest
+
+      - name: Syntax-check Python & shell scripts
+        run: |
+          python3 -m py_compile scripts/export_html_reports.py scripts/cleanup_runs.py scripts/delete_samples.py
+          for sh in scripts/*.sh; do
+            [ -f "$sh" ] && bash -n "$sh"
+          done
