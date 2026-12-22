@@ -1870,7 +1870,16 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                                  blockSize, out);
     }
 
+    const int totalLoadedArts = static_cast<int>(loadedArts.size());
+    int probeArtIdx = 0;
     for (auto &[artFile, art] : loadedArts) {
+      ++probeArtIdx;
+      if (doRangeProbe || doRrProbe || doDynamicsProbe || doVelocityZoneProbe) {
+        out << "[run-one] Probing articulation " << probeArtIdx << "/"
+            << totalLoadedArts << " '" << art.name << "' ("
+            << schemas::toString(art.type) << ")...\n";
+        out.flush();
+      }
 
       bool modified = false;
       bool rangeFound = !doRangeProbe;
@@ -2282,19 +2291,53 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
 
     measure::Pipeline pipeline(std::move(settings), manager);
     const int totalCells = static_cast<int>(pipeline.cells().size());
+    std::map<std::string, std::string> cellIdToArt;
+    std::map<std::string, int> cellsPerArt;
+    for (const auto &c : pipeline.cells()) {
+      cellIdToArt.emplace(measure::cellId(c), c.articulationName);
+      ++cellsPerArt[c.articulationName];
+    }
+    const int totalArticulations = static_cast<int>(cellsPerArt.size());
+    std::map<std::string, int> donePerArt;
+    int completedArticulations = 0;
     int completedCells = 0;
     pipeline.onCellComplete = [&](const std::string &cellId,
                                   schemas::CellStatus status) {
       ++completedCells;
-      if (completedCells == 1 || completedCells == totalCells ||
-          completedCells % 25 == 0 || status == schemas::CellStatus::Failed) {
+      std::string finishedArtName;
+      if (const auto it = cellIdToArt.find(cellId); it != cellIdToArt.end()) {
+        const auto &artName = it->second;
+        if (++donePerArt[artName] == cellsPerArt[artName]) {
+          ++completedArticulations;
+          finishedArtName = artName;
+        }
+      }
+      const double pct =
+          totalCells > 0 ? (100.0 * static_cast<double>(completedCells) /
+                            static_cast<double>(totalCells))
+                         : 100.0;
+      if (!finishedArtName.empty()) {
+        out << "[run-one] Articulation " << completedArticulations << "/"
+            << totalArticulations << " '" << finishedArtName << "' complete ("
+            << completedCells << "/" << totalCells << " cells, " << std::fixed
+            << std::setprecision(1) << pct << "%)\n";
+        out.flush();
+      } else if (completedCells == 1 || completedCells == totalCells ||
+                 completedCells % 25 == 0 ||
+                 status == schemas::CellStatus::Failed) {
         out << "[run-one] Cell " << completedCells << "/" << totalCells << " ("
-            << cellId << "): " << schemas::toString(status) << "\n";
+            << std::fixed << std::setprecision(1) << pct << "%, "
+            << completedArticulations << "/" << totalArticulations
+            << " articulations done) [" << cellId
+            << "]: " << schemas::toString(status) << "\n";
+        out.flush();
       }
     };
 
-    out << "[run-one] Starting measurement (" << totalCells << " cells) into "
+    out << "[run-one] Starting measurement (" << totalArticulations
+        << " articulation(s), " << totalCells << " cells) into "
         << runDir.getFullPathName().toStdString() << "...\n";
+    out.flush();
     pipeline.runSynchronously();
     manager.unloadPlugin(restore.pluginId);
   } catch (const std::exception &e) {
@@ -2396,6 +2439,31 @@ int runBatch(const CliArgs &args, std::ostream &out, std::ostream &err) {
   int needsPrep = 0;
   std::vector<BatchFailure> failures;
 
+  auto isRunnable = [&](const schemas::BatchInstrument &inst) -> bool {
+    if (!onlySet.empty() && onlySet.count(inst.id) == 0)
+      return false;
+    if (inst.status == schemas::BatchItemStatus::Done && !args.force)
+      return false;
+    if (inst.status == schemas::BatchItemStatus::NeedsPrep ||
+        inst.loader == schemas::BatchLoaderType::NeedsManualPrep)
+      return false;
+    if (inst.status == schemas::BatchItemStatus::Skipped)
+      return false;
+    if (inst.status == schemas::BatchItemStatus::Failed && !args.retryFailed &&
+        !args.force)
+      return false;
+    if (inst.priority > args.maxPriority)
+      return false;
+    return true;
+  };
+
+  int totalToRun = 0;
+  for (const auto &inst : plan.instruments)
+    if (isRunnable(inst))
+      ++totalToRun;
+
+  int currentIdx = 0;
+
   for (auto &inst : plan.instruments) {
     if (!onlySet.empty() && onlySet.count(inst.id) == 0)
       continue;
@@ -2423,17 +2491,20 @@ int runBatch(const CliArgs &args, std::ostream &out, std::ostream &err) {
       continue;
     }
 
+    ++currentIdx;
     const auto projDir = resolveProjectDir(plan, inst, planFile);
     if (args.dryRun) {
-      out << "[run-batch] DRY RUN: would run '" << inst.id << "' (P"
-          << inst.priority << ", loader=" << schemas::toString(inst.loader)
-          << ") -> " << projDir.getFullPathName().toStdString() << "\n";
+      out << "[run-batch] [" << currentIdx << "/" << totalToRun
+          << "] DRY RUN: would run '" << inst.id << "' (P" << inst.priority
+          << ", loader=" << schemas::toString(inst.loader) << ") -> "
+          << projDir.getFullPathName().toStdString() << "\n";
       ++ranDone;
       continue;
     }
 
-    out << "[run-batch] Starting '" << inst.id << "' (P" << inst.priority
-        << ") -> " << projDir.getFullPathName().toStdString() << "\n";
+    out << "[run-batch] [" << currentIdx << "/" << totalToRun << "] Starting '"
+        << inst.id << "' (P" << inst.priority << ") -> "
+        << projDir.getFullPathName().toStdString() << "\n";
 
     inst.status = schemas::BatchItemStatus::Running;
     inst.lastError.clear();
@@ -2511,9 +2582,13 @@ int runBatch(const CliArgs &args, std::ostream &out, std::ostream &err) {
       }
 
       schemas::saveBatchPlan(planFile, plan);
-      out << "[run-batch] Completed '" << inst.id << "' in " << std::fixed
-          << std::setprecision(1) << durSec << "s.\n";
       ++ranDone;
+      out << "[run-batch] [" << currentIdx << "/" << totalToRun
+          << "] Completed '" << inst.id << "' in " << std::fixed
+          << std::setprecision(1) << durSec << "s (" << ranDone << " done, "
+          << ranFailed << " failed, " << (totalToRun - currentIdx)
+          << " remaining).\n";
+      out.flush();
     } else {
       inst.status = schemas::BatchItemStatus::Failed;
       if (subRes.signaled) {
@@ -2544,11 +2619,13 @@ int runBatch(const CliArgs &args, std::ostream &out, std::ostream &err) {
       }
 
       schemas::saveBatchPlan(planFile, plan);
-      err << "[run-batch] Failed '" << inst.id << "': " << inst.lastError
-          << "\n";
       failures.push_back(
           {inst.id, inst.instrument, inst.lastError, durSec, false});
       ++ranFailed;
+      err << "[run-batch] [" << currentIdx << "/" << totalToRun << "] Failed '"
+          << inst.id << "': " << inst.lastError << " (" << ranDone << " done, "
+          << ranFailed << " failed, " << (totalToRun - currentIdx)
+          << " remaining).\n";
     }
   }
 
