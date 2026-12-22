@@ -672,7 +672,7 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
     // classify as Legato without misclassifying "Portato" (a detached,
     // polyphonic bow stroke) as monophonic Legato.
     static constexpr const char* kLegatoPrefixes[] = {
-        "leg", "portam", "gliss", "slur", "fingered", "lyrical"
+        "leg", "portam", "slur", "fingered", "lyrical"
     };
     if (hasExactToken (tokens, "port"))
         return schemas::ArticulationType::Legato;
@@ -682,7 +682,32 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
             return schemas::ArticulationType::Legato;
     }
 
-    // 2. Short — plucked, struck, detached, and accented short articulations.
+    // "Glissando" can be a monophonic Legato transition, whereas plural
+    // "Glissandi" or recorded glissando gestures/effects (FX Glissando,
+    // Glissando Beds, Flageolet Glissando, Octave/Rips Glissando, etc.)
+    // have continuously sweeping pitch/envelope and should use Short onset
+    // detection rather than Legato or Sustain.
+    if (hasTokenPrefix (tokens, "gliss"))
+    {
+        if (hasExactToken (tokens, "glissandi"))
+            return schemas::ArticulationType::Short;
+
+        static constexpr const char* kNonLegatoGlissTokens[] = {
+            "fx", "bed", "beds", "cluster", "flageolet", "rip", "rips",
+            "octave", "up", "down", "plucked"
+        };
+        for (const auto* nt : kNonLegatoGlissTokens)
+        {
+            if (hasExactToken (tokens, nt))
+                return schemas::ArticulationType::Short;
+        }
+        return schemas::ArticulationType::Legato;
+    }
+
+    // 2. Short — plucked, struck, detached, accented, and sweeping/dynamic
+    //    envelope articulations (Crescendo, Decrescendo, Diminuendo, Swell,
+    //    Marcato, Rips, Upbeats) where pitch or loudness changes continuously
+    //    without a steady-state sustain plateau.
     static constexpr const char* kShortPhrases[] = {
         "flutter short", "double tongue", "triple tongue",
         "muted short", "key click"
@@ -696,7 +721,8 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
     static constexpr const char* kShortPrefixes[] = {
         "stacc", "spicc", "pizz", "bartok", "snap", "marc", "martel",
         "sforz", "short", "ricochet", "jete", "saltando", "detach",
-        "tongued", "pluck", "strum", "slap", "perc", "brushed", "doit", "shake"
+        "tongued", "pluck", "strum", "slap", "perc", "brushed", "doit", "shake",
+        "cresc", "decresc", "dimin", "swell", "upbeat"
     };
     for (const auto* p : kShortPrefixes)
     {
@@ -705,12 +731,18 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
     }
 
     static constexpr const char* kShortExact[] = {
-        "sfz", "fp", "jet", "hit", "rip", "fall", "tap"
+        "sfz", "fp", "hit", "rip", "rips", "fall", "tap"
     };
     for (const auto* e : kShortExact)
     {
         if (hasExactToken (tokens, e))
             return schemas::ArticulationType::Short;
+    }
+    if (hasExactToken (tokens, "jet")
+        && ! hasTokenPrefix (tokens, "whistl")
+        && ! hasTokenPrefix (tokens, "multiphon"))
+    {
+        return schemas::ArticulationType::Short;
     }
 
     // Single-hit short repetitions ("Repetitions", "Repetition") are Short,

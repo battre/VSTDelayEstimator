@@ -203,8 +203,45 @@ void importExpressionMapIfNeeded(project::Project &project,
                                  const juce::File &planDir,
                                  std::set<int> &outKeyswitchNotes,
                                  std::ostream &out) {
-  if (batchInst.expressionMapPath.empty())
+  if (batchInst.expressionMapPath.empty()) {
+    if (project.hasArticulations())
+      return;
+
+    // Single-articulation instrument (no expression map / no keyswitches):
+    // synthesize one default articulation from the instrument name.
+    const auto artsDir = project.root().getChildFile("articulations");
+    if (!artsDir.exists())
+      artsDir.createDirectory();
+
+    schemas::Articulation art;
+    art.name = !batchInst.instrument.empty()
+                   ? batchInst.instrument
+                   : (!project.name().isEmpty() ? project.name().toStdString()
+                                                : std::string("Default"));
+    art.type = io::ExpressionMapIO::classifyArticulationName(
+        juce::String::fromUTF8(art.name.c_str()));
+    art.patch = project.data().patchYaml;
+
+    if (art.type == schemas::ArticulationType::Legato)
+      art.legato = schemas::LegatoConfig{};
+
+    const bool cc1Locked = batchInst.cc1OffForShorts &&
+                           art.type == schemas::ArticulationType::Short;
+    schemas::resetArticulationToProfile(art, profile, batchInst, cc1Locked,
+                                        false);
+
+    std::string fileKey = measure::sanitiseArticulationKey(art.name);
+    if (fileKey.empty())
+      fileKey = "default";
+    const auto artFile = artsDir.getChildFile(juce::String(fileKey) + ".yaml");
+    io::YamlIO::saveAtomic(artFile, YAML::Node(art));
+
+    project.refresh();
+    project::ProjectIO::save(project);
+    out << "[run-one] Created default single articulation '" << art.name
+        << "' (" << schemas::toString(art.type) << ").\n";
     return;
+  }
 
   const auto exprFile =
       resolveRelativePath(batchInst.expressionMapPath, planDir);
