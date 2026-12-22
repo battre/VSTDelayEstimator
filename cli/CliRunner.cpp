@@ -2627,6 +2627,26 @@ int runBatch(const CliArgs &args, std::ostream &out, std::ostream &err) {
           << ranFailed << " failed, " << (totalToRun - currentIdx)
           << " remaining).\n";
     }
+
+    // Regenerate master_report.html incrementally after each instrument so the
+    // user can inspect completed results while the rest of the batch runs.
+    if (!args.dryRun) {
+      try {
+        const auto reportOut =
+            planFile.getParentDirectory().getChildFile("master_report.html");
+        const auto reportData =
+            analysis::loadMasterReportFromBatchPlan(planFile);
+        const auto reportRes =
+            analysis::writeMasterReport(reportData, reportOut);
+        if (!reportRes.ok) {
+          err << "[run-batch] Warning: failed to update master_report.html: "
+              << reportRes.errorMessage.toStdString() << "\n";
+        }
+      } catch (const std::exception &e) {
+        err << "[run-batch] Warning: failed to update master_report.html: "
+            << e.what() << "\n";
+      }
+    }
   }
 
   out << "\nBatch Summary:\n"
