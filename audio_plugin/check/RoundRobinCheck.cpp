@@ -197,15 +197,18 @@ float nccWithLag (const std::vector<float>& a,
     return best;
 }
 
-/** Render one (panic + prefix + note-on / off + tail + PDC) burst and return
- *  the @ref Fingerprint (envelope + spectrum) of its first @c compareWindowMs
- *  after `noteOn + pdcSamples` on the main stereo bus.  Throws if the
- *  rendered buffer is shorter than the compare window. */
+/** Render one note-on / off + tail + PDC burst and return the @ref Fingerprint
+ *  (envelope + spectrum) of its first @c compareWindowMs after `noteOn + pdcSamples`
+ *  on the main stereo bus.  When @a sendPrefix is true (first hit of a probe),
+ *  prepends panic + articulation keyswitch/CC prefix; subsequent hits omit both
+ *  so plugins that reset their round-robin counter on keyswitch or CC121/123
+ *  (e.g. Orchestral Tools SINE Player) advance naturally through all RRs. */
 Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
                             std::uint32_t                  pluginId,
                             const schemas::Articulation&   articulation,
                             int                            midiNote,
                             int                            velocity,
+                            bool                           sendPrefix,
                             const Options&                 opts,
                             const measure::OfflineRenderer::Options& renderOpts)
 {
@@ -215,11 +218,14 @@ Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
                                    + std::to_string (pluginId) + ")");
 
     juce::MidiBuffer midi;
-    measure::appendPanic (midi, 0);
-
-    const int prefixStart   = measure::msToSamples (kPanicSettleMs, opts.sampleRate);
-    const int noteOn        = measure::appendPrefix (midi, articulation,
-                                                     prefixStart, opts.sampleRate);
+    int noteOn = 0;
+    if (sendPrefix)
+    {
+        measure::appendPanic (midi, 0);
+        const int prefixStart = measure::msToSamples (kPanicSettleMs, opts.sampleRate);
+        noteOn = measure::appendPrefix (midi, articulation,
+                                        prefixStart, opts.sampleRate);
+    }
     const int holdLen       = measure::msToSamples (opts.noteHoldMs, opts.sampleRate);
     const int tailLen       = measure::msToSamples (opts.tailMs,     opts.sampleRate);
     const int noteOff       = noteOn + holdLen;
@@ -467,7 +473,9 @@ Result run (hosting::HostedPluginManager& mgr,
     for (int hit = 0; hit < opts.maxHits; ++hit)
     {
         fingerprints.push_back (renderOneHit (mgr, pluginId, articulation,
-                                                midiNote, velocity, opts, renderOpts));
+                                                midiNote, velocity,
+                                                /*sendPrefix=*/(hit == 0),
+                                                opts, renderOpts));
 
         // Re-classify after each hit so we can break early on maxStrikes
         // — saves rendering 11 hits when 5 will do.
