@@ -35,10 +35,10 @@ struct TriageThresholds
     bool   flagSingleRrShort { true };
 };
 
-/** Single exception or warning raised during triage evaluation. */
+/** Single exception, warning, or informational note raised during triage. */
 struct TriageFlag
 {
-    std::string severity;  ///< "error" | "warning"
+    std::string severity;  ///< "error" | "warning" | "info"
     std::string code;
     std::string message;
 };
@@ -95,7 +95,14 @@ struct MasterArticulationRow
     std::vector<std::string> warnings;
     std::vector<TriageFlag>  flags;
 
-    [[nodiscard]] bool hasFlags() const noexcept { return ! flags.empty(); }
+    [[nodiscard]] bool hasFlags() const noexcept
+    {
+        for (const auto& f : flags)
+            if (f.severity == "error" || f.severity == "warning")
+                return true;
+        return false;
+    }
+    [[nodiscard]] bool hasAnyFlags() const noexcept { return ! flags.empty(); }
     [[nodiscard]] bool hasErrors() const noexcept
     {
         for (const auto& f : flags)
@@ -124,8 +131,9 @@ struct MasterInstrumentRow
 
     [[nodiscard]] bool hasFlags() const noexcept
     {
-        if (! instrumentFlags.empty())
-            return true;
+        for (const auto& f : instrumentFlags)
+            if (f.severity == "error" || f.severity == "warning")
+                return true;
         for (const auto& a : articulations)
             if (a.hasFlags())
                 return true;

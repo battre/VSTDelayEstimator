@@ -265,6 +265,65 @@ TEST (MasterReportTriage, EveryArticulationFlagTriggersAboveThreshold)
     EXPECT_FALSE (hasFlagCode (data.instruments[0].articulations[6].flags, "single_rr"));
 }
 
+TEST (MasterReportTriage, BenignDetectorWarningsDowngradeToInfoAndExcludeFromDefaultTriage)
+{
+    MasterReportData data;
+    MasterInstrumentRow inst;
+    inst.id     = "info_suite";
+    inst.status = "done";
+
+    // 0: 1 outlier in 270 cells (< 10%), 15 ms pitch register spread (< 30 ms),
+    //    and +/-10 ms CI (< 15 ms) -> all downgraded to "info" (FYI), NOT flagged.
+    {
+        auto a = makeCleanArt ("BenignFyiArt", "short");
+        a.nValid   = 270;
+        a.nTotal   = 270;
+        a.warnings = {
+            "1 outlier filtered",
+            "Pitch register spread: 15 ms (Mid 125 ms vs High 110 ms)",
+            "wide CI (\xc2\xb1" "10 ms)"
+        };
+        inst.articulations.push_back (a);
+    }
+
+    // 1: 30 outliers in 200 cells (15% >= 10%) and 45 ms register spread (>= 30 ms)
+    //    -> both stay "warning" and flag the articulation.
+    {
+        auto a = makeCleanArt ("SevereWarnArt", "sustain");
+        a.nValid   = 200;
+        a.nTotal   = 200;
+        a.warnings = {
+            "30 outliers filtered",
+            "Pitch register spread: 45 ms (High 210 ms vs Low 165 ms)"
+        };
+        inst.articulations.push_back (a);
+    }
+
+    data.instruments.push_back (inst);
+    evaluateMasterReport (data);
+
+    EXPECT_EQ (data.flaggedInstruments,   1);
+    EXPECT_EQ (data.flaggedArticulations, 1);
+
+    const auto& benign = data.instruments[0].articulations[0];
+    EXPECT_FALSE (benign.hasFlags());
+    EXPECT_TRUE  (benign.hasAnyFlags());
+    ASSERT_EQ    (benign.flags.size(), 3u);
+    for (const auto& f : benign.flags)
+        EXPECT_EQ (f.severity, "info");
+
+    const auto& severe = data.instruments[0].articulations[1];
+    EXPECT_TRUE (severe.hasFlags());
+    ASSERT_EQ   (severe.flags.size(), 2u);
+    for (const auto& f : severe.flags)
+        EXPECT_EQ (f.severity, "warning");
+
+    // HTML includes the warning-level selector with WARN & ERROR default and FYI option.
+    const juce::String html = generateMasterReportHtml (data);
+    EXPECT_TRUE (html.contains ("id=\"triage-severity\""));
+    EXPECT_TRUE (html.contains ("All (incl. FYI)"));
+}
+
 // ── HTML Generation & Security Escaping Tests ─────────────────────────────────
 
 TEST (MasterReportHtml, SelfContainedZeroExternalAssetsAndStrictEscaping)

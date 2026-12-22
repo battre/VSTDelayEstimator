@@ -562,6 +562,7 @@ h1 { margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em
   margin-bottom: 14px;
 }
 .triage-card.severity-error { border-left-color: var(--bad); }
+.triage-card.severity-info { border-left-color: var(--accent); }
 .inst-card {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -763,9 +764,15 @@ const char* renderScript()
   }
 
   function severityPill(sev) {
-    return sev === 'error'
-      ? '<span class="pill pill-error">ERROR</span>'
-      : '<span class="pill pill-warn">WARN</span>';
+    if (sev === 'error') return '<span class="pill pill-error">ERROR</span>';
+    if (sev === 'info')  return '<span class="pill pill-info">FYI</span>';
+    return '<span class="pill pill-warn">WARN</span>';
+  }
+
+  function matchesSeverityLevel(flagSev, minLevel) {
+    if (minLevel === 'error') return flagSev === 'error';
+    if (minLevel === 'warn')  return flagSev === 'error' || flagSev === 'warning';
+    return true;
   }
 
   function copyPath(text, btn) {
@@ -823,23 +830,73 @@ const char* renderScript()
   activateTab(DATA.defaultTab || 'all', false);
 
   // Render Needs Attention tab
+  const triageSevEl = document.getElementById('triage-severity');
+  const triageCountEl = document.getElementById('triage-count');
+
   function renderTriage() {
     const root = document.getElementById('triage-list');
-    const flagged = DATA.instruments.filter(function(inst) { return inst.hasFlags; });
-    if (flagged.length === 0) {
-      root.innerHTML = '<div class="all-clear">All measured instruments passed triage checks with no warnings or errors.</div>';
+    const minLevel = triageSevEl ? triageSevEl.value : 'warn';
+
+    const matched = [];
+    let matchedArtCount = 0;
+    DATA.instruments.forEach(function(inst) {
+      const instFlags = (inst.instrumentFlags || []).filter(function(f) {
+        return matchesSeverityLevel(f.severity, minLevel);
+      });
+      const artEntries = [];
+      (inst.articulations || []).forEach(function(a) {
+        const aFlags = (a.flags || []).filter(function(f) {
+          return matchesSeverityLevel(f.severity, minLevel);
+        });
+        if (aFlags.length > 0) {
+          artEntries.push({ art: a, flags: aFlags });
+        }
+      });
+      if (instFlags.length > 0 || artEntries.length > 0) {
+        const allVisFlags = instFlags.concat(
+          artEntries.reduce(function(acc, e) { return acc.concat(e.flags); }, [])
+        );
+        const hasErr = allVisFlags.some(function(f) { return f.severity === 'error'; });
+        const hasWarn = allVisFlags.some(function(f) { return f.severity === 'warning'; });
+        matchedArtCount += artEntries.length;
+        matched.push({
+          inst: inst,
+          instFlags: instFlags,
+          artEntries: artEntries,
+          hasErr: hasErr,
+          hasWarn: hasWarn
+        });
+      }
+    });
+
+    if (triageCountEl) {
+      triageCountEl.textContent = matched.length + ' instrument' + (matched.length === 1 ? '' : 's')
+        + ' (' + matchedArtCount + ' articulation' + (matchedArtCount === 1 ? '' : 's') + ')';
+    }
+
+    if (matched.length === 0) {
+      const emptyMsg = minLevel === 'error'
+        ? 'No instruments have errors.'
+        : (minLevel === 'info'
+            ? 'All measured instruments passed triage checks with no warnings, errors, or FYI notes.'
+            : 'All measured instruments passed triage checks with no warnings or errors.');
+      root.innerHTML = '<div class="all-clear">' + emptyMsg + '</div>';
       return;
     }
 
     const parts = [];
-    flagged.forEach(function(inst, idx) {
-      const sevClass = inst.hasErrors ? 'severity-error' : 'severity-warn';
+    matched.forEach(function(entry, idx) {
+      const inst = entry.inst;
+      const sevClass = entry.hasErr ? 'severity-error' : (entry.hasWarn ? 'severity-warn' : 'severity-info');
+      const headerPill = entry.hasErr
+        ? '<span class="pill pill-error">ERROR</span>'
+        : (entry.hasWarn ? '<span class="pill pill-warn">WARN</span>' : '<span class="pill pill-info">FYI</span>');
       const title = (inst.library ? inst.library + ' — ' : '') + (inst.instrument || inst.id);
       parts.push('<div class="triage-card ' + sevClass + '">');
       parts.push('<div class="triage-header">');
       parts.push('<span class="triage-title">' + escHtml(title) + '</span>');
       parts.push(statusPill(inst.status));
-      parts.push(inst.hasErrors ? '<span class="pill pill-error">ERROR</span>' : '<span class="pill pill-warn">WARN</span>');
+      parts.push(headerPill);
       if (inst.pluginName) {
         parts.push('<span class="triage-meta">' + escHtml(inst.pluginName) + '</span>');
       }
@@ -852,9 +909,9 @@ const char* renderScript()
       }
       parts.push('</div></div>');
 
-      if (inst.instrumentFlags && inst.instrumentFlags.length > 0) {
+      if (entry.instFlags.length > 0) {
         parts.push('<ul class="flag-list">');
-        inst.instrumentFlags.forEach(function(f) {
+        entry.instFlags.forEach(function(f) {
           parts.push('<li class="flag-item">' + severityPill(f.severity) + '<span>' + escHtml(f.message) + '</span></li>');
         });
         parts.push('</ul>');
@@ -864,8 +921,7 @@ const char* renderScript()
         parts.push('<div class="setup-notes"><strong>Setup Notes:</strong> ' + escHtml(inst.setupNotes) + '</div>');
       }
 
-      const flaggedArts = (inst.articulations || []).filter(function(a) { return a.hasFlags; });
-      if (flaggedArts.length > 0) {
+      if (entry.artEntries.length > 0) {
         parts.push('<div class="panel"><table><thead><tr>' +
           '<th>Articulation</th><th>Type</th>' +
           '<th class="num" title="Recommended DAW negative track delay (-round(median onset)). Negative values shift MIDI earlier so notes land on the beat.">Track Delay</th>' +
@@ -873,15 +929,16 @@ const char* renderScript()
           '<th class="num" title="95% bootstrap confidence interval for the median onset delay. Narrower intervals indicate higher precision.">95% CI</th>' +
           '<th class="num" title="Interquartile range (p75 minus p25) of valid inlier onsets. Measures typical note-to-note timing spread while ignoring extreme outliers.">IQR</th>' +
           '<th class="num" title="Valid inlier cells out of total measured cells (valid / total) after filtering silent or outlier takes.">Valid</th>' +
-          '<th title="Automated QA warnings (e.g. wide CI, high IQR, low valid rate, or pitch/direction spread) that may warrant inspection.">Flags</th>' +
+          '<th title="Automated QA flags (ERROR, WARN, and optional FYI notes).">Flags</th>' +
           '</tr></thead><tbody>');
-        flaggedArts.forEach(function(a) {
+        entry.artEntries.forEach(function(ae) {
+          const a = ae.art;
           const hasCi = isFinite(a.ciLowMs) && isFinite(a.ciHighMs)
             && a.ciHighMs >= a.ciLowMs && (a.ciHighMs !== 0 || a.ciLowMs !== 0);
           const ciStr = hasCi
             ? (fmtNum(a.ciLowMs, 1) + '–' + fmtNum(a.ciHighMs, 1) + ' ms')
             : '—';
-          const flagHtml = a.flags.map(function(f) {
+          const flagHtml = ae.flags.map(function(f) {
             return '<div class="flag-item">' + severityPill(f.severity) + '<span>' + escHtml(f.message) + '</span></div>';
           }).join('');
           parts.push('<tr>' +
@@ -905,11 +962,15 @@ const char* renderScript()
     root.querySelectorAll('.copy-path-btn').forEach(function(btn) {
       btn.addEventListener('click', function() {
         const i = Number(btn.getAttribute('data-inst-idx'));
-        if (flagged[i] && flagged[i].projectDir) {
-          copyPath(flagged[i].projectDir, btn);
+        if (matched[i] && matched[i].inst && matched[i].inst.projectDir) {
+          copyPath(matched[i].inst.projectDir, btn);
         }
       });
     });
+  }
+
+  if (triageSevEl) {
+    triageSevEl.addEventListener('change', renderTriage);
   }
 
   // Flatten rows for All Measurements table
@@ -948,7 +1009,7 @@ const char* renderScript()
           nValid: a.nValid,
           nTotal: a.nTotal,
           flags: combinedFlags,
-          hasFlags: combinedFlags.length > 0,
+          hasFlags: combinedFlags.some(function(f) { return f.severity === 'error' || f.severity === 'warning'; }),
           hasErrors: hasErr
         });
       });
@@ -982,7 +1043,7 @@ const char* renderScript()
         nValid: 0,
         nTotal: 0,
         flags: flags,
-        hasFlags: flags.length > 0,
+        hasFlags: flags.some(function(f) { return f.severity === 'error' || f.severity === 'warning'; }),
         hasErrors: hasErr
       });
     }
@@ -1440,19 +1501,78 @@ void evaluateMasterReport (MasterReportData&       data,
                 });
             }
 
+            auto classifyDetectorWarningSeverity = [&] (const std::string& w) -> std::string
+            {
+                // 1. Outlier count ("N outlier filtered" / "N outliers filtered"):
+                //    downgrade to "info" (FYI) when < 10% of measured cells.
+                if (w.find ("outlier filtered") != std::string::npos
+                    || w.find ("outliers filtered") != std::string::npos)
+                {
+                    std::size_t pos = 0;
+                    try
+                    {
+                        const int count = std::stoi (w, &pos);
+                        if (pos > 0 && count >= 0 && art.nTotal > 0
+                            && (static_cast<double> (count) / static_cast<double> (art.nTotal)) < 0.10)
+                        {
+                            return "info";
+                        }
+                    }
+                    catch (...) {}
+                    return "warning";
+                }
+
+                // 2. Moderate CI ("wide CI (±X ms)"): downgrade to "info" when
+                //    half-width < 15 ms (full width < 30 ms).
+                if (w.rfind ("wide CI (", 0) == 0)
+                {
+                    const auto pmPos = w.find ("\xc2\xb1");
+                    if (pmPos != std::string::npos)
+                    {
+                        try
+                        {
+                            const double halfWidth = std::stod (w.substr (pmPos + 2));
+                            if (halfWidth < 15.0)
+                                return "info";
+                        }
+                        catch (...) {}
+                    }
+                    return "warning";
+                }
+
+                // 3. Axis spread notes ("Pitch register spread: X ms...",
+                //    "Legato direction spread: X ms...", "Legato interval spread: X ms...",
+                //    "CC1 spread: X ms...", "CC11 spread: X ms..."):
+                //    downgrade normal acoustic variation (< 30 ms) to "info".
+                if (w.find (" spread: ") != std::string::npos)
+                {
+                    const auto colonPos = w.find (" spread: ");
+                    try
+                    {
+                        const double spreadMs = std::stod (w.substr (colonPos + 9));
+                        if (spreadMs < 30.0)
+                            return "info";
+                    }
+                    catch (...) {}
+                    return "warning";
+                }
+
+                return "warning";
+            };
+
             for (const auto& w : art.warnings)
             {
                 if (! w.empty())
                 {
                     art.flags.push_back (TriageFlag {
-                        "warning",
+                        classifyDetectorWarningSeverity (w),
                         "detector_warning",
                         w
                     });
                 }
             }
 
-            if (! art.flags.empty())
+            if (art.hasFlags())
             {
                 ++data.flaggedArticulations;
                 instFlagged = true;
@@ -1703,6 +1823,17 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
 
     // Tab 1: Needs Attention
     html << "  <section id=\"panel-triage\" class=\"tab-panel\">\n"
+         << "    <div class=\"toolbar\">\n"
+         << "      <label for=\"triage-severity\" style=\"font-size:12px;color:var(--text-dim);\">Warning level:</label>\n"
+         << "      <select id=\"triage-severity\" aria-label=\"Minimum warning level\">\n"
+         << "        <option value=\"warn\" selected>WARN &amp; ERROR (default)</option>\n"
+         << "        <option value=\"error\">ERROR only</option>\n"
+         << "        <option value=\"info\">All (incl. FYI)</option>\n"
+         << "      </select>\n"
+         << "      <div class=\"toolbar-spacer\">\n"
+         << "        <span id=\"triage-count\" class=\"row-count\"></span>\n"
+         << "      </div>\n"
+         << "    </div>\n"
          << "    <div id=\"triage-list\"></div>\n"
          << "  </section>\n";
 
