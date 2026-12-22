@@ -136,10 +136,11 @@ struct BatchInstrument
     std::string     snapshotPath;            ///< Optional Kontakt .nksn snapshot dropped after patchPath (.nki)
     bool            disableReverb { true };  ///< For loaders that support it (e.g. opus_oib), bypass built-in reverb
 
-    std::string              expressionMapPath;
-    std::vector<std::string> articulationInclude;
-    std::vector<std::string> articulationExclude;
-    bool                     cc1OffForShorts { true };
+    std::string                                     expressionMapPath;
+    std::vector<std::string>                        articulationInclude;
+    std::vector<std::string>                        articulationExclude;
+    std::map<std::string, ArticulationType>         articulationTypeOverrides;
+    bool                                            cc1OffForShorts { true };
 
     // Optional measurement overrides (empty / 0 = inherit defaults)
     std::vector<int> velocities;

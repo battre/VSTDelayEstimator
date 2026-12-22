@@ -69,7 +69,11 @@ void importExpressionMapIntoProjectIfMissing (Project&                          
 
         schemas::Articulation art;
         art.name   = slotName;
-        art.type   = slot.suggestedType;
+        if (const auto it = inst.articulationTypeOverrides.find (slotName);
+            it != inst.articulationTypeOverrides.end())
+            art.type = it->second;
+        else
+            art.type = slot.suggestedType;
         art.prefix = slot.prefix;
         art.patch  = proj.data().patchYaml;
 
@@ -920,6 +924,245 @@ bool CaptureSprintSession::setCurrentArticulationFilters (std::vector<std::strin
             return false;
         }
     }
+    return true;
+}
+
+std::vector<SprintArticulationRow> CaptureSprintSession::currentArticulationRows() const
+{
+    std::vector<SprintArticulationRow> rows;
+    const auto* inst = currentInstrument();
+    if (inst == nullptr)
+        return rows;
+
+    // Load any existing on-disk articulation types for this project so manual
+    // edits made outside Capture Sprint are preserved.
+    std::map<std::string, schemas::ArticulationType> onDiskTypes;
+    std::vector<schemas::Articulation> onDiskArts;
+    const auto projDir = resolveInstrumentProjectDir (*inst);
+    if (projDir.getChildFile ("project.yaml").existsAsFile())
+    {
+        try
+        {
+            const auto proj = ProjectIO::load (projDir);
+            for (const auto& artFile : proj.articulationFiles())
+            {
+                auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
+                onDiskTypes[art.name] = art.type;
+                onDiskArts.push_back (std::move (art));
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    const auto planDir = planFile.getParentDirectory();
+    const auto exprFile = resolveRelativePath (inst->expressionMapPath, planDir);
+    if (exprFile.existsAsFile())
+    {
+        const auto parsed = io::ExpressionMapIO::load (exprFile);
+        if (parsed.ok())
+        {
+            rows.reserve (parsed.slots.size());
+            for (const auto& slot : parsed.slots)
+            {
+                SprintArticulationRow row;
+                row.name = slot.name.toStdString();
+                if (const auto it = inst->articulationTypeOverrides.find (row.name);
+                    it != inst->articulationTypeOverrides.end())
+                    row.type = it->second;
+                else if (const auto itDisk = onDiskTypes.find (row.name);
+                         itDisk != onDiskTypes.end())
+                    row.type = itDisk->second;
+                else
+                    row.type = slot.suggestedType;
+
+                row.measure = schemas::matchesArticulationFilters (
+                    row.name, inst->articulationInclude, inst->articulationExclude);
+                rows.push_back (std::move (row));
+            }
+            return rows;
+        }
+    }
+
+    // Fallback: no expression map — list existing project articulations if any.
+    rows.reserve (onDiskArts.size());
+    for (const auto& art : onDiskArts)
+    {
+        SprintArticulationRow row;
+        row.name = art.name;
+        if (const auto it = inst->articulationTypeOverrides.find (row.name);
+            it != inst->articulationTypeOverrides.end())
+            row.type = it->second;
+        else
+            row.type = art.type;
+        row.measure = schemas::matchesArticulationFilters (
+            row.name, inst->articulationInclude, inst->articulationExclude);
+        rows.push_back (std::move (row));
+    }
+    return rows;
+}
+
+bool CaptureSprintSession::setCurrentArticulationConfig (
+    const std::vector<SprintArticulationRow>& rows,
+    std::string&                              outError)
+{
+    outError.clear();
+    auto* inst = currentInstrument();
+    if (inst == nullptr)
+    {
+        outError = "No active instrument selected.";
+        return false;
+    }
+
+    // Build exact include/exclude lists from Measure booleans.
+    std::vector<std::string> newInc;
+    std::vector<std::string> newExc;
+    bool allIncluded = true;
+    bool anyIncluded = false;
+    for (const auto& r : rows)
+    {
+        if (r.measure)
+            anyIncluded = true;
+        else
+            allIncluded = false;
+    }
+
+    if (! allIncluded)
+    {
+        if (! anyIncluded)
+        {
+            newExc.push_back ("*");
+        }
+        else
+        {
+            for (const auto& r : rows)
+            {
+                if (r.measure)
+                    newInc.push_back ("=" + r.name);
+                else
+                    newExc.push_back ("=" + r.name);
+            }
+        }
+    }
+
+    // Compare types against expression map suggested defaults so only actual
+    // overrides are persisted in batch_plan.yaml.
+    std::map<std::string, schemas::ArticulationType> suggestedByName;
+    const auto exprFile = resolveRelativePath (inst->expressionMapPath, planFile.getParentDirectory());
+    if (exprFile.existsAsFile())
+    {
+        const auto parsed = io::ExpressionMapIO::load (exprFile);
+        if (parsed.ok())
+        {
+            for (const auto& slot : parsed.slots)
+                suggestedByName[slot.name.toStdString()] = slot.suggestedType;
+        }
+    }
+
+    std::map<std::string, schemas::ArticulationType> newOverrides;
+    for (const auto& r : rows)
+    {
+        const auto it = suggestedByName.find (r.name);
+        if (it == suggestedByName.end() || it->second != r.type)
+            newOverrides[r.name] = r.type;
+    }
+
+    if (inst->articulationInclude == newInc
+        && inst->articulationExclude == newExc
+        && inst->articulationTypeOverrides == newOverrides)
+    {
+        return true;
+    }
+
+    const auto previousInst         = *inst;
+    inst->articulationInclude       = std::move (newInc);
+    inst->articulationExclude       = std::move (newExc);
+    inst->articulationTypeOverrides = std::move (newOverrides);
+    if (inst->status == schemas::BatchItemStatus::Done)
+    {
+        inst->status = schemas::BatchItemStatus::Pending;
+        inst->lastError.clear();
+    }
+    inst->lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+
+    if (loaded && planFile.getFullPathName().isNotEmpty())
+    {
+        try
+        {
+            schemas::saveBatchPlan (planFile, plan);
+        }
+        catch (const std::exception& e)
+        {
+            *inst    = previousInst;
+            outError = std::string ("Failed to save batch_plan.yaml: ") + e.what();
+            return false;
+        }
+    }
+
+    // If the project was already captured on disk, re-sync its articulations
+    // directory so Measure and Type edits take effect immediately.
+    const auto projDir = resolveInstrumentProjectDir (*inst);
+    if (projDir.getChildFile ("project.yaml").existsAsFile())
+    {
+        try
+        {
+            auto proj = ProjectIO::load (projDir);
+            const auto profCfg = getProfileConfig (inst->samplingProfile)
+                                     .value_or (*schemas::getBuiltInSamplingProfile ("full"));
+            if (exprFile.existsAsFile())
+            {
+                for (const auto& f : proj.articulationFiles())
+                    f.deleteFile();
+                proj.refresh();
+                importExpressionMapIntoProjectIfMissing (proj, *inst, profCfg, planFile.getParentDirectory());
+            }
+            else
+            {
+                for (const auto& artFile : proj.articulationFiles())
+                {
+                    auto art = io::YamlIO::load (artFile).as<schemas::Articulation>();
+                    if (! schemas::matchesArticulationFilters (
+                            art.name, inst->articulationInclude, inst->articulationExclude))
+                    {
+                        artFile.deleteFile();
+                        continue;
+                    }
+                    if (const auto it = inst->articulationTypeOverrides.find (art.name);
+                        it != inst->articulationTypeOverrides.end() && art.type != it->second)
+                    {
+                        art.type = it->second;
+                        if (art.type == schemas::ArticulationType::Legato && ! art.legato.has_value())
+                            art.legato = schemas::LegatoConfig {};
+                        else if (art.type == schemas::ArticulationType::Trill)
+                        {
+                            schemas::LegatoConfig lc;
+                            lc.holdFirstMs = 15;
+                            lc.intervals   = { 2 };
+                            lc.directions  = { schemas::LegatoDirection::Up };
+                            art.legato     = lc;
+                        }
+                        else if (art.type != schemas::ArticulationType::Legato)
+                        {
+                            art.legato.reset();
+                        }
+                        const bool cc1Locked = measure::prefixSetsController (art.prefix, 1)
+                                               || (inst->cc1OffForShorts
+                                                   && art.type == schemas::ArticulationType::Short);
+                        const bool cc11Locked = measure::prefixSetsController (art.prefix, 11);
+                        schemas::resetArticulationToProfile (art, profCfg, *inst, cc1Locked, cc11Locked);
+                        io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+                    }
+                }
+                proj.refresh();
+                ProjectIO::save (proj);
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
     return true;
 }
 

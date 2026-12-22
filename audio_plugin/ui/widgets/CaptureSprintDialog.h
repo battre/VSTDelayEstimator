@@ -92,7 +92,8 @@ private:
     void launchManageProfilesDialog();
     void refreshProfileCombo();
     void handleCc1OffForShortsToggled();
-    void commitArticulationFilters();
+    void handleArticulationRowsChanged (const std::vector<project::SprintArticulationRow>& rows);
+    void refreshArticulationTable();
     void handlePreviousClicked();
     void handleSkipClicked();
     void handleMarkSkippedClicked();
@@ -154,13 +155,13 @@ private:
     juce::ToggleButton                      cc1OffShortsToggle { "Disable CC1 on Shorts" };
     std::vector<std::string>                profileComboNames;
 
-    juce::Label                             includeFilterLabel;
-    juce::TextEditor                        includeFilterEditor;
-    juce::Label                             excludeFilterLabel;
-    juce::TextEditor                        excludeFilterEditor;
-
     juce::Label                             setupNotesHeaderLabel;
     juce::TextEditor                        setupNotesEditor;
+
+    class ArticulationTableModel;
+    std::unique_ptr<ArticulationTableModel> articulationTableModel;
+    juce::Label                             articulationsHeaderLabel;
+    juce::TableListBox                      articulationTable { "sprint-articulations", nullptr };
 
     juce::TextButton                        previousButton    { "Previous" };
     juce::TextButton                        skipButton        { "Skip" };

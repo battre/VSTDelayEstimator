@@ -84,32 +84,6 @@ juce::Colour priorityBadgeColour (int priority)
     }
 }
 
-juce::String formatFilterList (const std::vector<std::string>& items)
-{
-    juce::StringArray parts;
-    for (const auto& s : items)
-    {
-        const auto trimmed = juce::String (s).trim();
-        if (trimmed.isNotEmpty())
-            parts.add (trimmed);
-    }
-    return parts.joinIntoString (", ");
-}
-
-std::vector<std::string> parseFilterList (const juce::String& text)
-{
-    std::vector<std::string> out;
-    juce::StringArray tokens;
-    tokens.addTokens (text, ",", "");
-    for (const auto& tok : tokens)
-    {
-        const auto trimmed = tok.trim();
-        if (trimmed.isNotEmpty())
-            out.push_back (trimmed.toStdString());
-    }
-    return out;
-}
-
 juce::String profileDisplayName (const std::string& name)
 {
     const auto norm = schemas::normalizeSamplingProfileName (name);
@@ -1000,6 +974,211 @@ private:
 
 }  // namespace
 
+// ── ArticulationTableModel ───────────────────────────────────────────────────
+
+class CaptureSprintDialog::ArticulationTableModel final : public juce::TableListBoxModel
+{
+public:
+    using OnChanged = std::function<void (const std::vector<project::SprintArticulationRow>&)>;
+
+    explicit ArticulationTableModel (OnChanged onChangedCb)
+        : onChanged (std::move (onChangedCb))
+    {
+    }
+
+    void setRows (std::vector<project::SprintArticulationRow> newRows)
+    {
+        rows = std::move (newRows);
+    }
+
+    int getNumRows() override
+    {
+        return static_cast<int> (rows.size());
+    }
+
+    void paintRowBackground (juce::Graphics& g, int rowNumber, int width, int height,
+                             bool /*rowIsSelected*/) override
+    {
+        g.fillAll ((rowNumber % 2 == 0) ? theme::surface() : theme::surface().brighter (0.03f));
+        g.setColour (theme::border());
+        g.fillRect (0, height - 1, width, 1);
+    }
+
+    void paintCell (juce::Graphics& g, int rowNumber, int columnId,
+                    int width, int height, bool /*rowIsSelected*/) override
+    {
+        if (columnId != 2 || rowNumber < 0 || static_cast<std::size_t> (rowNumber) >= rows.size())
+            return;
+
+        const auto& r = rows[static_cast<std::size_t> (rowNumber)];
+        g.setFont (juce::FontOptions (12.5f));
+        g.setColour (r.measure ? theme::text() : theme::textDim());
+        g.drawText (juce::String (r.name), 6, 0, width - 10, height,
+                    juce::Justification::centredLeft, true);
+    }
+
+    juce::Component* refreshComponentForCell (int rowNumber, int columnId,
+                                              bool /*isRowSelected*/,
+                                              juce::Component* existingComponentToUpdate) override
+    {
+        if (rowNumber < 0 || static_cast<std::size_t> (rowNumber) >= rows.size())
+        {
+            delete existingComponentToUpdate;
+            return nullptr;
+        }
+
+        const auto idx = static_cast<std::size_t> (rowNumber);
+
+        if (columnId == 1)
+        {
+            auto* cell = dynamic_cast<MeasureCell*> (existingComponentToUpdate);
+            if (cell == nullptr)
+            {
+                delete existingComponentToUpdate;
+                cell = new MeasureCell (*this);
+            }
+            cell->update (idx, rows[idx].measure);
+            return cell;
+        }
+
+        if (columnId == 3)
+        {
+            auto* cell = dynamic_cast<TypeCell*> (existingComponentToUpdate);
+            if (cell == nullptr)
+            {
+                delete existingComponentToUpdate;
+                cell = new TypeCell (*this);
+            }
+            cell->update (idx, rows[idx].type, rows[idx].measure);
+            return cell;
+        }
+
+        delete existingComponentToUpdate;
+        return nullptr;
+    }
+
+private:
+    static int typeToComboId (schemas::ArticulationType t) noexcept
+    {
+        switch (t)
+        {
+            case schemas::ArticulationType::Short:      return 1;
+            case schemas::ArticulationType::Sustain:    return 2;
+            case schemas::ArticulationType::Legato:     return 3;
+            case schemas::ArticulationType::Trill:      return 4;
+            case schemas::ArticulationType::FromPrefix: return 2;
+        }
+        return 2;
+    }
+
+    static schemas::ArticulationType comboIdToType (int id) noexcept
+    {
+        switch (id)
+        {
+            case 1:  return schemas::ArticulationType::Short;
+            case 2:  return schemas::ArticulationType::Sustain;
+            case 3:  return schemas::ArticulationType::Legato;
+            case 4:  return schemas::ArticulationType::Trill;
+            default: return schemas::ArticulationType::Sustain;
+        }
+    }
+
+    void handleMeasureToggled (std::size_t idx, bool measure)
+    {
+        if (idx >= rows.size() || rows[idx].measure == measure)
+            return;
+        rows[idx].measure = measure;
+        if (onChanged)
+            onChanged (rows);
+    }
+
+    void handleTypeChanged (std::size_t idx, schemas::ArticulationType type)
+    {
+        if (idx >= rows.size() || rows[idx].type == type)
+            return;
+        rows[idx].type = type;
+        if (onChanged)
+            onChanged (rows);
+    }
+
+    class MeasureCell final : public juce::Component
+    {
+    public:
+        explicit MeasureCell (ArticulationTableModel& ownerRef)
+            : owner (ownerRef)
+        {
+            toggle.onClick = [this]
+            {
+                if (! updating)
+                    owner.handleMeasureToggled (rowIdx, toggle.getToggleState());
+            };
+            addAndMakeVisible (toggle);
+        }
+
+        void update (std::size_t row, bool checked)
+        {
+            updating = true;
+            rowIdx   = row;
+            toggle.setToggleState (checked, juce::dontSendNotification);
+            updating = false;
+        }
+
+        void resized() override
+        {
+            const int s = 22;
+            toggle.setBounds ((getWidth() - s) / 2, (getHeight() - s) / 2, s, s);
+        }
+
+    private:
+        ArticulationTableModel& owner;
+        juce::ToggleButton      toggle;
+        std::size_t             rowIdx   { 0 };
+        bool                    updating { false };
+    };
+
+    class TypeCell final : public juce::Component
+    {
+    public:
+        explicit TypeCell (ArticulationTableModel& ownerRef)
+            : owner (ownerRef)
+        {
+            combo.addItem ("Short",   1);
+            combo.addItem ("Sustain", 2);
+            combo.addItem ("Legato",  3);
+            combo.addItem ("Trill",   4);
+            combo.onChange = [this]
+            {
+                if (! updating)
+                    owner.handleTypeChanged (rowIdx, comboIdToType (combo.getSelectedId()));
+            };
+            addAndMakeVisible (combo);
+        }
+
+        void update (std::size_t row, schemas::ArticulationType type, bool measured)
+        {
+            updating = true;
+            rowIdx   = row;
+            combo.setSelectedId (typeToComboId (type), juce::dontSendNotification);
+            combo.setAlpha (measured ? 1.0f : 0.55f);
+            updating = false;
+        }
+
+        void resized() override
+        {
+            combo.setBounds (getLocalBounds().reduced (3, 1));
+        }
+
+    private:
+        ArticulationTableModel& owner;
+        juce::ComboBox          combo;
+        std::size_t             rowIdx   { 0 };
+        bool                    updating { false };
+    };
+
+    OnChanged                                     onChanged;
+    std::vector<project::SprintArticulationRow>   rows;
+};
+
 // ── CaptureSprintDialog ──────────────────────────────────────────────────────
 
 CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
@@ -1192,58 +1371,32 @@ CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
     setupNotesEditor.addKeyListener (this);
     addAndMakeVisible (setupNotesEditor);
 
-    // Per-instrument articulation include / exclude filter row
-    includeFilterLabel.setColour (juce::Label::textColourId, theme::text());
-    includeFilterLabel.setFont (juce::FontOptions (12.5f, juce::Font::bold));
-    includeFilterLabel.setText ("Include:", juce::dontSendNotification);
-    addAndMakeVisible (includeFilterLabel);
+    // Per-instrument articulation selection & type table (max 8 visible rows, scrollable)
+    articulationsHeaderLabel.setColour (juce::Label::textColourId, theme::text());
+    articulationsHeaderLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+    articulationsHeaderLabel.setText ("Articulations", juce::dontSendNotification);
+    addAndMakeVisible (articulationsHeaderLabel);
 
-    includeFilterEditor.setMultiLine (false);
-    includeFilterEditor.setColour (juce::TextEditor::backgroundColourId, theme::surface());
-    includeFilterEditor.setColour (juce::TextEditor::textColourId,       theme::text());
-    includeFilterEditor.setColour (juce::TextEditor::outlineColourId,    theme::border());
-    includeFilterEditor.setFont (juce::FontOptions (12.5f));
-    includeFilterEditor.setTextToShowWhenEmpty (
-        "All articulations (comma-separated, e.g. legato, spiccato)",
-        theme::textDim());
-    includeFilterEditor.setTooltip ("Optional comma-separated substring/glob patterns to include when importing articulations");
-    includeFilterEditor.onFocusLost = [safeSelf]
-    {
-        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
-            safeSelf->commitArticulationFilters();
-    };
-    includeFilterEditor.onReturnKey = [safeSelf]
-    {
-        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
-            safeSelf->commitArticulationFilters();
-    };
-    includeFilterEditor.addKeyListener (this);
-    addAndMakeVisible (includeFilterEditor);
-
-    excludeFilterLabel.setColour (juce::Label::textColourId, theme::text());
-    excludeFilterLabel.setFont (juce::FontOptions (12.5f, juce::Font::bold));
-    excludeFilterLabel.setText ("Exclude:", juce::dontSendNotification);
-    addAndMakeVisible (excludeFilterLabel);
-
-    excludeFilterEditor.setMultiLine (false);
-    excludeFilterEditor.setColour (juce::TextEditor::backgroundColourId, theme::surface());
-    excludeFilterEditor.setColour (juce::TextEditor::textColourId,       theme::text());
-    excludeFilterEditor.setColour (juce::TextEditor::outlineColourId,    theme::border());
-    excludeFilterEditor.setFont (juce::FontOptions (12.5f));
-    excludeFilterEditor.setTextToShowWhenEmpty ("e.g. fx, tremolo", theme::textDim());
-    excludeFilterEditor.setTooltip ("Optional comma-separated substring/glob patterns to exclude when importing articulations");
-    excludeFilterEditor.onFocusLost = [safeSelf]
-    {
-        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
-            safeSelf->commitArticulationFilters();
-    };
-    excludeFilterEditor.onReturnKey = [safeSelf]
-    {
-        if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
-            safeSelf->commitArticulationFilters();
-    };
-    excludeFilterEditor.addKeyListener (this);
-    addAndMakeVisible (excludeFilterEditor);
+    articulationTableModel = std::make_unique<ArticulationTableModel> (
+        [safeSelf] (const std::vector<project::SprintArticulationRow>& rows)
+        {
+            if (safeSelf != nullptr && ! safeSelf->syncingInstrumentControls)
+                safeSelf->handleArticulationRowsChanged (rows);
+        });
+    articulationTable.setModel (articulationTableModel.get());
+    articulationTable.setColour (juce::ListBox::backgroundColourId, theme::surface());
+    articulationTable.setColour (juce::ListBox::outlineColourId,    theme::border());
+    articulationTable.setOutlineThickness (1);
+    articulationTable.setRowHeight (24);
+    articulationTable.setHeaderHeight (24);
+    articulationTable.getHeader().setStretchToFitActive (true);
+    articulationTable.getHeader().addColumn ("Measure",      1,  66,  66,  66,
+                                             juce::TableHeaderComponent::notResizableOrSortable);
+    articulationTable.getHeader().addColumn ("Articulation", 2, 260, 120, 800,
+                                             juce::TableHeaderComponent::notSortable);
+    articulationTable.getHeader().addColumn ("Type",         3, 116, 116, 116,
+                                             juce::TableHeaderComponent::notResizableOrSortable);
+    addAndMakeVisible (articulationTable);
 
     previousButton.setTooltip ("Go back to the previous instrument in the list");
     previousButton.onClick = [safeSelf]
@@ -1325,13 +1478,12 @@ CaptureSprintDialog::CaptureSprintDialog (hosting::HostedPluginManager& m,
 
     populatePluginList();
     syncUIFromSession();
-    setSize (900, 640);
+    setSize (920, 680);
 }
 
 CaptureSprintDialog::~CaptureSprintDialog()
 {
-    includeFilterEditor.removeKeyListener (this);
-    excludeFilterEditor.removeKeyListener (this);
+    articulationTable.setModel (nullptr);
     setupNotesEditor.removeKeyListener (this);
     unloadHostedPlugin (/*updateUi=*/false);
 }
@@ -1437,21 +1589,6 @@ void CaptureSprintDialog::resized()
     cc1OffShortsToggle.setBounds (settingsRow);
     right.removeFromTop (8);
 
-    // Filter row: Include + Exclude
-    auto filterRow = right.removeFromTop (26);
-    const int labelW  = 54;
-    const int gapW    = 10;
-    const int editTot = juce::jmax (80, filterRow.getWidth() - (labelW * 2) - 8 - gapW);
-    const int incW    = (editTot * 56) / 100;
-    includeFilterLabel .setBounds (filterRow.removeFromLeft (labelW));
-    filterRow.removeFromLeft (4);
-    includeFilterEditor.setBounds (filterRow.removeFromLeft (incW));
-    filterRow.removeFromLeft (gapW);
-    excludeFilterLabel .setBounds (filterRow.removeFromLeft (labelW));
-    filterRow.removeFromLeft (4);
-    excludeFilterEditor.setBounds (filterRow);
-    right.removeFromTop (10);
-
     // Bottom of right panel: feedback + action buttons
     feedbackLabel.setBounds (right.removeFromBottom (22));
     right.removeFromBottom (8);
@@ -1469,9 +1606,17 @@ void CaptureSprintDialog::resized()
     resetPendingButton.setBounds (actionRow.removeFromLeft (82));
     right.removeFromBottom (10);
 
-    setupNotesHeaderLabel.setBounds (right.removeFromTop (20));
+    // Compact Setup Notes (3 rows of text)
+    setupNotesHeaderLabel.setBounds (right.removeFromTop (18));
+    right.removeFromTop (2);
+    setupNotesEditor     .setBounds (right.removeFromTop (62));
+    right.removeFromTop (10);
+
+    // Articulations table: capped at 8 visible rows + header (220 px), scrollable
+    articulationsHeaderLabel.setBounds (right.removeFromTop (18));
     right.removeFromTop (4);
-    setupNotesEditor     .setBounds (right);
+    const int maxTableH = 24 + (8 * 24) + 4;
+    articulationTable.setBounds (right.removeFromTop (juce::jmin (maxTableH, right.getHeight())));
 }
 
 bool CaptureSprintDialog::keyPressed (const juce::KeyPress& key)
@@ -1545,7 +1690,6 @@ void CaptureSprintDialog::paintListBoxItem (int rowNumber, juce::Graphics& g,
 
 void CaptureSprintDialog::listBoxItemClicked (int row, const juce::MouseEvent&)
 {
-    commitArticulationFilters();
     if (session.selectIndex (row))
         syncUIFromSession();
 }
@@ -1554,7 +1698,6 @@ void CaptureSprintDialog::selectedRowsChanged (int lastRowSelected)
 {
     if (syncingListSelection)
         return;
-    commitArticulationFilters();
     if (session.selectIndex (lastRowSelected))
         syncUIFromSession();
 }
@@ -1740,7 +1883,6 @@ void CaptureSprintDialog::launchCreateFromMapsDialog()
 
 void CaptureSprintDialog::handleShowAllToggled()
 {
-    commitArticulationFilters();
     session.setShowAll (showAllToggle.getToggleState());
     syncUIFromSession();
 }
@@ -1845,7 +1987,8 @@ void CaptureSprintDialog::handleCc1OffForShortsToggled()
     syncUIFromSession();
 }
 
-void CaptureSprintDialog::commitArticulationFilters()
+void CaptureSprintDialog::handleArticulationRowsChanged (
+    const std::vector<project::SprintArticulationRow>& rows)
 {
     const auto* before = session.currentInstrument();
     if (before == nullptr)
@@ -1853,27 +1996,63 @@ void CaptureSprintDialog::commitArticulationFilters()
     const bool wasDone = (before->status == schemas::BatchItemStatus::Done);
 
     std::string err;
-    if (! session.setCurrentArticulationFilters (
-            parseFilterList (includeFilterEditor.getText()),
-            parseFilterList (excludeFilterEditor.getText()),
-            err))
+    if (! session.setCurrentArticulationConfig (rows, err))
     {
-        setFeedback ("Failed to update articulation filters: " + juce::String (err), /*isError=*/true);
+        setFeedback ("Failed to update articulations: " + juce::String (err), /*isError=*/true);
         syncUIFromSession();
         return;
     }
 
+    int selectedCount = 0;
+    for (const auto& r : rows)
+        if (r.measure)
+            ++selectedCount;
+    articulationsHeaderLabel.setText (
+        "Articulations (" + juce::String (selectedCount) + " / "
+            + juce::String (static_cast<int> (rows.size())) + " selected)",
+        juce::dontSendNotification);
+    articulationTable.repaint();
+
     const auto* after = session.currentInstrument();
     if (wasDone && after != nullptr && after->status == schemas::BatchItemStatus::Pending)
     {
-        setFeedback (app::utf8 (u8"Updated articulation filters — reset status to Pending for re-measurement."));
+        setFeedback (app::utf8 (u8"Updated articulations — reset status to Pending for re-measurement."));
         syncUIFromSession();
+    }
+}
+
+void CaptureSprintDialog::refreshArticulationTable()
+{
+    const auto rows = session.currentArticulationRows();
+    if (articulationTableModel != nullptr)
+        articulationTableModel->setRows (rows);
+    articulationTable.updateContent();
+    articulationTable.repaint();
+
+    if (rows.empty())
+    {
+        const auto* inst = session.currentInstrument();
+        if (inst != nullptr && inst->expressionMapPath.empty())
+            articulationsHeaderLabel.setText ("Articulations (single-articulation / no expression map)",
+                                              juce::dontSendNotification);
+        else
+            articulationsHeaderLabel.setText ("Articulations", juce::dontSendNotification);
+    }
+    else
+    {
+        int selectedCount = 0;
+        for (const auto& r : rows)
+            if (r.measure)
+                ++selectedCount;
+        articulationsHeaderLabel.setText (
+            "Articulations (" + juce::String (selectedCount) + " / "
+                + juce::String (static_cast<int> (rows.size())) + " selected)",
+            juce::dontSendNotification);
     }
 }
 
 void CaptureSprintDialog::handleResetPendingClicked()
 {
-    commitArticulationFilters();
     const auto* inst = session.currentInstrument();
     const juce::String name = inst != nullptr ? juce::String (inst->instrument) : juce::String();
     std::string err;
@@ -1888,14 +2067,12 @@ void CaptureSprintDialog::handleResetPendingClicked()
 
 void CaptureSprintDialog::handlePreviousClicked()
 {
-    commitArticulationFilters();
     if (session.previous())
         syncUIFromSession();
 }
 
 void CaptureSprintDialog::handleSkipClicked()
 {
-    commitArticulationFilters();
     if (session.skipCurrent())
     {
         setFeedback ("Skipped to next instrument (previous item kept as needs_prep).");
@@ -1905,7 +2082,6 @@ void CaptureSprintDialog::handleSkipClicked()
 
 void CaptureSprintDialog::handleMarkSkippedClicked()
 {
-    commitArticulationFilters();
     const auto* inst = session.currentInstrument();
     const juce::String name = inst != nullptr ? juce::String (inst->instrument) : juce::String();
     std::string err;
@@ -1934,9 +2110,8 @@ void CaptureSprintDialog::handleCaptureAndNext()
                                           ? juce::String (inst->id)
                                           : juce::String (inst->instrument);
 
-    // Ensure any edited setup notes & articulation filters are synced into the session before saving.
+    // Ensure any edited setup notes are synced into the session before saving.
     session.setCurrentSetupNotes (setupNotesEditor.getText().toStdString());
-    commitArticulationFilters();
 
     const juce::MemoryBlock state = testStateProvider
                                         ? testStateProvider()
@@ -2088,10 +2263,8 @@ void CaptureSprintDialog::syncUIFromSession()
         editProfilesButton.setEnabled (true);
         cc1OffShortsToggle.setToggleState (inst->cc1OffForShorts, juce::dontSendNotification);
         cc1OffShortsToggle.setEnabled (true);
-        includeFilterEditor.setText (formatFilterList (inst->articulationInclude), false);
-        includeFilterEditor.setEnabled (true);
-        excludeFilterEditor.setText (formatFilterList (inst->articulationExclude), false);
-        excludeFilterEditor.setEnabled (true);
+        articulationTable.setEnabled (true);
+        refreshArticulationTable();
         syncingInstrumentControls = false;
 
         syncingNotesEditor = true;
@@ -2124,10 +2297,8 @@ void CaptureSprintDialog::syncUIFromSession()
         editProfilesButton.setEnabled (true);
         cc1OffShortsToggle.setToggleState (true, juce::dontSendNotification);
         cc1OffShortsToggle.setEnabled (false);
-        includeFilterEditor.clear();
-        includeFilterEditor.setEnabled (false);
-        excludeFilterEditor.clear();
-        excludeFilterEditor.setEnabled (false);
+        articulationTable.setEnabled (false);
+        refreshArticulationTable();
         syncingInstrumentControls = false;
 
         syncingNotesEditor = true;

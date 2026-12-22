@@ -79,6 +79,8 @@ bool matchesSinglePattern (const std::string& lowerName, const std::string& rawP
 {
     if (rawPattern.empty())
         return false;
+    if (rawPattern[0] == '=')
+        return lowerName == toLowerAscii (rawPattern.substr (1));
     const auto lowerPat = toLowerAscii (rawPattern);
     if (lowerPat.find ('*') != std::string::npos || lowerPat.find ('?') != std::string::npos)
         return globMatchLower (lowerPat, lowerName);
@@ -843,6 +845,13 @@ Node convert<BatchInstrument>::encode (const BatchInstrument& rhs)
             seq.push_back (s);
         node["articulation_exclude"] = seq;
     }
+    if (! rhs.articulationTypeOverrides.empty())
+    {
+        Node m (NodeType::Map);
+        for (const auto& [name, type] : rhs.articulationTypeOverrides)
+            m[name] = vstdelayest::schemas::toString (type);
+        node["articulation_type_overrides"] = m;
+    }
     node["cc1_off_for_shorts"] = rhs.cc1OffForShorts;
 
     if (! rhs.velocities.empty())
@@ -948,6 +957,21 @@ bool convert<BatchInstrument>::decode (const Node& node, BatchInstrument& rhs)
         rhs.articulationExclude.reserve (exc.size());
         for (const auto& s : exc)
             rhs.articulationExclude.push_back (s.as<std::string>());
+    }
+    if (const auto ov = present ("articulation_type_overrides"))
+    {
+        if (! ov.IsMap())
+            return false;
+        for (const auto& kv : ov)
+        {
+            if (! kv.first.IsScalar() || ! kv.second.IsScalar())
+                return false;
+            const auto parsedType = vstdelayest::schemas::articulationTypeFromString (
+                kv.second.as<std::string>());
+            if (! parsedType.has_value())
+                return false;
+            rhs.articulationTypeOverrides[kv.first.as<std::string>()] = *parsedType;
+        }
     }
     if (const auto n = present ("cc1_off_for_shorts"))
         rhs.cc1OffForShorts = n.as<bool>();

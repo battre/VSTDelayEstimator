@@ -277,7 +277,11 @@ void importExpressionMapIfNeeded(project::Project &project,
 
     schemas::Articulation art;
     art.name = slotName;
-    art.type = slot.suggestedType;
+    if (const auto it = batchInst.articulationTypeOverrides.find(slotName);
+        it != batchInst.articulationTypeOverrides.end())
+      art.type = it->second;
+    else
+      art.type = slot.suggestedType;
     art.prefix = slot.prefix;
     art.patch = project.data().patchYaml;
 

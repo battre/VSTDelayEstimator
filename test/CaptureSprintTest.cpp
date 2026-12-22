@@ -843,7 +843,7 @@ TEST (CaptureSprintSession, PerInstrumentSettersPersistAndTakeEffectInCapture)
     }
 }
 
-TEST (CaptureSprintDialog, ShortcutWorksWhenFilterEditorsAreOriginatingComponent)
+TEST (CaptureSprintDialog, ShortcutWorksWhenNotesEditorFocusedAndArticulationTablePresent)
 {
     using namespace vstdelayest;
     ScopedTempDir tmp;
@@ -854,12 +854,12 @@ TEST (CaptureSprintDialog, ShortcutWorksWhenFilterEditorsAreOriginatingComponent
 
     hosting::HostedPluginManager manager;
     ui::widgets::CaptureSprintDialog dialog (manager);
-    dialog.setBounds (0, 0, 860, 620);
+    dialog.setBounds (0, 0, 920, 680);
     dialog.resized();
 
     ASSERT_TRUE (dialog.loadPlanFile (planFile));
 
-    const std::string payload = "FILTER_FOCUSED_SHORTCUT_STATE";
+    const std::string payload = "NOTES_FOCUSED_SHORTCUT_STATE";
     dialog.setTestStateProvider (
         makeSyntheticPluginDesc(),
         [payload]
@@ -868,20 +868,21 @@ TEST (CaptureSprintDialog, ShortcutWorksWhenFilterEditorsAreOriginatingComponent
         });
 
     std::vector<juce::TextEditor*> editors;
+    int tableCount = 0;
     for (int i = 0; i < dialog.getNumChildComponents(); ++i)
     {
         if (auto* te = dynamic_cast<juce::TextEditor*> (dialog.getChildComponent (i)))
             editors.push_back (te);
+        if (dynamic_cast<juce::TableListBox*> (dialog.getChildComponent (i)) != nullptr)
+            ++tableCount;
     }
-    // Expect setupNotesEditor + includeFilterEditor + excludeFilterEditor
-    ASSERT_EQ (editors.size(), 3u);
+    // Expect only setupNotesEditor (Include/Exclude editors replaced by the articulation table)
+    ASSERT_EQ (editors.size(), 1u);
+    EXPECT_EQ (tableCount, 1);
 
     const juce::KeyPress cmdS ('s', juce::ModifierKeys::commandModifier, 's');
-    EXPECT_TRUE (dialog.keyPressed (cmdS, editors[1]));
+    EXPECT_TRUE (dialog.keyPressed (cmdS, editors[0]));
     EXPECT_EQ (dialog.getSession().needsPrepCount(), 2);
-
-    EXPECT_TRUE (dialog.keyPressed (cmdS, editors[2]));
-    EXPECT_EQ (dialog.getSession().needsPrepCount(), 1);
 }
 
 TEST (CaptureSprintSession, IgnoresCubaseDirectionsMapsInArtConductorAndPairedFolders)
@@ -1171,4 +1172,98 @@ TEST (CaptureSprintSession, BalancedAndCustomProfilesEmbedInPlanAndUpdateArticul
     EXPECT_EQ (afterDelete.profiles.count ("strings_cc"), 0u);
     EXPECT_EQ (afterDelete.instruments[0].samplingProfile, "full");
     EXPECT_TRUE (schemas::loadUserSamplingProfiles (userProfilesFile).empty());
+}
+
+TEST (CaptureSprintSession, ArticulationTableExactMeasureAndTypeOverrides)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+
+    const auto mapsDir  = tmp.child ("maps");
+    const auto outRoot  = tmp.child ("projects");
+    const auto planFile = tmp.child ("batch_plan.yaml");
+    mapsDir.createDirectory();
+
+    const std::string mapPlist = R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>Articulations</key>
+  <array>
+    <dict>
+      <key>ArticulationID</key><integer>1</integer>
+      <key>Name</key><string>Long</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>24</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>ArticulationID</key><integer>2</integer>
+      <key>Name</key><string>Long Unison</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>25</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+    <dict>
+      <key>ArticulationID</key><integer>3</integer>
+      <key>Name</key><string>Spiccato</string>
+      <key>Output</key>
+      <dict>
+        <key>Status</key><string>Note On</string>
+        <key>MB1</key><integer>26</integer>
+        <key>ValueLow</key><integer>100</integer>
+      </dict>
+    </dict>
+  </array>
+</dict>
+</plist>)xml";
+    mapsDir.getChildFile ("Strings.plist").replaceWithText (mapPlist);
+
+    project::CaptureSprintSession session;
+    std::string err;
+    ASSERT_TRUE (session.createFromExpressionMapsFolder (mapsDir, outRoot, "TestLib", planFile, err)) << err;
+
+    auto rows = session.currentArticulationRows();
+    ASSERT_EQ (rows.size(), 3u);
+    EXPECT_EQ (rows[0].name, "Long");
+    EXPECT_TRUE (rows[0].measure);
+    EXPECT_EQ (rows[1].name, "Long Unison");
+    EXPECT_TRUE (rows[1].measure);
+    EXPECT_EQ (rows[2].name, "Spiccato");
+    EXPECT_EQ (rows[2].type, schemas::ArticulationType::Short);
+    EXPECT_TRUE (rows[2].measure);
+
+    // Uncheck "Long" (must NOT accidentally exclude "Long Unison") and override "Spiccato" -> Legato.
+    rows[0].measure = false;
+    rows[2].type    = schemas::ArticulationType::Legato;
+    ASSERT_TRUE (session.setCurrentArticulationConfig (rows, err)) << err;
+
+    // Reload from disk and verify exact include/exclude + type override persisted.
+    const auto reloaded = schemas::loadBatchPlan (planFile);
+    ASSERT_EQ (reloaded.instruments.size(), 1u);
+    EXPECT_EQ (reloaded.instruments[0].articulationInclude, (std::vector<std::string> { "=Long Unison", "=Spiccato" }));
+    EXPECT_EQ (reloaded.instruments[0].articulationExclude, (std::vector<std::string> { "=Long" }));
+    ASSERT_EQ (reloaded.instruments[0].articulationTypeOverrides.count ("Spiccato"), 1u);
+    EXPECT_EQ (reloaded.instruments[0].articulationTypeOverrides.at ("Spiccato"), schemas::ArticulationType::Legato);
+
+    // Capture and verify only "Long Unison" and "Spiccato" (with type Legato) are imported.
+    const std::string payload = "STATE_BLOB";
+    juce::MemoryBlock state (payload.data(), payload.size());
+    ASSERT_TRUE (session.captureCurrent (makeSyntheticPluginDesc(), state, 48000, 512, err)) << err;
+
+    const auto projDir = outRoot.getChildFile ("strings");
+    const auto proj    = project::ProjectIO::load (projDir);
+    ASSERT_EQ (proj.articulationFiles().size(), 2u);
+    EXPECT_FALSE (projDir.getChildFile ("articulations/long.yaml").existsAsFile());
+    ASSERT_TRUE (projDir.getChildFile ("articulations/longunison.yaml").existsAsFile());
+    ASSERT_TRUE (projDir.getChildFile ("articulations/spiccato.yaml").existsAsFile());
+
+    const auto spic = io::YamlIO::load (projDir.getChildFile ("articulations/spiccato.yaml")).as<schemas::Articulation>();
+    EXPECT_EQ (spic.type, schemas::ArticulationType::Legato);
+    EXPECT_TRUE (spic.legato.has_value());
 }
