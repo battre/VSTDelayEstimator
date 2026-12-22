@@ -748,6 +748,13 @@ TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)
     EXPECT_EQ (classifyArticulationName ("Glissando Beds Major"), ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Octave Rips"),       ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Upbeats"),           ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Legato Playable Runs"), ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Long Playable Runs"),   ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Octave Runs Maj"),      ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Stabs Longer"),         ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Stabs Long"),           ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("FX Shepard Tones"),     ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Shephard Tone"),        ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Multiphonics Jet Whistle"), ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Drake Piano"),       ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Staccato Piano"),    ArticulationType::Short);
