@@ -655,13 +655,15 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
 
     // Explicit guard: "Col Leg" / "Col Legno", "Run"/"Runs" (including
     // "Legato Playable Runs" / "Long Playable Runs"), "Stab"/"Stabs"
-    // (including "Stabs Long"), and "Shepard"/"Shephard" tones are Short,
-    // NOT Legato or Sustain!
+    // (including "Stabs Long"), "Half-Note-down", "Cluster*", and
+    // "Shepard"/"Shephard" tones are Short, NOT Legato or Sustain!
     if (containsPhrase (normalized, "col leg")
         || containsPhrase (normalized, "col legno")
+        || containsPhrase (normalized, "half note down")
         || hasExactToken (tokens, "run")
         || hasExactToken (tokens, "runs")
         || hasTokenPrefix (tokens, "stab")
+        || hasTokenPrefix (tokens, "cluster")
         || hasTokenPrefix (tokens, "shepard")
         || hasTokenPrefix (tokens, "shephard"))
     {

@@ -755,6 +755,9 @@ TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)
     EXPECT_EQ (classifyArticulationName ("Stabs Long"),           ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("FX Shepard Tones"),     ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Shephard Tone"),        ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Half-Note-down"),       ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Half-Note-Down Cluster Tight"), ArticulationType::Short);
+    EXPECT_EQ (classifyArticulationName ("Fortepiano Cluster Wide"),      ArticulationType::Short);
     EXPECT_EQ (classifyArticulationName ("Multiphonics Jet Whistle"), ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Drake Piano"),       ArticulationType::Sustain);
     EXPECT_EQ (classifyArticulationName ("Staccato Piano"),    ArticulationType::Short);
