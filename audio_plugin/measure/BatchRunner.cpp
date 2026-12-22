@@ -146,6 +146,20 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
     return std::nullopt;
 }
 
+std::optional<double> selectLegatoAttackMetric (const schemas::Articulation& art,
+                                                const FeatureMetrics&        m)
+{
+    if (art.type != schemas::ArticulationType::Legato)
+        return std::nullopt;
+    const std::string kindName = (art.sustainOnset.has_value() && ! art.sustainOnset->kind.empty())
+                                     ? art.sustainOnset->kind
+                                     : std::string (schemas::kDefaultSustainOnsetDetector);
+    if (auto it = m.sustainOnsetByDetector.find (kindName);
+        it != m.sustainOnsetByDetector.end())
+        return it->second;
+    return std::nullopt;
+}
+
 std::string csvEscape (const std::string& field)
 {
     const bool needsQuotes = field.find_first_of (",\"\r\n") != std::string::npos;
@@ -477,6 +491,7 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
     }
 
     std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> samplesByKey;
+    std::unordered_map<std::string, std::vector<analysis::ArticulationSample>> attackSamplesByKey;
 
     for (const auto& cell : manifest.cells)
     {
@@ -499,20 +514,32 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
         if (metrics->peakDbfs.has_value() && *metrics->peakDbfs < schemas::kSilentCellFloorDbfs)
             continue;
 
-        const auto val = batch_detail::selectPrimaryMetric (artIt->second.art, *metrics);
-        if (! val.has_value())
-            continue;
+        if (const auto val = batch_detail::selectPrimaryMetric (artIt->second.art, *metrics);
+            val.has_value())
+        {
+            analysis::ArticulationSample sample;
+            sample.velocity                  = parsed->velocity;
+            sample.ms                        = *val;
+            sample.midiNote                  = parsed->note;
+            sample.startMidiNote             = parsed->startNote;
+            sample.cc1                       = parsed->cc1;
+            sample.cc11                      = parsed->cc11;
+            sample.postAttackPitchConfidence = metrics->postAttackPitchConfidence;
+            sample.timeToSilenceMs           = metrics->timeToSilenceMs;
+            samplesByKey[parsed->articulationKey].push_back (sample);
+        }
 
-        analysis::ArticulationSample sample;
-        sample.velocity      = parsed->velocity;
-        sample.ms            = *val;
-        sample.midiNote      = parsed->note;
-        sample.startMidiNote = parsed->startNote;
-        sample.cc1                       = parsed->cc1;
-        sample.cc11                      = parsed->cc11;
-        sample.postAttackPitchConfidence = metrics->postAttackPitchConfidence;
-        sample.timeToSilenceMs           = metrics->timeToSilenceMs;
-        samplesByKey[parsed->articulationKey].push_back (sample);
+        if (const auto atkVal = batch_detail::selectLegatoAttackMetric (artIt->second.art, *metrics);
+            atkVal.has_value())
+        {
+            analysis::ArticulationSample atkSample;
+            atkSample.velocity      = parsed->velocity;
+            atkSample.ms            = *atkVal;
+            atkSample.midiNote      = parsed->startNote.value_or (parsed->note);
+            atkSample.cc1           = parsed->cc1;
+            atkSample.cc11          = parsed->cc11;
+            attackSamplesByKey[parsed->articulationKey].push_back (atkSample);
+        }
     }
 
     for (const auto& key : orderedKeys)
@@ -541,6 +568,25 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
                 catch (...)
                 {
                     // Non-fatal: keep the recommendation in the batch sheet
+                }
+            }
+        }
+
+        if (const auto itAtk = attackSamplesByKey.find (key);
+            itAtk != attackSamplesByKey.end() && ! itAtk->second.empty())
+        {
+            const auto atkAgg = analysis::aggregateArticulationSamples (itAtk->second);
+            const auto atkRec = analysis::computeRecommendation (
+                atkAgg, {}, schemas::ArticulationType::Sustain);
+            if (atkAgg.totalN > 0)
+            {
+                try
+                {
+                    analysis::writeBackAttackRecommendation (entry.file, atkRec);
+                }
+                catch (...)
+                {
+                    // Non-fatal
                 }
             }
         }

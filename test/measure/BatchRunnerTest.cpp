@@ -270,6 +270,60 @@ TEST (BatchRunner, AnalyzeRunForProjectComputesAndWritesBackRecommendations)
     EXPECT_EQ   (reloaded.recommendedTrackDelayMsByVelocity.at (110), -30);
 }
 
+TEST (BatchRunner, AnalyzeRunForProjectWritesBackLegatoAttackRecommendation)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    ScopedTempDir tmp;
+    const auto projDir = tmp.root().getChildFile ("legato_proj");
+    auto proj = project::ProjectScaffold::create (projDir, "Legato Test");
+
+    schemas::Articulation art;
+    art.name = "Performance Legato";
+    art.type = schemas::ArticulationType::Legato;
+    const auto legFile = projDir.getChildFile ("articulations/performance_legato.yaml");
+    io::YamlIO::saveAtomic (legFile, YAML::convert<schemas::Articulation>::encode (art));
+    proj.refresh();
+
+    const auto runDir  = projDir.getChildFile ("runs/2026-12-22");
+    const auto featDir = runDir.getChildFile ("features");
+    featDir.createDirectory();
+
+    schemas::Manifest manifest;
+    auto addCell = [&] (const std::string& cellId, double attackMs, double transitionMs)
+    {
+        const auto relFeat = "features/" + cellId + ".yaml";
+        YAML::Node feat;
+        feat["metrics"]["peak_dbfs"] = -12.0;
+        feat["metrics"]["sustain_onset_ms"][schemas::kDefaultSustainOnsetDetector] = attackMs;
+        feat["metrics"]["legato_onset_ms"][schemas::kDefaultLegatoOnsetDetector]   = transitionMs;
+        io::YamlIO::saveAtomic (runDir.getChildFile (relFeat), feat);
+
+        schemas::ManifestCell mc;
+        mc.cellId       = cellId;
+        mc.featuresPath = relFeat;
+        mc.status       = schemas::CellStatus::Done;
+        manifest.cells.push_back (mc);
+    };
+
+    addCell ("performancelegato__n62from60_up__v80__r0", 120.0, 160.0);
+    addCell ("performancelegato__n64from62_up__v80__r0", 130.0, 168.0);
+
+    io::YamlIO::saveAtomic (runDir.getChildFile ("manifest.yaml"),
+                            YAML::convert<schemas::Manifest>::encode (manifest));
+
+    const auto artResults = analyzeRunForProject (proj, runDir);
+    ASSERT_EQ (artResults.size(), 1u);
+    EXPECT_EQ (artResults[0].recommendedDelayMs, -164);
+
+    const auto reloaded = io::YamlIO::load (legFile).as<schemas::Articulation>();
+    ASSERT_TRUE (reloaded.recommendedTrackDelayMs.has_value());
+    EXPECT_EQ   (*reloaded.recommendedTrackDelayMs, -164);
+    ASSERT_TRUE (reloaded.recommendedAttackDelayMs.has_value());
+    EXPECT_EQ   (*reloaded.recommendedAttackDelayMs, -125);
+}
+
 TEST (BatchRunner, GracefulContinuationOnErrorsAndMuteRestore)
 {
     using namespace vstdelayest;
