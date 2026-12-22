@@ -60,10 +60,10 @@ struct Fingerprint
 {
     /** RMS envelope of the first @c compareWindowMs (10 ms hops). */
     std::vector<float> envelope;
-    /** Magnitude spectrum of the first FFT-frame's worth of post-note-on
-     *  audio.  Empty → spectrum check is skipped (lets simple unit tests
-     *  drive the strike / cyclic / random logic without synthesising
-     *  full spectra). */
+    /** Magnitude spectrum of an FFT-frame's worth of audio anchored around
+     *  the hit's peak inside @c compareWindowMs.  Empty → spectrum check is
+     *  skipped (lets simple unit tests drive the strike / cyclic / random
+     *  logic without synthesising full spectra). */
     std::vector<float> spectrum;
 };
 
@@ -112,7 +112,7 @@ struct Options
     int   blockSize            { 64 };
     int   noteHoldMs           { 100 };
     int   tailMs               { 900 };
-    int   compareWindowMs      { 200 };
+    int   compareWindowMs      { 400 };
     /** Discarded warmup hit(s) rendered before collecting fingerprints so
      *  the articulation prefix settles and concert-hall reverb tails reach a
      *  consistent floor across all compared hits (prevents dry hit 0 from

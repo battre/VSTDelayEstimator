@@ -585,6 +585,33 @@ TEST (RoundRobinCheck, JitteredIdenticalHitsRecognisedAsSingleRR)
     mgr.unloadPlugin (id);
 }
 
+TEST (RoundRobinCheck, DelayedOnsetDetectsDistinctCyclicRRs)
+{
+    using namespace vstdelayest;
+    hosting::HostedPluginManager mgr;
+
+    // 4 distinct RR timbres sharing an identical envelope shape, delayed by
+    // 140 ms (6720 samples @ 48 kHz) after note-on (like Audio Imperia Areia
+    // Pizzicato).  Requires peak-anchored FFT and >200 ms compare window.
+    constexpr int kOnsetDelaySamples = 6720;
+    const std::vector<MockHitSpec> specs {
+        MockHitSpec { /*freqHz*/ 330.0,  0.0, 0.0, 10.0, 45.0, kOnsetDelaySamples },
+        MockHitSpec { /*freqHz*/ 440.0,  0.5, 0.0, 10.0, 45.0, kOnsetDelaySamples },
+        MockHitSpec { /*freqHz*/ 554.37, 0.0, 0.5, 10.0, 45.0, kOnsetDelaySamples },
+        MockHitSpec { /*freqHz*/ 659.25, 0.4, 0.4, 10.0, 45.0, kOnsetDelaySamples },
+    };
+    const auto id = loadMockRrPlugin (mgr, /*numOutputs*/ 2, /*pdcSamples*/ 0, specs);
+    ASSERT_NE (id, 0u);
+
+    const auto r = check::RoundRobinCheck::run (mgr, id, makeSustain (60, 60, 1), 60, 100);
+    EXPECT_EQ (r.variantCount,         4);
+    EXPECT_EQ (r.ordering,             check::RoundRobinCheck::Ordering::Cyclic);
+    EXPECT_EQ (r.suggestedRepetitions, 4);
+    EXPECT_EQ (r.verdict,              check::RoundRobinCheck::Verdict::Partial);
+
+    mgr.unloadPlugin (id);
+}
+
 // ── MetronomeCheck always-on ─────────────────────────────────────────────────
 
 TEST (MetronomeCheck, RejectsNonPositiveBpm)

@@ -265,9 +265,30 @@ Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
     const auto stereoHit = measure::sliceMainStereoBus (audio, sliceStart, sliceLen);
     const int  hopSamples = std::max (1, measure::msToSamples (10, opts.sampleRate));
 
+    // Anchor the FFT window around the actual peak inside stereoHit so
+    // high-onset-latency libraries (e.g. 125–250 ms pre-roll) inspect the
+    // real note transient rather than pre-roll silence or prior reverb tail.
+    const int nSamp = stereoHit.getNumSamples();
+    const int nCh   = stereoHit.getNumChannels();
+    int   peakSample = 0;
+    float peakAbs    = 0.0f;
+    for (int i = 0; i < nSamp; ++i)
+    {
+        float v = 0.0f;
+        for (int ch = 0; ch < nCh; ++ch)
+            v += std::abs (stereoHit.getReadPointer (ch)[i]);
+        if (v > peakAbs)
+        {
+            peakAbs    = v;
+            peakSample = i;
+        }
+    }
+    const int maxFftStart = std::max (0, nSamp - opts.spectrumFftSize);
+    const int fftStart    = std::clamp (peakSample - opts.spectrumFftSize / 4, 0, maxFftStart);
+
     Fingerprint fp;
-    fp.envelope = envelopeOf (stereoHit, 0, stereoHit.getNumSamples(), hopSamples);
-    fp.spectrum = magnitudeSpectrumOf (stereoHit, 0, stereoHit.getNumSamples(),
+    fp.envelope = envelopeOf (stereoHit, 0, nSamp, hopSamples);
+    fp.spectrum = magnitudeSpectrumOf (stereoHit, fftStart, nSamp - fftStart,
                                        opts.spectrumFftSize);
     return fp;
 }
