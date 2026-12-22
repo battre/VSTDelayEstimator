@@ -437,6 +437,22 @@ plugin DLL cannot crash the main app.  The worker dispatches the actual
 `findAllTypesForFile` call to its message thread, which is required for
 Cocoa-touching plugins.
 
+## Choosing an articulation type
+
+Each articulation is measured with one of four strategies, which differ in
+both **how the MIDI note is played** and **how the onset is detected**:
+
+| Type | MIDI hold | Default detector | Needs steady pitch? | Needs steady loudness plateau? | Best used for |
+|------|-----------|------------------|---------------------|--------------------------------|---------------|
+| **Short** | 100 ms (+1 s tail) | `rms_derivative` (steepest energy rise) | No | No | Staccato, spiccato, pizzicato, marcato, stabs (including *Stabs Long*), upbeats, half-note-down, clusters, rips, playable runs, and one-shot swells / crescendos / glissandi / Shepard tones. |
+| **Sustain** | 3,000 ms (+0.6 s rel) | `perceptual_attack_time` (attack into steady body) | No *(YIN is info-only)* | Yes | Longs, sustains, sustained chords (*Chords Major/Minor/Open*), tremolos, trills (1-note), harmonics, piano, organ, and **note-off-gated** swells/crescendos that cut off if released after 100 ms. |
+| **Legato** | 2-note overlap (50 ms) | `harmonic_energy_balance` (YIN pitch transition) | Yes | No | Monophonic 2-note slurred / bowed / portamento / glissando transitions. |
+| **Trill** | 2-note simultaneous hold | `perceptual_attack_time` | No | Yes | Libraries that require holding two keys (e.g., C + D) simultaneously to trigger a trill (auto-detected during range probing). |
+
+**Practical tips:**
+- **Sustained chords** work cleanly as **Sustain** because `perceptual_attack_time` tracks the amplitude envelope rather than a single monophonic pitch.
+- **Sweeping or non-plateau gestures** (crescendos, swells, glissandi, runs, clusters, rips, Shepard tones) have no flat sustain plateau and/or no steady pitch, so **Short** is preferred — unless the library gates the sample on Note-Off after 100 ms (visible as silent cells in *Needs Attention*), in which case switch that articulation to **Sustain**.
+
 ## Onset detectors for short articulations
 
 Short articulations (staccato, pizzicato, percussive hits) are measured

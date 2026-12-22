@@ -1146,6 +1146,13 @@ private:
             combo.addItem ("Sustain", 2);
             combo.addItem ("Legato",  3);
             combo.addItem ("Trill",   4);
+            combo.setTooltip (app::utf8 (
+                u8"Short: 100 ms hold, RMS-derivative onset (no plateau or steady pitch needed — "
+                u8"staccato, marcato, stabs, runs, clusters, rips, one-shot swells/crescendos/glissandi).\n"
+                u8"Sustain: 3000 ms hold, perceptual attack into steady plateau — "
+                u8"longs, sustained chords, tremolos, piano, or note-off-gated swells.\n"
+                u8"Legato: 2-note overlapping transition using YIN pitch tracking (monophonic pitch transition).\n"
+                u8"Trill: 2-note simultaneous hold for libraries requiring two keys to trigger a trill."));
             combo.onChange = [this]
             {
                 if (! updating)

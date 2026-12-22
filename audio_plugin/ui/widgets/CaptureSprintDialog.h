@@ -177,6 +177,7 @@ private:
     juce::TextButton                        closeButton   { "Close" };
 
     std::unique_ptr<juce::FileChooser>      fileChooser;
+    juce::TooltipWindow                     tooltipWindow { this, 400 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CaptureSprintDialog)
 };
