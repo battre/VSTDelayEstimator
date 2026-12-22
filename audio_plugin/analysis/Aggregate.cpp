@@ -32,12 +32,15 @@ namespace aggregate_detail
 constexpr int    kMinOutlierSampleCount    = 4;
 constexpr double kModifiedZScale           = 0.6745;
 constexpr double kModifiedZThreshold       = 3.5;
-/** Floor strictly above 1 STFT hop (256 smp / 48 kHz = 5.333 ms) so single-hop
- *  quantization jitter is never flagged as an outlier. */
-constexpr double kMinOutlierDeviationMs    = 6.0;
+/** Minimum absolute deviation from the raw median before any sample can be
+ *  flagged as an outlier (across MAD, Tukey IQR, and zero-dispersion paths).
+ *  Prevents ultra-tight quantized/percussive clusters (e.g. MAD = 1 ms on
+ *  Bartok pizzicato) from over-filtering normal ±7–14 ms timing variation
+ *  while remaining monotonic with the zero-dispersion threshold. */
+constexpr double kMinOutlierDeviationMs    = 15.0;
 /** Zero-dispersion fallback (MAD == 0 && IQR == 0): only flag genuine glitches
  *  (>= ~3 STFT hops away) so quantized distributions preserve their true SD/IQR. */
-constexpr double kZeroDispersionOutlierMs  = 15.0;
+constexpr double kZeroDispersionOutlierMs  = kMinOutlierDeviationMs;
 constexpr int    kLowSampleCountThreshold = 5;
 constexpr double kWideCiThresholdMs       = 15.0;
 constexpr int    kExactBinomialMaxN              = 60;
@@ -133,11 +136,11 @@ struct RobustStats
  *
  *  Outlier policy:
  *  - Never rejects outliers when n < 4.
- *  - Never rejects a point within +/- 5 ms of the raw median (prevents
+ *  - Never rejects a point within +/- 15 ms of the raw median (prevents
  *    over-filtering tight / quantized clusters).
  *  - Primary rule when MAD > 0: Modified Z-score |0.6745 * (x - med) / MAD| > 3.5.
  *  - Fallback when MAD == 0 and IQR > 0: Tukey 1.5 * IQR fences.
- *  - Fallback when MAD == 0 and IQR == 0: |x - med| > 5.0 ms. */
+ *  - Fallback when MAD == 0 and IQR == 0: |x - med| > 15.0 ms. */
 RobustStats computeRobustStats (std::vector<double> values)
 {
     std::erase_if (values, [] (double v) { return ! std::isfinite (v); });

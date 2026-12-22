@@ -314,7 +314,7 @@ TEST (Aggregate, TightClustersSmallNAndBimodalDataAreNotOverFiltered)
 {
     using namespace vstdelayest::analysis;
 
-    // Tight cluster with tiny MAD (0.1 ms) and one point 1.4 ms away (within +/-5 ms).
+    // Tight cluster with tiny MAD (0.1 ms) and one point 1.4 ms away (within +/-15 ms).
     {
         const std::vector<std::pair<int, double>> tight {
             { 80, 38.0 }, { 80, 38.1 }, { 80, 38.2 }, { 80, 38.1 },
@@ -323,6 +323,21 @@ TEST (Aggregate, TightClustersSmallNAndBimodalDataAreNotOverFiltered)
         const auto agg = aggregateArticulation (tight);
         EXPECT_EQ (agg.overallOutlierCount, 0);
         EXPECT_EQ (agg.overallInlierCount,  8);
+    }
+
+    // Ultra-tight percussive cluster (MAD = 1 ms, like Bartok pizzicato):
+    // normal +/-10 ms hits stay inliers; only genuine >15 ms glitches are flagged.
+    {
+        const std::vector<std::pair<int, double>> bartok {
+            { 80, 125.5 }, { 80, 125.5 }, { 80, 125.5 }, { 80, 126.5 },
+            { 80, 126.5 }, { 80, 126.5 }, { 80, 118.5 }, { 80, 136.5 },
+            { 80, 193.5 }
+        };
+        const auto agg = aggregateArticulation (bartok);
+        EXPECT_EQ   (agg.overallOutlierCount, 1);
+        ASSERT_EQ   (agg.overallOutlierValues.size(), 1u);
+        EXPECT_NEAR (agg.overallOutlierValues[0], 193.5, 1e-9);
+        EXPECT_EQ   (agg.overallInlierCount,  8);
     }
 
     // Small bucket (n = 3 < 4): never rejects outliers.

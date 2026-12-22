@@ -56,7 +56,7 @@ struct AxisSpreadWarning
  *
  *  Summary statistics (`medianMs`, `q1Ms`, `q3Ms`, `ci95LowMs`, `ci95HighMs`)
  *  are computed from the inliers after MAD Modified Z-score / Tukey IQR
- *  outlier filtering (only applied when `n >= 4` and deviation exceeds 5 ms).
+ *  outlier filtering (only applied when `n >= 4` and deviation exceeds 15 ms).
  *  `n` is the total valid sample count (`inlierCount + outlierCount`). */
 struct VelocityBucket
 {
