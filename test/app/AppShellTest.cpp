@@ -388,3 +388,99 @@ TEST (AppShell, SwitchProjectCloseProjectAndEditorNoOpsAreSafe)
     EXPECT_EQ    (shell.getProject(), nullptr);
     EXPECT_FALSE (shell.isPluginEditorOpen());
 }
+
+namespace
+{
+class DummyPluginInstance final : public juce::AudioPluginInstance
+{
+public:
+    DummyPluginInstance()
+        : juce::AudioPluginInstance (BusesProperties()
+                                         .withOutput ("Output", juce::AudioChannelSet::stereo(), true))
+    {}
+    const juce::String getName() const override { return "CrashySynth"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override { b.clear(); }
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return true; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+    void fillInPluginDescription (juce::PluginDescription& d) const override
+    {
+        d.name             = "CrashySynth";
+        d.pluginFormatName = "DummyCrashFormat";
+        d.fileOrIdentifier = "dummy://crashy";
+        d.numInputChannels = 0;
+        d.numOutputChannels = 2;
+    }
+};
+
+class DummyCrashFormat final : public juce::AudioPluginFormat
+{
+public:
+    juce::String getName() const override { return "DummyCrashFormat"; }
+    bool fileMightContainThisPluginType (const juce::String& s) override { return s.startsWith ("dummy://"); }
+    juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+    bool canScanForPlugins() const override { return false; }
+    bool isTrivialToScan() const override { return true; }
+    void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+    bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+    juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+    bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+    juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+    void createPluginInstance (const juce::PluginDescription&,
+                               double, int,
+                               PluginCreationCallback cb) override
+    {
+        cb (std::make_unique<DummyPluginInstance>(), {});
+    }
+    bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override
+    {
+        return false;
+    }
+};
+}  // namespace
+
+TEST (AppShell, CrashBannerAppearsOnMarkCrashedAndClearsOnUnload)
+{
+    ScopedTempDir tmp;
+    vstdelayest::hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<DummyCrashFormat>());
+    mgr.prepareToPlay (48'000.0, 256);
+
+    vstdelayest::app::AppShell shell (mgr);
+    shell.setBounds (0, 0, 1000, 700);
+    ASSERT_TRUE (shell.createProject (tmp.root().getChildFile ("crash_proj"), "Crash Proj"));
+
+    EXPECT_FALSE (shell.isCrashBannerVisible());
+
+    juce::PluginDescription desc;
+    desc.name             = "CrashySynth";
+    desc.pluginFormatName = "DummyCrashFormat";
+    desc.fileOrIdentifier = "dummy://crashy";
+    desc.numOutputChannels = 2;
+
+    const auto id = mgr.loadPlugin (desc);
+    ASSERT_NE (id, 0u);
+    shell.refreshCrashBanner();
+    EXPECT_FALSE (shell.isCrashBannerVisible());
+
+    mgr.markCrashed (id);
+    shell.refreshCrashBanner();
+    EXPECT_TRUE (shell.isCrashBannerVisible());
+    EXPECT_TRUE (shell.getCrashBannerMessage().contains ("CrashySynth"));
+    EXPECT_TRUE (shell.getCrashBannerMessage().containsIgnoreCase ("crashed"));
+
+    mgr.unloadPlugin (id);
+    shell.refreshCrashBanner();
+    EXPECT_FALSE (shell.isCrashBannerVisible());
+}

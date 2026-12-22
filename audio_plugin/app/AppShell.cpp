@@ -356,6 +356,72 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LoadingOverlay)
 };
 
+class AppShell::CrashBanner final : public juce::Component
+{
+public:
+    static constexpr int kHeight = 44;
+
+    CrashBanner()
+    {
+        messageLabel.setColour (juce::Label::textColourId, theme::text());
+        messageLabel.setFont (juce::FontOptions (12.5f, juce::Font::bold));
+        messageLabel.setJustificationType (juce::Justification::centredLeft);
+        addAndMakeVisible (messageLabel);
+
+        reloadButton.setTooltip ("Unload the crashed plugin instance and reload it from the project.");
+        reloadButton.onClick = [this] { if (onReload) onReload(); };
+        addAndMakeVisible (reloadButton);
+
+        configureButton.setTooltip ("Jump to the Configure page to pick or reload a plugin.");
+        configureButton.onClick = [this] { if (onConfigure) onConfigure(); };
+        addAndMakeVisible (configureButton);
+    }
+
+    std::function<void()> onReload;
+    std::function<void()> onConfigure;
+
+    void setState (const juce::String& message, bool canReload, bool canConfigure)
+    {
+        messageLabel.setText (message, juce::dontSendNotification);
+        reloadButton.setVisible (canReload);
+        configureButton.setVisible (canConfigure);
+        resized();
+        repaint();
+    }
+
+    [[nodiscard]] juce::String getMessage() const { return messageLabel.getText(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (theme::danger().withAlpha (0.20f));
+        g.setColour (theme::danger());
+        g.fillRect (0, getHeight() - 1, getWidth(), 1);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12, 8);
+        if (configureButton.isVisible())
+        {
+            configureButton.setBounds (r.removeFromRight (104));
+            r.removeFromRight (8);
+        }
+        if (reloadButton.isVisible())
+        {
+            reloadButton.setBounds (r.removeFromRight (116));
+            r.removeFromRight (12);
+        }
+        messageLabel.setBounds (r);
+    }
+
+private:
+    juce::Label      messageLabel;
+    juce::TextButton reloadButton    { "Reload plugin" };
+    juce::TextButton configureButton { "Configure..." };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CrashBanner)
+};
+
 AppShell::AppShell (hosting::HostedPluginManager& m,
                        audition::AuditionEngine*    engine)
     : manager (m), auditionEngine (engine)
@@ -399,10 +465,19 @@ AppShell::AppShell (hosting::HostedPluginManager& m,
 
     loadingOverlay = std::make_unique<LoadingOverlay>();
     addChildComponent (*loadingOverlay);
+
+    crashBanner = std::make_unique<CrashBanner>();
+    crashBanner->onReload    = [this] { reloadCrashedPlugins(); };
+    crashBanner->onConfigure = [this] { navigateTo (Step::Configure); };
+    addChildComponent (*crashBanner);
+
+    manager.addChangeListener (this);
+    refreshCrashBanner();
 }
 
 AppShell::~AppShell()
 {
+    manager.removeChangeListener (this);
     closePluginEditor();
     clearPages();
 }
@@ -1003,12 +1078,88 @@ void AppShell::paint (juce::Graphics& g)
     g.fillAll (theme::bg());
 }
 
+bool AppShell::isCrashBannerVisible() const noexcept
+{
+    return crashBanner != nullptr && crashBanner->isVisible();
+}
+
+juce::String AppShell::getCrashBannerMessage() const
+{
+    return crashBanner != nullptr ? crashBanner->getMessage() : juce::String{};
+}
+
+void AppShell::refreshCrashBanner()
+{
+    if (crashBanner == nullptr)
+        return;
+
+    juce::StringArray crashedNames;
+    for (const auto id : manager.getPluginIds())
+    {
+        if (const auto* d = manager.getPluginData (id); d != nullptr && d->hasCrashed)
+        {
+            const auto name = d->description.name.isNotEmpty()
+                                  ? d->description.name
+                                  : juce::String ("Hosted plugin");
+            crashedNames.add (name);
+        }
+    }
+
+    const bool shouldShow = ! crashedNames.isEmpty();
+    const bool wasVisible = crashBanner->isVisible();
+
+    if (shouldShow)
+    {
+        const auto names = crashedNames.joinIntoString (", ");
+        const auto msg = names
+            + " crashed and was isolated. Reload the plugin or switch to Configure.";
+        const bool canReload    = project.has_value() && project->hasPlugin();
+        const bool canConfigure = project.has_value();
+        crashBanner->setState (msg, canReload, canConfigure);
+        crashBanner->setVisible (true);
+    }
+    else
+    {
+        crashBanner->setVisible (false);
+    }
+
+    if (wasVisible != shouldShow)
+        resized();
+}
+
+void AppShell::changeListenerCallback (juce::ChangeBroadcaster* source)
+{
+    if (source != &manager)
+        return;
+    refreshCrashBanner();
+    if (project.has_value())
+        refreshSidebar();
+}
+
+void AppShell::reloadCrashedPlugins()
+{
+    closePluginEditor();
+    for (const auto id : manager.getPluginIds())
+    {
+        if (const auto* d = manager.getPluginData (id); d != nullptr && d->hasCrashed)
+            manager.unloadPlugin (id);
+    }
+    refreshCrashBanner();
+    if (project.has_value() && project->hasPlugin())
+        ensurePluginLoaded();
+    refreshCrashBanner();
+}
+
 void AppShell::resized()
 {
     auto bounds = getLocalBounds();
     if (sidebar.isVisible())
     {
         sidebar.setBounds (bounds.removeFromLeft (ui::shell::SidebarComponent::kPreferredWidth));
+    }
+    if (crashBanner != nullptr && crashBanner->isVisible())
+    {
+        crashBanner->setBounds (bounds.removeFromTop (CrashBanner::kHeight));
     }
     if (visiblePage != nullptr)
         visiblePage->setBounds (bounds);

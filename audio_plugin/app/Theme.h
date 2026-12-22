@@ -34,6 +34,7 @@ inline constexpr juce::uint32 kTextDim          = 0xff9aa0ad;
 inline constexpr juce::uint32 kAccent           = 0xff5cb6ff;  // active step + buttons
 inline constexpr juce::uint32 kSuccess          = 0xff7ddc8d;  // step done
 inline constexpr juce::uint32 kPending          = 0xff5d6473;  // step pending
+inline constexpr juce::uint32 kDanger           = 0xffe05d5d;  // crash / error banner
 
 inline juce::Colour bg()         noexcept { return juce::Colour (kBackground);  }
 inline juce::Colour surface()    noexcept { return juce::Colour (kSurface);     }
@@ -44,5 +45,6 @@ inline juce::Colour textDim()    noexcept { return juce::Colour (kTextDim);     
 inline juce::Colour accent()     noexcept { return juce::Colour (kAccent);      }
 inline juce::Colour success()    noexcept { return juce::Colour (kSuccess);     }
 inline juce::Colour pending()    noexcept { return juce::Colour (kPending);     }
+inline juce::Colour danger()     noexcept { return juce::Colour (kDanger);      }
 
 }  // namespace vstdelayest::theme

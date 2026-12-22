@@ -46,7 +46,8 @@ namespace vstdelayest::app
  *  instance, not the UI.
  *
  *  Threading: message thread only. */
-class AppShell final : public juce::Component
+class AppShell final : public juce::Component,
+                       private juce::ChangeListener
 {
 public:
     AppShell (hosting::HostedPluginManager& manager,
@@ -130,10 +131,20 @@ public:
     /** Replace the cached page for @a step. */
     void setStepPage (Step step, std::unique_ptr<juce::Component> page);
 
+    /** True when the crash-isolation warning banner is currently shown. */
+    [[nodiscard]] bool         isCrashBannerVisible()  const noexcept;
+    [[nodiscard]] juce::String getCrashBannerMessage() const;
+
+    /** Re-sync the crash banner from `manager` (called automatically on
+     *  `HostedPluginManager` change notifications). */
+    void refreshCrashBanner();
+
     void resized() override;
     void paint   (juce::Graphics& g) override;
 
 private:
+    void changeListenerCallback (juce::ChangeBroadcaster* source) override;
+    void reloadCrashedPlugins();
     void confirmLeaveCurrentPage (std::function<void()> onProceed);
     void handleCloneForNextPatchClicked();
     void handleSwitchProjectClicked (const juce::File& dir);
@@ -156,10 +167,12 @@ private:
     std::array<std::unique_ptr<juce::Component>, 7>  stepPages;
 
     class LoadingOverlay;
+    class CrashBanner;
 
     ui::shell::SidebarComponent     sidebar;
     juce::Component*                visiblePage     { nullptr };
     std::unique_ptr<LoadingOverlay> loadingOverlay;
+    std::unique_ptr<CrashBanner>    crashBanner;
     bool                            restoringPlugin { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AppShell)
