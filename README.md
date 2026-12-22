@@ -117,14 +117,21 @@ GUI's **Capture Sprint**:
   generating a top-level `index.html`:
 
   ```bash
+  # Export one or more batch directories (incremental; keeps existing exports):
   python3 scripts/export_html_reports.py -o ./exported-reports \
     /path/to/batch-1 /path/to/batch-2
+
+  # Rebuild index.html after dropping in another user's exported HTML folder:
+  python3 scripts/export_html_reports.py -o ./exported-reports
   ```
 
-  Optional flags: `--clean` (wipe output folder first), `--all-runs` (include
-  older unlinked run reports), `--no-index` (skip `index.html`), and
-  `--keep-paths` (copy HTML verbatim without stripping local path prefixes).
-  Requires only Python 3's standard library.
+  `index.html` is always built by scanning all exported report folders present
+  in `-o`, extracting library names and instrument/articulation counts directly
+  from the HTML files (no samples or YAML required). Optional flags: `--clean`
+  (wipe output folder first), `--all-runs` (include older unlinked run
+  reports), `--no-index` (skip `index.html`), and `--keep-paths` (copy HTML
+  verbatim without stripping local path prefixes). Requires only Python 3's
+  standard library.
 - **Cleaning up partial or outdated runs (`scripts/cleanup_runs.py`)** —
   scans one or more batch or project directories, identifies the active run
   referenced by `master_report.html` / `batch_plan.yaml` / `latest_summary.yaml`,
