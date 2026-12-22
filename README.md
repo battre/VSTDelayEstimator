@@ -22,10 +22,11 @@ The app drives you through seven steps:
 2. **Articulations** — describe each articulation: keyswitch prefix, playable
    range, type (short / sustain / legato).
 3. **Checks** — sanity-check the patch with a metronome, an adaptive
-   round-robin probe (renders up to 12 hits, stops after 3 strikes,
-   reports `count` + `cyclic / random / inconclusive` ordering — written
-   to a `round_robin:` block in the articulation YAML), and a
-   prefix-silence detection.
+   round-robin probe (sends the keyswitch prefix once before the first hit
+   so plugins that reset RRs on keyswitch—such as SINE Player—advance
+   naturally, renders up to 12 hits, stops after 4 strikes, and writes
+   `count` + `cyclic / random / inconclusive` ordering to a `round_robin:`
+   block in the articulation YAML), and a prefix-silence detection.
 4. **Plan** — define a measurement plan (which articulations × which
    velocities × how many repetitions).
 5. **Measure** — render every cell of the plan offline through the hosted
@@ -451,7 +452,7 @@ both **how the MIDI note is played** and **how the onset is detected**:
 
 **Practical tips:**
 - **Sustained chords** work cleanly as **Sustain** because `perceptual_attack_time` tracks the amplitude envelope rather than a single monophonic pitch.
-- **Sweeping or non-plateau gestures** (crescendos, swells, glissandi, runs, clusters, rips, Shepard tones) have no flat sustain plateau and/or no steady pitch, so **Short** is preferred — unless the library gates the sample on Note-Off after 100 ms (visible as silent cells in *Needs Attention*), in which case switch that articulation to **Sustain**.
+- **Sweeping or non-plateau gestures** (crescendos, swells, glissandi, runs, clusters, rips, Shepard tones) have no flat sustain plateau and/or no steady pitch, so **Short** is preferred: `Sustain`'s `perceptual_attack_time` tracks the loudness *climax* (which on a slow crescendo or swell can be 500–900 ms after the MIDI note), whereas `Short`'s `rms_derivative` tracks the initial rise where the sound begins to speak. Only switch a crescendo/swell to **Sustain** if the library gates the sample on Note-Off after 100 ms (visible as silent cells in *Needs Attention*), or uncheck slow swells/FX in Capture Sprint if you don't need negative track delays for them.
 
 ## Onset detectors for short articulations
 
