@@ -421,8 +421,9 @@ void ConfigurePage::updateStatus()
 
             loadedNameLabel.setText (configuredName + " (not loaded)", juce::dontSendNotification);
             loadedDetailLabel.setText (
-                project.hasPatch() ? "Saved patch on disk — click Open Plugin Editor to load."
-                                   : "Configured in project — click Open Plugin Editor to initialize.",
+                project.hasPatch()
+                    ? app::utf8 (u8"Saved patch on disk — click Open Plugin Editor to load.")
+                    : app::utf8 (u8"Configured in project — click Open Plugin Editor to initialize."),
                 juce::dontSendNotification);
             hintLabel.setText (app::utf8 (u8"→ Click Open Plugin Editor below, or double-click a plugin on the left."),
                                 juce::dontSendNotification);
@@ -431,8 +432,9 @@ void ConfigurePage::updateStatus()
         {
             loadedNameLabel.setText ("(none)", juce::dontSendNotification);
             loadedDetailLabel.setText (
-                project.hasPatch() ? "Saved patch on disk — pick a plugin to load it."
-                                   : juce::String(),
+                project.hasPatch()
+                    ? app::utf8 (u8"Saved patch on disk — pick a plugin to load it.")
+                    : juce::String(),
                 juce::dontSendNotification);
             hintLabel.setText (app::utf8 (u8"→ Double-click an entry on the left to load a fresh instance."),
                                 juce::dontSendNotification);
