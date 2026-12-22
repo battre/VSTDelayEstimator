@@ -362,6 +362,222 @@ TEST (AuditionPage, LegatoSeedsAndSavesDualAttackAndTransitionDelays)
     EXPECT_EQ (reloaded.chosenTrackDelayMs.value_or (0),  -240);
 }
 
+TEST (AuditionPage, ManualAnchorButtonAveragesRegularAndLegatoAnchors)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "ManualAnchorAudition");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+    {
+        schemas::Articulation a;
+        a.name = "01_Spiccato";
+        a.type = schemas::ArticulationType::Short;
+        a.recommendedTrackDelayMs = -42;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("01_spiccato.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+    {
+        schemas::Articulation a;
+        a.name = "02_Sustain";
+        a.type = schemas::ArticulationType::Sustain;
+        a.recommendedTrackDelayMs = -65;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("02_sustain.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+    {
+        schemas::Articulation a;
+        a.name = "03_Legato";
+        a.type = schemas::ArticulationType::Legato;
+        schemas::LegatoConfig leg;
+        leg.intervals = { 2 };
+        a.legato = leg;
+        a.recommendedAttackDelayMs = -110;
+        a.recommendedTrackDelayMs  = -240;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("03_legato.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+
+    const auto featDir = proj.root().getChildFile ("runs/2026-12-22/features");
+    featDir.createDirectory();
+    proj.data().lastRunDir = "runs/2026-12-22";
+
+    auto writeFeat = [&featDir] (const juce::String& stem,
+                                 std::optional<double> manualMs,
+                                 std::optional<double> manualAtkMs = std::nullopt)
+    {
+        YAML::Node root;
+        root["metrics"]["peak_dbfs"] = -12.0;
+        if (manualMs.has_value())
+            root["manual_anchor_ms"] = *manualMs;
+        if (manualAtkMs.has_value())
+            root["manual_attack_anchor_ms"] = *manualAtkMs;
+        io::YamlIO::saveAtomic (featDir.getChildFile (stem + ".yaml"), root);
+    };
+
+    // Spiccato: 30 and 50 -> avg 40 -> -40 ms (warmup cell 999 must be ignored).
+    writeFeat ("01_spiccato__n60__v80__r0", 30.0);
+    writeFeat ("01_spiccato__n64__v80__r0", 50.0);
+    writeFeat ("01_spiccato__n60__v80__r0__warmup", 999.0);
+
+    // Legato: attack avg (90 + 110)/2 = 100 -> -100 ms; transition avg (210 + 230)/2 = 220 -> -220 ms.
+    writeFeat ("03_legato__n62from60_up__v80__r0", 210.0, 90.0);
+    writeFeat ("03_legato__n64from62_up__v80__r0", 230.0, 110.0);
+
+    proj.refresh();
+
+    audition::AuditionEngine engine;
+    ui::pages::AuditionPage page (engine, proj);
+    page.setBounds (0, 0, 880, 700);
+
+    auto* manualBtn = findButtonByText (page, "Manual anchor");
+    ASSERT_NE (manualBtn, nullptr);
+
+    // Index 0: Spiccato has manual anchors -> enabled, sets -40 ms.
+    EXPECT_TRUE (page.isManualAnchorEnabled());
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -42.0);
+    manualBtn->onClick();
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -40.0);
+    EXPECT_TRUE (page.getStatusText().contains ("-40 ms"));
+
+    // Index 1: Sustain has no manual anchors -> disabled.
+    page.selectNextArticulation();
+    EXPECT_FALSE (page.isManualAnchorEnabled());
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -65.0);
+    manualBtn->onClick();
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -65.0);
+    EXPECT_TRUE (page.getStatusText().containsIgnoreCase ("No manual anchors"));
+
+    // Index 2: Legato has dual manual anchors -> enabled, sets -100 and -220 ms.
+    page.selectNextArticulation();
+    EXPECT_TRUE (page.isManualAnchorEnabled());
+    manualBtn->onClick();
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -100.0);
+    EXPECT_DOUBLE_EQ (page.getNote2DelayValue(), -220.0);
+    EXPECT_TRUE (page.getStatusText().contains ("-100 ms"));
+    EXPECT_TRUE (page.getStatusText().contains ("-220 ms"));
+}
+
+TEST (AuditionPage, KeyboardShortcutsControlPlaybackNudgeResetsAndSave)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "ShortcutAudition");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+    const auto spicFile = artDir.getChildFile ("spiccato.yaml");
+    {
+        schemas::Articulation a;
+        a.name = "Spiccato";
+        a.type = schemas::ArticulationType::Short;
+        a.recommendedTrackDelayMs = -42;
+        io::YamlIO::saveAtomic (spicFile, YAML::convert<schemas::Articulation>::encode (a));
+    }
+
+    const auto featDir = proj.root().getChildFile ("runs/2026-12-22/features");
+    featDir.createDirectory();
+    proj.data().lastRunDir = "runs/2026-12-22";
+    {
+        YAML::Node root;
+        root["metrics"]["peak_dbfs"] = -12.0;
+        root["manual_anchor_ms"] = 55.0;
+        io::YamlIO::saveAtomic (featDir.getChildFile ("spiccato__n60__v80__r0.yaml"), root);
+    }
+    proj.refresh();
+
+    audition::AuditionEngine engine;
+    ui::pages::AuditionPage page (engine, proj);
+    page.setBounds (0, 0, 880, 700);
+
+    // Space toggles play / pause.
+    EXPECT_FALSE (page.isPlaying());
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+    EXPECT_TRUE (page.isPlaying());
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+    EXPECT_FALSE (page.isPlaying());
+
+    // Left / Right nudge by ±1 ms; Shift+Left / Shift+Right nudge by ±5 ms.
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -42.0);
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::leftKey)));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -43.0);
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -42.0);
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::leftKey,
+                                                  juce::ModifierKeys::shiftModifier, 0)));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -47.0);
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::rightKey,
+                                                  juce::ModifierKeys::shiftModifier, 0)));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -42.0);
+
+    // 0 -> 0 ms, m -> manual anchor (-55 ms), r -> recommended (-42 ms).
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress ('0', juce::ModifierKeys::noModifiers, '0')));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), 0.0);
+
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress ('m', juce::ModifierKeys::noModifiers, 'm')));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -55.0);
+
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress ('r', juce::ModifierKeys::noModifiers, 'r')));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -42.0);
+
+    // Nudge once to -41 ms, then 's' saves chosen_track_delay_ms = -41.
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::rightKey)));
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -41.0);
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress ('s', juce::ModifierKeys::noModifiers, 's')));
+    EXPECT_EQ (ui::pages::ArticulationFormIo::load (spicFile).chosenTrackDelayMs.value_or (0), -41);
+
+    // Modifier-qualified keys (e.g. Cmd+S) and unrelated keys are not consumed.
+    EXPECT_FALSE (page.keyPressed (juce::KeyPress ('s', juce::ModifierKeys::commandModifier, 's')));
+    EXPECT_FALSE (page.keyPressed (juce::KeyPress ('x', juce::ModifierKeys::noModifiers, 'x')));
+}
+
+TEST (AuditionPage, PlayInvokesLazyPluginLoaderAndAbortsOnFailure)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "LazyLoadAudition");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+    {
+        schemas::Articulation a;
+        a.name = "Spiccato";
+        a.type = schemas::ArticulationType::Short;
+        a.recommendedTrackDelayMs = -42;
+        io::YamlIO::saveAtomic (artDir.getChildFile ("spiccato.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+    proj.refresh();
+
+    audition::AuditionEngine engine;
+    ui::pages::AuditionPage page (engine, proj);
+
+    int loadCalls = 0;
+    bool loadSucceeds = false;
+    page.onEnsurePluginLoaded = [&]
+    {
+        ++loadCalls;
+        return loadSucceeds;
+    };
+
+    // Failure: Play aborts, button stays untoggled, status reports missing plugin.
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+    EXPECT_EQ (loadCalls, 1);
+    EXPECT_FALSE (page.isPlaying());
+    EXPECT_TRUE (page.getStatusText().containsIgnoreCase ("No plugin loaded"));
+
+    // Success: Play proceeds; pausing does not re-invoke the loader.
+    loadSucceeds = true;
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+    EXPECT_EQ (loadCalls, 2);
+    EXPECT_TRUE (page.isPlaying());
+
+    EXPECT_TRUE (page.keyPressed (juce::KeyPress (juce::KeyPress::spaceKey)));
+    EXPECT_EQ (loadCalls, 2);
+    EXPECT_FALSE (page.isPlaying());
+}
+
 // ── AnalyzePage sorting ──────────────────────────────────────────────────────
 
 TEST (AnalyzePage, SortsByColumnHeadersAndKeepsMissingValuesLast)

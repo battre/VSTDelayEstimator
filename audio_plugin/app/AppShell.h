@@ -101,9 +101,15 @@ public:
 
     // ── Plugin editor window ─────────────────────────────────────────────────
 
+    /** Ensure the project's configured plugin & patch are loaded in `manager`
+     *  (showing the loading overlay while restoring).  Returns true when a
+     *  plugin instance is loaded and ready to play; false if no plugin is
+     *  configured, a restore is already in flight, or restoration failed. */
+    bool ensurePluginLoaded();
+
     /** Open the floating editor window for the currently loaded plugin, or
-     *  raise and focus the existing window if it is already open.  No-op if
-     *  no plugin is loaded. */
+     *  raise and focus the existing window if it is already open.  Lazy-loads
+     *  the configured plugin & patch first if not yet loaded. */
     void openPluginEditor();
 
     /** Close and destroy the floating plugin editor window (if open).  Must

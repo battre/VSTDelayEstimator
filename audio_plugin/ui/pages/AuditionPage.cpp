@@ -16,12 +16,16 @@
  */
 #include "AuditionPage.h"
 
+#include <cmath>
+
 #include "ArticulationFormIo.h"
 
 #include "../PageCommon.h"
+#include "../../analysis/AnalyzeSession.h"
 #include "../../app/Theme.h"
 #include "../../app/Utf8.h"
 #include "../../io/YamlIO.h"
+#include "../../measure/Cell.h"
 
 namespace vstdelayest::ui::pages
 {
@@ -86,7 +90,13 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     addAndMakeVisible (playButton);
     addAndMakeVisible (resetZero);
     addAndMakeVisible (resetRec);
+    addAndMakeVisible (resetManual);
     addAndMakeVisible (saveButton);
+
+    setWantsKeyboardFocus (true);
+    for (auto* btn : { &prevButton, &nextButton, &playButton,
+                       &resetZero, &resetRec, &resetManual, &saveButton })
+        btn->setWantsKeyboardFocus (false);
 
     using Mode = audition::PhraseBuilderOptions::NoteMode;
     noteModeCombo.addItem ("Range centre",   static_cast<int> (Mode::RangeCentre)  + 1);
@@ -204,52 +214,32 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     };
 
     playButton.setClickingTogglesState (true);
+    playButton.setTooltip ("Play or pause the audition loop (shortcut: Space).");
     playButton.onClick = [this] { togglePlay(); };
 
-    resetZero.onClick = [this]
-    {
-        resetDelayTo (0);
-        delaySlider2.setValue (0.0, juce::dontSendNotification);
-        rebuildPhrase();
-    };
-    resetRec .onClick = [this]
-    {
-        if (currentIndex < 0) return;
-        const auto& art = articulations[static_cast<std::size_t> (currentIndex)].data;
-        if (art.type == schemas::ArticulationType::Legato)
-        {
-            const auto recTrans = art.recommendedTrackDelayMs;
-            const auto recAtk   = art.recommendedAttackDelayMs.has_value()
-                                      ? art.recommendedAttackDelayMs
-                                      : recTrans;
-            if (! recTrans.has_value() && ! recAtk.has_value())
-            {
-                statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
-                                      juce::dontSendNotification);
-                return;
-            }
-            const int note1Ms = recAtk.value_or (0);
-            const int note2Ms = recTrans.value_or (note1Ms);
-            resetDelayTo (note1Ms);
-            delaySlider2.setValue (static_cast<double> (note2Ms), juce::dontSendNotification);
-            rebuildPhrase();
-            return;
-        }
-        if (const auto rec = art.recommendedTrackDelayMs; rec.has_value())
-        {
-            resetDelayTo (*rec);
-            delaySlider2.setValue (static_cast<double> (*rec), juce::dontSendNotification);
-            rebuildPhrase();
-        }
-        else
-            statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
-                                  juce::dontSendNotification);
-    };
+    resetZero.setTooltip ("Set delay to 0 ms (shortcut: 0).");
+    resetZero.onClick = [this] { applyZeroDelay(); };
+
+    resetRec.setTooltip ("Set delay to the recommended value from Analyze (shortcut: R).");
+    resetRec.onClick = [this] { applyRecommendedDelay(); };
+
+    resetManual.setTooltip ("No manual anchors set for this articulation in the latest run (shortcut: M).");
+    resetManual.setEnabled (false);
+    resetManual.onClick = [this] { applyManualAnchorDelay(); };
+
+    saveButton.setTooltip ("Save the current delay as chosen_track_delay_ms (shortcut: S).");
     saveButton.onClick = [this] { saveChosenDelay(); };
 
     statusLabel.setColour (juce::Label::textColourId, theme::textDim());
     statusLabel.setFont (juce::FontOptions (12.0f));
     addAndMakeVisible (statusLabel);
+
+    shortcutHintLabel.setText (
+        app::utf8 (u8"Shortcuts: Space play/pause · ←/→ ±1 ms · Shift+←/→ ±5 ms · 0 zero · R recommended · M manual anchor · S save"),
+        juce::dontSendNotification);
+    shortcutHintLabel.setColour (juce::Label::textColourId, theme::textDim());
+    shortcutHintLabel.setFont (juce::FontOptions (11.0f));
+    addAndMakeVisible (shortcutHintLabel);
 
     articulationCombo.onChange = [this] { onArticulationChanged(); };
 
@@ -341,16 +331,72 @@ void AuditionPage::resized()
     bounds.removeFromTop (8);
 
     auto row3 = bounds.removeFromTop (32);
-    playButton.setBounds (row3.removeFromLeft (80));
+    playButton .setBounds (row3.removeFromLeft (80));
     row3.removeFromLeft (8);
-    resetZero .setBounds (row3.removeFromLeft (60));
+    resetZero  .setBounds (row3.removeFromLeft (60));
     row3.removeFromLeft (8);
-    resetRec  .setBounds (row3.removeFromLeft (140));
+    resetRec   .setBounds (row3.removeFromLeft (125));
     row3.removeFromLeft (8);
-    saveButton.setBounds (row3.removeFromLeft (160));
+    resetManual.setBounds (row3.removeFromLeft (135));
+    row3.removeFromLeft (8);
+    saveButton .setBounds (row3.removeFromLeft (155));
     bounds.removeFromTop (12);
 
     statusLabel.setBounds (bounds.removeFromTop (24));
+    bounds.removeFromTop (6);
+    shortcutHintLabel.setBounds (bounds.removeFromTop (20));
+}
+
+bool AuditionPage::keyPressed (const juce::KeyPress& key)
+{
+    if (dynamic_cast<juce::TextEditor*> (juce::Component::getCurrentlyFocusedComponent()) != nullptr)
+        return false;
+
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() || mods.isCtrlDown() || mods.isAltDown())
+        return false;
+
+    if (key == juce::KeyPress::spaceKey)
+    {
+        if (currentIndex >= 0)
+        {
+            playButton.setToggleState (! playButton.getToggleState(), juce::dontSendNotification);
+            togglePlay();
+        }
+        return true;
+    }
+
+    if (key.getKeyCode() == juce::KeyPress::leftKey
+        || key.getKeyCode() == juce::KeyPress::rightKey)
+    {
+        const int step  = mods.isShiftDown() ? 5 : 1;
+        const int delta = (key.getKeyCode() == juce::KeyPress::leftKey) ? -step : step;
+        nudgeNote1DelayBy (delta);
+        return true;
+    }
+
+    const auto ch = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (ch == '0')
+    {
+        applyZeroDelay();
+        return true;
+    }
+    if (ch == 'r')
+    {
+        applyRecommendedDelay();
+        return true;
+    }
+    if (ch == 'm')
+    {
+        applyManualAnchorDelay();
+        return true;
+    }
+    if (ch == 's')
+    {
+        saveChosenDelay();
+        return true;
+    }
+    return false;
 }
 
 void AuditionPage::visibilityChanged()
@@ -458,6 +504,8 @@ void AuditionPage::refreshArticulationCombo()
     else
     {
         currentIndex = -1;
+        currentManualAnchors = {};
+        resetManual.setEnabled (false);
         updateAuditionOverview();
         statusLabel.setText ("No articulations in this project yet.",
                               juce::dontSendNotification);
@@ -504,6 +552,39 @@ void AuditionPage::onArticulationChanged()
 
     refreshLegatoIntervalCombo();
     refreshControlVisibility();
+
+    currentManualAnchors = loadManualAnchorsFor (entry.data);
+    const bool hasManual = (entry.data.type == schemas::ArticulationType::Legato)
+                               ? currentManualAnchors.hasAny()
+                               : currentManualAnchors.primaryAvgMs.has_value();
+    resetManual.setEnabled (hasManual);
+    if (hasManual)
+    {
+        if (entry.data.type == schemas::ArticulationType::Legato)
+        {
+            const int note2Ms = currentManualAnchors.primaryAvgMs.has_value()
+                                    ? -static_cast<int> (std::lround (*currentManualAnchors.primaryAvgMs))
+                                    : -static_cast<int> (std::lround (*currentManualAnchors.attackAvgMs));
+            const int note1Ms = currentManualAnchors.attackAvgMs.has_value()
+                                    ? -static_cast<int> (std::lround (*currentManualAnchors.attackAvgMs))
+                                    : note2Ms;
+            resetManual.setTooltip (
+                "Set delay from manual anchor average: attack " + juce::String (note1Ms)
+                + " ms, transition " + juce::String (note2Ms) + " ms (shortcut: M).");
+        }
+        else
+        {
+            const int ms = -static_cast<int> (std::lround (*currentManualAnchors.primaryAvgMs));
+            resetManual.setTooltip (
+                "Set delay from manual anchor average: " + juce::String (ms)
+                + " ms, N=" + juce::String (currentManualAnchors.primaryCount) + " (shortcut: M).");
+        }
+    }
+    else
+    {
+        resetManual.setTooltip (
+            "No manual anchors set for this articulation in the latest run (shortcut: M).");
+    }
 
     // Seed the delay slider(s).
     // For Legato: Note 1 (attack) uses chosenAttack → recommendedAttack →
@@ -699,6 +780,15 @@ void AuditionPage::togglePlay()
     }
     if (playButton.getToggleState())
     {
+        if (onEnsurePluginLoaded && ! onEnsurePluginLoaded())
+        {
+            playButton.setToggleState (false, juce::dontSendNotification);
+            playButton.setButtonText ("Play");
+            statusLabel.setText (
+                app::utf8 (u8"No plugin loaded — configure a plugin first."),
+                juce::dontSendNotification);
+            return;
+        }
         engine.play();
         playButton.setButtonText ("Pause");
     }
@@ -713,6 +803,167 @@ void AuditionPage::togglePlay()
 void AuditionPage::resetDelayTo (int ms)
 {
     delaySlider.setValue (static_cast<double> (ms), juce::sendNotificationSync);
+}
+
+void AuditionPage::nudgeNote1DelayBy (int deltaMs)
+{
+    if (currentIndex < 0)
+        return;
+    const double next = juce::jlimit (delaySlider.getMinimum(),
+                                      delaySlider.getMaximum(),
+                                      delaySlider.getValue() + static_cast<double> (deltaMs));
+    delaySlider.setValue (next, juce::sendNotificationSync);
+}
+
+void AuditionPage::applyZeroDelay()
+{
+    if (currentIndex < 0)
+        return;
+    resetDelayTo (0);
+    delaySlider2.setValue (0.0, juce::dontSendNotification);
+    rebuildPhrase();
+}
+
+void AuditionPage::applyRecommendedDelay()
+{
+    if (currentIndex < 0)
+        return;
+    const auto& art = articulations[static_cast<std::size_t> (currentIndex)].data;
+    if (art.type == schemas::ArticulationType::Legato)
+    {
+        const auto recTrans = art.recommendedTrackDelayMs;
+        const auto recAtk   = art.recommendedAttackDelayMs.has_value()
+                                  ? art.recommendedAttackDelayMs
+                                  : recTrans;
+        if (! recTrans.has_value() && ! recAtk.has_value())
+        {
+            statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
+                                  juce::dontSendNotification);
+            return;
+        }
+        const int note1Ms = recAtk.value_or (0);
+        const int note2Ms = recTrans.value_or (note1Ms);
+        resetDelayTo (note1Ms);
+        delaySlider2.setValue (static_cast<double> (note2Ms), juce::dontSendNotification);
+        rebuildPhrase();
+        return;
+    }
+    if (const auto rec = art.recommendedTrackDelayMs; rec.has_value())
+    {
+        resetDelayTo (*rec);
+        delaySlider2.setValue (static_cast<double> (*rec), juce::dontSendNotification);
+        rebuildPhrase();
+    }
+    else
+    {
+        statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
+                              juce::dontSendNotification);
+    }
+}
+
+void AuditionPage::applyManualAnchorDelay()
+{
+    if (currentIndex < 0)
+        return;
+    const auto& entry = articulations[static_cast<std::size_t> (currentIndex)];
+    if (entry.data.type == schemas::ArticulationType::Legato)
+    {
+        if (! currentManualAnchors.hasAny())
+        {
+            statusLabel.setText (
+                app::utf8 (u8"No manual anchors yet — set anchors in the Analyze cell inspector first."),
+                juce::dontSendNotification);
+            return;
+        }
+        const int note2Ms = currentManualAnchors.primaryAvgMs.has_value()
+                                ? -static_cast<int> (std::lround (*currentManualAnchors.primaryAvgMs))
+                                : -static_cast<int> (std::lround (*currentManualAnchors.attackAvgMs));
+        const int note1Ms = currentManualAnchors.attackAvgMs.has_value()
+                                ? -static_cast<int> (std::lround (*currentManualAnchors.attackAvgMs))
+                                : note2Ms;
+        resetDelayTo (note1Ms);
+        delaySlider2.setValue (static_cast<double> (note2Ms), juce::dontSendNotification);
+        rebuildPhrase();
+        statusLabel.setText (
+            entry.displayName
+                + app::utf8 (u8" — manual anchor: attack ") + juce::String (note1Ms)
+                + " ms (N=" + juce::String (currentManualAnchors.attackCount)
+                + "), transition " + juce::String (note2Ms)
+                + " ms (N=" + juce::String (currentManualAnchors.primaryCount) + ")",
+            juce::dontSendNotification);
+        return;
+    }
+
+    if (! currentManualAnchors.primaryAvgMs.has_value())
+    {
+        statusLabel.setText (
+            app::utf8 (u8"No manual anchors yet — set anchors in the Analyze cell inspector first."),
+            juce::dontSendNotification);
+        return;
+    }
+    const int ms = -static_cast<int> (std::lround (*currentManualAnchors.primaryAvgMs));
+    resetDelayTo (ms);
+    delaySlider2.setValue (static_cast<double> (ms), juce::dontSendNotification);
+    rebuildPhrase();
+    statusLabel.setText (
+        entry.displayName
+            + app::utf8 (u8" — manual anchor: ") + juce::String (ms)
+            + " ms (N=" + juce::String (currentManualAnchors.primaryCount) + ")",
+        juce::dontSendNotification);
+}
+
+AuditionPage::ManualAnchorSummary AuditionPage::loadManualAnchorsFor (
+    const schemas::Articulation& art) const
+{
+    ManualAnchorSummary summary;
+    const auto runDir = project.lastRunDir();
+    if (! runDir.isDirectory())
+        return summary;
+
+    const auto featuresDir = runDir.getChildFile ("features");
+    if (! featuresDir.isDirectory())
+        return summary;
+
+    const auto wantKey = measure::sanitiseArticulationKey (art.name);
+    if (wantKey.empty())
+        return summary;
+
+    double primarySum   = 0.0;
+    int    primaryCount = 0;
+    double attackSum    = 0.0;
+    int    attackCount  = 0;
+
+    for (const auto& f : featuresDir.findChildFiles (juce::File::findFiles, false, "*.yaml"))
+    {
+        const auto parsed = measure::parseCellId (f.getFileNameWithoutExtension().toStdString());
+        if (! parsed.has_value() || parsed->warmup || parsed->articulationKey != wantKey)
+            continue;
+        const auto m = analysis::readCellFeatures (f);
+        if (! m.has_value())
+            continue;
+        if (m->manualAnchorMs.has_value())
+        {
+            primarySum += *m->manualAnchorMs;
+            ++primaryCount;
+        }
+        if (m->manualAttackAnchorMs.has_value())
+        {
+            attackSum += *m->manualAttackAnchorMs;
+            ++attackCount;
+        }
+    }
+
+    if (primaryCount > 0)
+    {
+        summary.primaryAvgMs = primarySum / static_cast<double> (primaryCount);
+        summary.primaryCount = primaryCount;
+    }
+    if (attackCount > 0)
+    {
+        summary.attackAvgMs = attackSum / static_cast<double> (attackCount);
+        summary.attackCount = attackCount;
+    }
+    return summary;
 }
 
 void AuditionPage::saveChosenDelay()

@@ -47,9 +47,16 @@ public:
     /** Fired after writeBack so the sidebar can re-check `hasReport()`. */
     std::function<void()> onProjectMutated;
 
+    /** Optional hook invoked before starting playback so the host shell can
+     *  lazy-load the configured plugin & patch when the user jumps straight to
+     *  Audition without opening the plugin editor first.  Returning false
+     *  aborts playback and resets the Play button. */
+    std::function<bool()> onEnsurePluginLoaded;
+
     void paint            (juce::Graphics& g) override;
     void resized          () override;
     void visibilityChanged() override;
+    bool keyPressed       (const juce::KeyPress& key) override;
 
     /** Format one articulation combo entry with its recommended & chosen
      *  track delays, e.g. `"Spiccato  [Rec: -42 ms | Chosen: -40 ms]"` or
@@ -72,14 +79,36 @@ public:
     [[nodiscard]] juce::String getNote2DelayTooltip()                       { return delaySlider2.getTooltip(); }
     [[nodiscard]] double       getNote1DelayValue()          const noexcept { return delaySlider.getValue(); }
     [[nodiscard]] double       getNote2DelayValue()          const noexcept { return delaySlider2.getValue(); }
+    [[nodiscard]] bool         isPlaying()                   const noexcept { return playButton.getToggleState(); }
+    [[nodiscard]] bool         isManualAnchorEnabled()       const noexcept { return resetManual.isEnabled(); }
+    [[nodiscard]] juce::String getStatusText()               const          { return statusLabel.getText(); }
 
 private:
+    struct ManualAnchorSummary
+    {
+        std::optional<double> primaryAvgMs;
+        int                   primaryCount { 0 };
+        std::optional<double> attackAvgMs;
+        int                   attackCount  { 0 };
+
+        [[nodiscard]] bool hasAny() const noexcept
+        {
+            return primaryAvgMs.has_value() || attackAvgMs.has_value();
+        }
+    };
+
     void refreshArticulationCombo();
     void updateAuditionOverview();
     void onArticulationChanged();
     void togglePlay();
     void resetDelayTo (int ms);
+    void nudgeNote1DelayBy (int deltaMs);
+    void applyZeroDelay();
+    void applyRecommendedDelay();
+    void applyManualAnchorDelay();
     void saveChosenDelay();
+
+    [[nodiscard]] ManualAnchorSummary loadManualAnchorsFor (const schemas::Articulation& art) const;
 
     /** Push current UI selections to the engine as a freshly built phrase.
      *  Called whenever the articulation, note mode, specific note, velocity,
@@ -133,9 +162,13 @@ private:
     juce::TextButton playButton    { "Play" };
     juce::TextButton resetZero     { "0 ms" };
     juce::TextButton resetRec      { "Recommended" };
+    juce::TextButton resetManual   { "Manual anchor" };
     juce::TextButton saveButton    { "Save chosen delay" };
     juce::Label      statusLabel;
+    juce::Label      shortcutHintLabel;
     juce::TooltipWindow tooltipWindow { this, 400 };
+
+    ManualAnchorSummary currentManualAnchors;
 
     struct ArticulationEntry
     {

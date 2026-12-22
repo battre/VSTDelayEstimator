@@ -418,74 +418,86 @@ Step AppShell::initialStepForProject (const project::Project& proj)
     return Step::Analyze;
 }
 
-void AppShell::openPluginEditor()
+bool AppShell::ensurePluginLoaded()
 {
     if (restoringPlugin)
-        return;
+        return false;
 
-    // Lazy-load the configured plugin & patch on first editor open rather than
-    // blocking project open when the user may only want to inspect results.
-    if (manager.getPluginIds().empty() && project.has_value() && project->hasPlugin())
+    if (! manager.getPluginIds().empty())
+        return true;
+
+    if (! project.has_value() || ! project->hasPlugin())
+        return false;
+
+    // Lazy-load the configured plugin & patch on first editor open or audition
+    // playback rather than blocking project open when the user may only want to
+    // inspect results.
+    struct RestoreGuard
     {
-        struct RestoreGuard
+        AppShell& shell;
+        explicit RestoreGuard (AppShell& s) noexcept : shell (s) { shell.restoringPlugin = true; }
+        ~RestoreGuard()
         {
-            AppShell& shell;
-            explicit RestoreGuard (AppShell& s) noexcept : shell (s) { shell.restoringPlugin = true; }
-            ~RestoreGuard()
-            {
-                shell.restoringPlugin = false;
-                if (shell.loadingOverlay != nullptr)
-                    shell.loadingOverlay->setVisible (false);
-            }
-        } guard (*this);
-
-        juce::String pluginTitle ("Plugin");
-        try
-        {
-            const auto p = io::YamlIO::load (project->pluginYamlFile()).as<schemas::Plugin>();
-            if (! p.name.empty())
-                pluginTitle = juce::String (p.name);
+            shell.restoringPlugin = false;
+            if (shell.loadingOverlay != nullptr)
+                shell.loadingOverlay->setVisible (false);
         }
-        catch (...) {}
+    } guard (*this);
 
-        if (loadingOverlay != nullptr)
-        {
-            loadingOverlay->setMessage (
-                "Initializing " + pluginTitle + utf8 (u8"…"),
-                "Loading instrument and restoring patch. This may take some time" + utf8 (u8"…"));
-            loadingOverlay->setBounds (getLocalBounds());
-            loadingOverlay->toFront (false);
-            loadingOverlay->setVisible (true);
-            loadingOverlay->repaint();
-            if (auto* peer = getPeer())
-                peer->performAnyPendingRepaintsNow();
-        }
-
-        const auto result = project::PluginLoader::restorePluginAndPatch (*project, manager);
-
-        if (loadingOverlay != nullptr)
-            loadingOverlay->setVisible (false);
-
-        if (auto* cfg = dynamic_cast<ui::pages::ConfigurePage*> (
-                stepPages[stepIndex (Step::Configure)].get()))
-        {
-            cfg->syncFromManager();
-        }
-        refreshSidebar();
-
-        if (! result.pluginLoaded)
-        {
-            juce::AlertWindow::showAsync (
-                juce::MessageBoxOptions{}
-                    .withIconType (juce::MessageBoxIconType::WarningIcon)
-                    .withTitle    ("Could not restore plugin")
-                    .withMessage  (juce::String ("Open the Configure step to re-pick the plugin.\n\n")
-                                       + result.errorMessage)
-                    .withButton   ("OK", 1),
-                nullptr);
-            return;
-        }
+    juce::String pluginTitle ("Plugin");
+    try
+    {
+        const auto p = io::YamlIO::load (project->pluginYamlFile()).as<schemas::Plugin>();
+        if (! p.name.empty())
+            pluginTitle = juce::String (p.name);
     }
+    catch (...) {}
+
+    if (loadingOverlay != nullptr)
+    {
+        loadingOverlay->setMessage (
+            "Initializing " + pluginTitle + utf8 (u8"…"),
+            "Loading instrument and restoring patch. This may take some time" + utf8 (u8"…"));
+        loadingOverlay->setBounds (getLocalBounds());
+        loadingOverlay->toFront (false);
+        loadingOverlay->setVisible (true);
+        loadingOverlay->repaint();
+        if (auto* peer = getPeer())
+            peer->performAnyPendingRepaintsNow();
+    }
+
+    const auto result = project::PluginLoader::restorePluginAndPatch (*project, manager);
+
+    if (loadingOverlay != nullptr)
+        loadingOverlay->setVisible (false);
+
+    if (auto* cfg = dynamic_cast<ui::pages::ConfigurePage*> (
+            stepPages[stepIndex (Step::Configure)].get()))
+    {
+        cfg->syncFromManager();
+    }
+    refreshSidebar();
+
+    if (! result.pluginLoaded)
+    {
+        juce::AlertWindow::showAsync (
+            juce::MessageBoxOptions{}
+                .withIconType (juce::MessageBoxIconType::WarningIcon)
+                .withTitle    ("Could not restore plugin")
+                .withMessage  (juce::String ("Open the Configure step to re-pick the plugin.\n\n")
+                                   + result.errorMessage)
+                .withButton   ("OK", 1),
+            nullptr);
+        return false;
+    }
+
+    return ! manager.getPluginIds().empty();
+}
+
+void AppShell::openPluginEditor()
+{
+    if (! ensurePluginLoaded())
+        return;
 
     const auto ids = manager.getPluginIds();
     if (ids.empty())
@@ -947,7 +959,8 @@ void AppShell::rebuildPagesForOpenProject()
                 {
                     auto audition = std::make_unique<ui::pages::AuditionPage> (
                         *auditionEngine, *project);
-                    audition->onProjectMutated = refreshSidebarCb;
+                    audition->onProjectMutated     = refreshSidebarCb;
+                    audition->onEnsurePluginLoaded = [this] { return ensurePluginLoaded(); };
                     page = std::move (audition);
                 }
                 break;
