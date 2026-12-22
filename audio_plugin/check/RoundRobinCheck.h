@@ -111,8 +111,13 @@ struct Options
     int   sampleRate           { 48'000 };
     int   blockSize            { 64 };
     int   noteHoldMs           { 100 };
-    int   tailMs               { 400 };
+    int   tailMs               { 900 };
     int   compareWindowMs      { 200 };
+    /** Discarded warmup hit(s) rendered before collecting fingerprints so
+     *  the articulation prefix settles and concert-hall reverb tails reach a
+     *  consistent floor across all compared hits (prevents dry hit 0 from
+     *  counting as an extra "+1" variant against tailed repeats). */
+    int   warmupHits           { 1 };
 
     // ── Adaptive-probe parameters ───────────────────────────────────────
     /** Hard cap on how many hits we render before giving up.  When we hit

@@ -470,12 +470,23 @@ Result run (hosting::HostedPluginManager& mgr,
     std::vector<Fingerprint> fingerprints;
     fingerprints.reserve (static_cast<std::size_t> (opts.maxHits));
 
+    bool prefixSent = false;
+    for (int w = 0; w < opts.warmupHits; ++w)
+    {
+        (void) renderOneHit (mgr, pluginId, articulation,
+                             midiNote, velocity,
+                             /*sendPrefix=*/(! prefixSent),
+                             opts, renderOpts);
+        prefixSent = true;
+    }
+
     for (int hit = 0; hit < opts.maxHits; ++hit)
     {
         fingerprints.push_back (renderOneHit (mgr, pluginId, articulation,
                                                 midiNote, velocity,
-                                                /*sendPrefix=*/(hit == 0),
+                                                /*sendPrefix=*/(! prefixSent),
                                                 opts, renderOpts));
+        prefixSent = true;
 
         // Re-classify after each hit so we can break early on maxStrikes
         // — saves rendering 11 hits when 5 will do.
