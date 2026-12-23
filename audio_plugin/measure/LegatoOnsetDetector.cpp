@@ -778,8 +778,8 @@ public:
         // Bound the peak-search window to the actual transition region so late
         // sustain bow changes or swells (e.g. +1400 ms) cannot dwarf the real
         // legato transition.  Stop once HarmonicEnergyBalance has settled at
-        // >= 0.85 for 150 ms, clamped to [searchStart+350ms, searchStart+1000ms].
-        const int minEndSample = searchStart + (sampleRate * 350) / 1000;
+        // >= 0.65 for 100 ms, clamped to [searchStart+250ms, searchStart+1000ms].
+        const int minEndSample = searchStart + (sampleRate * 250) / 1000;
         const int maxEndSample = searchStart + (sampleRate * 1000) / 1000;
         int searchEndSample = maxEndSample;
 
@@ -788,8 +788,8 @@ public:
         {
             balFrames = computeHarmonicEnergyBalance (
                 buf, note1, note2, searchStart, sampleRate, cfg);
-            constexpr float  kSettledBalance    = 0.85f;
-            constexpr double kSettledSustainSec = 0.150;
+            constexpr float  kSettledBalance    = 0.65f;
+            constexpr double kSettledSustainSec = 0.100;
             std::optional<double> highStartSec;
             for (const auto& bf : balFrames)
             {
@@ -841,11 +841,11 @@ public:
 
         // Decouple lobe SELECTION from anchor PLACEMENT inside the chosen lobe:
         // lobe boundaries and prominence always use fixed fractions of
-        // globalPeak (0.30 floor, 0.40 minimum peak) + HarmonicEnergyBalance
+        // globalPeak (0.25 floor, 0.30 minimum peak) + HarmonicEnergyBalance
         // confirmation, so raising fluxDtPeakFraction up to 1.0 (lobe peak)
         // never skips a genuine transition lobe in favour of a later swell.
-        constexpr float kLobeFloorFrac   = 0.30f;
-        constexpr float kLobeMinPeakFrac = 0.40f;
+        constexpr float kLobeFloorFrac   = 0.25f;
+        constexpr float kLobeMinPeakFrac = 0.30f;
         const float     lobeFloor        = globalPeak * kLobeFloorFrac;
         const float     lobeMinPeak      = globalPeak * kLobeMinPeakFrac;
 
@@ -855,15 +855,15 @@ public:
                 return true;
 
             // Two-stage balance confirmation:
-            //   1) Within 80 ms of the flux peak, HarmonicEnergyBalance must
-            //      already be climbing (>= 0.12), rejecting isolated
+            //   1) Within 100 ms of the flux peak, HarmonicEnergyBalance must
+            //      already be climbing (>= 0.10), rejecting isolated
             //      pre-transition breath/chiff blips that sit near 0.00.
-            //   2) Within 200 ms of the flux peak, HarmonicEnergyBalance must
+            //   2) Within 250 ms of the flux peak, HarmonicEnergyBalance must
             //      reach >= 0.25, allowing slow/wet expressive transitions
-            //      where Note 1's reverb tail delays the 25% crossover past 80 ms.
-            constexpr double kEarlyWindowSec = 0.080;
-            constexpr float  kEarlyMinBal    = 0.12f;
-            constexpr double kLateWindowSec  = 0.200;
+            //      where Note 1's reverb tail delays the 25% crossover.
+            constexpr double kEarlyWindowSec = 0.100;
+            constexpr float  kEarlyMinBal    = 0.10f;
+            constexpr double kLateWindowSec  = 0.250;
             constexpr float  kLateMinBal     = 0.25f;
             bool  sawWindowFrame = false;
             float maxEarlyBal    = 0.0f;
