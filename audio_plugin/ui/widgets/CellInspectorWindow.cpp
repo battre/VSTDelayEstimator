@@ -2692,14 +2692,15 @@ private:
             applyLoopFades (*loopRegion);
         if (wasPlaying && previewPlayer != nullptr)
         {
+            const double leadInSec = playbackLeadInSec();
             hosting::PreviewAudioPlayer::PlayOptions opts;
             opts.sampleRate   = static_cast<double> (analysis.sampleRate);
             opts.startSeconds = resumePos;
             opts.loop         = loopRegion.has_value();
             if (loopRegion.has_value())
             {
-                opts.loopStartSeconds = loopRegion->first;
-                opts.loopEndSeconds   = loopRegion->second;
+                opts.loopStartSeconds = std::max (0.0, loopRegion->first  + leadInSec);
+                opts.loopEndSeconds   = std::max (0.0, loopRegion->second + leadInSec);
             }
             previewPlayer->playBuffer (this, playbackBuffer, opts);
         }
