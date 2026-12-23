@@ -781,4 +781,40 @@ TEST (MasterReportLoaders, InstrumentSummaryVelocityTieredYamlRoundTrip)
     EXPECT_EQ (decoded, sum);
 }
 
+TEST (MasterReportHtml, RendersBothVelocityAndCc1LayersWhenBothPresent)
+{
+    MasterReportData data;
+    MasterInstrumentRow inst;
+    inst.id         = "css_vln1";
+    inst.library    = "CSS";
+    inst.instrument = "Violins I";
+    inst.status     = "done";
+
+    MasterArticulationRow leg = makeCleanArt ("Legato", "legato");
+    leg.velocityTiered        = true;
+    leg.velocityLayers        = {
+        MasterVelocityLayer { 32,  1,  64, -300, 300.0, 295.0, 305.0, 10.0, 12 },
+        MasterVelocityLayer { 110, 65, 127, -150, 150.0, 145.0, 155.0,  8.0, 12 }
+    };
+    leg.cc1Layers = {
+        MasterCc1Layer { 26,  1,  51, -260, 260.0, 252.0, 268.0, 12.0, 8 },
+        MasterCc1Layer { 114, 52, 127, -210, 210.0, 204.0, 216.0, 10.0, 8 }
+    };
+    inst.articulations.push_back (leg);
+    data.instruments.push_back (inst);
+
+    evaluateMasterReport (data);
+    const juce::String html = generateMasterReportHtml (data);
+
+    // JSON payload contains both velocityLayers and cc1Layers
+    EXPECT_TRUE (html.contains ("\"velocityLayers\":["));
+    EXPECT_TRUE (html.contains ("\"cc1Layers\":["));
+    EXPECT_TRUE (html.contains ("\"cc1\":26"));
+    EXPECT_TRUE (html.contains ("\"cc1\":114"));
+    // Renderer must not gate hasCc1Layers on !hasLayers, and must append (+=)
+    EXPECT_TRUE (html.contains ("const hasCc1Layers = r.cc1Layers && r.cc1Layers.length >= 2;"));
+    EXPECT_FALSE (html.contains ("const hasCc1Layers = !hasLayers"));
+    EXPECT_TRUE (html.contains ("velDelaysHtml += '<span class=\"sub\">' + r.cc1Layers.map"));
+}
+
 }  // namespace

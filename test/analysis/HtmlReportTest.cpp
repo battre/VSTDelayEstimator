@@ -19,6 +19,7 @@
 #include <audio_plugin/analysis/HtmlReport.h>
 #include <audio_plugin/io/YamlIO.h>
 #include <audio_plugin/measure/Cell.h>
+#include <audio_plugin/measure/Cc1ZoneProber.h>
 #include <audio_plugin/measure/VelocityZoneProber.h>
 #include <audio_plugin/project/Project.h>
 #include <audio_plugin/schemas/Articulation.h>
@@ -532,4 +533,70 @@ TEST (HtmlReport, FallsBackToProjectRootVelocityZonesWhenRunDirHasNone)
     EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("<span class=\"vel-line\">v110 (66\xe2\x80\x93" "127): -140 ms</span>")));
     EXPECT_TRUE (html.contains ("-300 ms"));
     EXPECT_TRUE (html.contains ("-140 ms"));
+}
+
+TEST (HtmlReport, EmitsBothVelocityAndCc1SubRowsForLegatoWithCc1Zones)
+{
+    TempReportProject tmp;
+
+    schemas::Articulation leg;
+    leg.name  = "Legato";
+    leg.type  = schemas::ArticulationType::Legato;
+    leg.range = schemas::PlayableRange { 60, 72, 2 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legato.yaml"), YAML::Node (leg));
+
+    schemas::Project ps;
+    ps.name          = "CSS Violins I";
+    ps.articulations = { "articulations/legato.yaml" };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "Kontakt";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    const auto legKey = measure::sanitiseArticulationKey (leg.name);
+    auto addLegato = [&] (const std::string& id, double atkMs, double transMs)
+    {
+        schemas::ManifestCell mc;
+        mc.cellId       = id;
+        mc.featuresPath = "cells/" + id + ".yaml";
+        mc.status       = schemas::CellStatus::Done;
+        manifest.cells.push_back (mc);
+
+        YAML::Node root;
+        root["metrics"]["sustain_onset_ms"]["perceptual_attack_time"] = atkMs;
+        root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"]  = transMs;
+        root["metrics"]["peak_dbfs"]                                  = -14.0;
+        tmp.writeFeatures (mc.featuresPath, root);
+    };
+
+    // 2 velocities x 2 CC1 values
+    addLegato (legKey + "__n62from60_up__v40__c1_26__r0",  70.0, 320.0);
+    addLegato (legKey + "__n62from60_up__v40__c1_114__r0", 50.0, 280.0);
+    addLegato (legKey + "__n62from60_up__v110__c1_26__r0", 70.0, 170.0);
+    addLegato (legKey + "__n62from60_up__v110__c1_114__r0", 50.0, 130.0);
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    measure::Cc1ZoneProfile cz;
+    cz.articulationKey  = legKey;
+    cz.articulationName = leg.name;
+    cz.startNote        = 60;
+    cz.probeNote        = 62;
+    cz.zones = {
+        { 1,  51, 245.0, 3 },
+        { 52, 127, 205.0, 3 }
+    };
+    measure::saveCc1ZonesFile (tmp.runDir.getChildFile ("cc1_zones.yaml"), { cz });
+
+    const auto outFile = tmp.root.getChildFile ("report_vel_and_cc1.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+    // Both velocity sub-rows AND CC1 sub-rows must appear in the Delay Overview table
+    EXPECT_TRUE (html.contains ("&#8627; v40"));
+    EXPECT_TRUE (html.contains ("&#8627; v110"));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1=26 (1\xe2\x80\x93" "51)")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1=114 (52\xe2\x80\x93" "127)")));
 }

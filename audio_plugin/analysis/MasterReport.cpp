@@ -1244,28 +1244,28 @@ const char* renderScript()
           velDelaysHtml = formatVelDelaysHtml(r.velocityTrackDelaysMs);
         }
 
-        const hasCc1Layers = !hasLayers && r.cc1Layers && r.cc1Layers.length >= 2;
+        const hasCc1Layers = r.cc1Layers && r.cc1Layers.length >= 2;
         const cc1Flag = (r.flags || []).find(function(f) {
           return f && f.message && f.message.indexOf('CC1 spread:') !== -1;
         });
         const cc1Dependent = hasCc1Layers || !!cc1Flag;
         let cc1DetailHtml = '';
         if (hasCc1Layers) {
-          velDelaysHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+          velDelaysHtml += '<span class="sub">' + r.cc1Layers.map(function(cl) {
             const rangeStr = (cl.minCc1 >= 0 && cl.maxCc1 >= cl.minCc1)
               ? (' (' + cl.minCc1 + '–' + cl.maxCc1 + ')') : '';
             return '<span class="vel-line">CC1=' + cl.cc1 + rangeStr + ': ' + escHtml(fmtDelay(cl.recommendedTrackDelayMs)) + '</span>';
           }).join('') + '</span>';
-          velMedianHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+          velMedianHtml += '<span class="sub">' + r.cc1Layers.map(function(cl) {
             return '<span class="vel-line">' + fmtNum(cl.medianMs, digits) + ' ms</span>';
           }).join('') + '</span>';
-          velCiHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+          velCiHtml += '<span class="sub">' + r.cc1Layers.map(function(cl) {
             return '<span class="vel-line">' + escHtml(fmtCi(cl.ciLowMs, cl.ciHighMs, digits)) + '</span>';
           }).join('') + '</span>';
-          velIqrHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+          velIqrHtml += '<span class="sub">' + r.cc1Layers.map(function(cl) {
             return '<span class="vel-line">' + fmtNum(cl.iqrMs, digits) + ' ms</span>';
           }).join('') + '</span>';
-          velValidHtml = '<span class="sub">' + r.cc1Layers.map(function(cl) {
+          velValidHtml += '<span class="sub">' + r.cc1Layers.map(function(cl) {
             return '<span class="vel-line">' + cl.nValid + '</span>';
           }).join('') + '</span>';
         } else if (cc1Flag) {

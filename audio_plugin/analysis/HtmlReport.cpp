@@ -2599,11 +2599,15 @@ juce::String buildReportHtml (const project::Project&  project,
         // For Legato Transition and velocity-tiered Short/Sustain rows with 2+
         // velocity layers, emit indented per-velocity-layer sub-rows so Rec. Delay,
         // Median, IQR, SD, N, and Spread are immediately visible per velocity layer.
-        // Likewise, for CC1-dependent rows without velocity sub-rows, emit indented
-        // per-CC1 sub-rows with full Median, IQR, SD, N, and Spread.
-        const auto subRows = ! layers.empty()
-                                 ? layers
-                                 : (hasCc1Spread ? collectCc1Layers (r, czProf) : std::vector<OverviewVelLayer>{});
+        // Likewise, for CC1-dependent rows, also emit indented per-CC1 sub-rows
+        // (even when velocity sub-rows are already present, e.g. Legato with both
+        // velocity tiers and CC1 zones).
+        auto subRows = layers;
+        if (hasCc1Spread)
+        {
+            const auto cc1SubRows = collectCc1Layers (r, czProf);
+            subRows.insert (subRows.end(), cc1SubRows.begin(), cc1SubRows.end());
+        }
         for (const auto& lv : subRows)
         {
             html << "<tr class=\"overview-subrow\" data-parent-idx=\"" << i << "\">\n"
