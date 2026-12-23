@@ -80,13 +80,23 @@ GUI's **Capture Sprint**:
 - **Velocity- & CC1-zone probing (`VelocityZoneProber`, `Cc1ZoneProber`)** —
   optionally sweeps 13 velocities (starting at `3` to catch ultra-low `1–5`
   glissando/portamento zones) for Legato articulations (plus adaptive velocity
-  probing for Short/Sustain), saving `velocity_zones.yaml`. When multiple `cc1`
-  values are configured, `vstdelayest-cli` also runs an RR-cycle-aligned
-  3-stage adaptive **CC1-zone probe** (paired-pitch gate → 11-point sweep →
-  BIC model selection → binary-search boundary refinement), saving
-  `cc1_zones.yaml` and `cc1_layers` in `summary.yaml` and rendering per-CC1
-  overview sub-rows and inline SVG step-charts in `report.html` and
-  `master_report.html`.
+  probing for Short/Sustain), saving `velocity_zones.yaml`. On `Legato` and
+  `Sustain` articulations (unless CC1 is disabled with `-1`) as well as any
+  multi-CC1 sweep, `vstdelayest-cli` also runs an RR-cycle-aligned 3-stage
+  adaptive **CC1-zone probe** (paired-pitch gate → 11-point sweep → BIC model
+  selection → binary-search boundary refinement): discrete zones set `cc1` to
+  the detected zone midpoints, a continuous linear ramp expands a single-CC1
+  default to `[32, 80, 120]`, and flat patches stay untouched (zero extra
+  cells). Detected profiles are saved to `cc1_zones.yaml` and `cc1_layers` in
+  `summary.yaml` and rendered as per-CC1 overview sub-rows and inline SVG
+  step-charts in `report.html` and `master_report.html`.
+- **Adaptive Legato note-2 hold (`hold_second_ms`)** — configurable on
+  `legato.hold_second_ms` (default `2000 ms`, range `500–10000 ms`). During
+  CLI probing, `vstdelayest-cli` renders one worst-case legato transition
+  (slowest velocity + wide leap) with a generous 4.5 s hold and sizes
+  `hold_second_ms = clamp(ceil_100(onset + 800 ms), 1000, 4500)` — cutting
+  render time by ~15–25 % on fast/normal legatos while preventing truncation
+  on slow portamentos and glissandos.
 - **Upgraded HTML reports (`report.html`)** — self-contained offline reports
   featuring a one-glance **DAW Cheatsheet** (copyable track-delay table),
   **paired Legato Summary** (Note-1 attack + Note-2 transition side-by-side),
@@ -169,6 +179,20 @@ GUI's **Capture Sprint**:
   ```
 
   Optional flags: `--dry-run`, `--min-age-min N` (default `10`), and `-y` / `--yes`.
+- **Resumable multi-library re-measurement (`scripts/remeasure_all.sh`)** —
+  queues multiple batch directories into a TSV state file (`remeasure_todo.tsv`),
+  cleans each library's generated outputs just-in-time right before re-measuring
+  it (preserving `batch_plan.yaml`, `ExpressionMaps/`, captured `patches/`, and
+  single-articulation definitions), checks free disk space (`--min-free-gb`,
+  default `50`), and supports clean mid-library resumption via `--resume`:
+
+  ```bash
+  # Start a fresh queue (add --delete-samples to purge WAVs after each library):
+  ./scripts/remeasure_all.sh /path/to/batch-1 /path/to/batch-2
+
+  # Resume after an interruption or after freeing disk space:
+  ./scripts/remeasure_all.sh --resume
+  ```
 - **Bundled LLM Skill** — [`skills/batch-measurement/SKILL.md`](skills/batch-measurement/SKILL.md)
   guides an AI coding assistant through local library discovery, 4-tier
   prioritization, `batch_plan.yaml` generation, and a 1-page Morning QA
