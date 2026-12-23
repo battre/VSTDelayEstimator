@@ -170,9 +170,9 @@ public:
         // On the very first cell opened in the inspector, pre-select a sensible
         // default loop region so pressing Play immediately loops the attack or
         // legato transition without a manual drag:
-        //   - Short / Sustain / Legato attack: [-0.8 s, 1.0 s] (includes the
-        //     800 ms artificial lead-in silence + pre-roll before Note 1; if
-        //     Note 1 is unusually late, starts 1.0 s before Note 1).
+        //   - Short / Sustain / Legato attack: [-0.4 s, 1.0 s] (includes the
+        //     400 ms artificial lead-in silence + pre-roll before Note 1; if
+        //     Note 1 is unusually late, starts 0.6 s before Note 1).
         //   - Legato transition: [Note 2 - 500 ms, max(Note 2, est. transition) + 1.0 s]
         //     so Note 1 is heard for at least 500 ms and Note 2 for at least ~1 s.
         loopStart.reset();
@@ -211,7 +211,7 @@ public:
             }
             else
             {
-                // Start at minT (-0.8 s) so the 800 ms artificial lead-in
+                // Start at minT (-0.4 s) so the 400 ms artificial lead-in
                 // silence + pre-roll before Note 1 are included; only shift
                 // later if Note 1 sits unusually far into the file.
                 s = (anchor <= 0.5) ? minT
@@ -232,7 +232,7 @@ public:
     /** Artificial lead-in silence prepended before Shorts, Sustains, Trills,
      *  and Legato Attacks so the ear can settle before the note starts.
      *  Legato Transitions already have Note 1 before Note 2, so they need none. */
-    static constexpr double kAttackLeadInSec = 0.8;
+    static constexpr double kAttackLeadInSec = 0.4;
 
     [[nodiscard]] double leadInSeconds() const noexcept
     {
