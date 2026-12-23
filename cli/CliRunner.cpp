@@ -2190,9 +2190,14 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         const auto &effCc1 = art.cc1Override.has_value()
                                  ? *art.cc1Override
                                  : proj->data().measurementDefaults.cc1Values;
+        const bool isCc1DrivenType =
+            (art.type == schemas::ArticulationType::Legato ||
+             art.type == schemas::ArticulationType::Sustain);
         const bool canProbeCc1Zones =
-            effCc1.size() > 1 && std::none_of(effCc1.begin(), effCc1.end(),
-                                              [](int v) { return v < 0; });
+            !effCc1.empty() &&
+            (effCc1.size() > 1 || isCc1DrivenType) &&
+            std::none_of(effCc1.begin(), effCc1.end(),
+                         [](int v) { return v < 0; });
         if (canProbeCc1Zones) {
           out << "[run-one] Probing adaptive CC1 zones for '" << art.name
               << "'...\n";
@@ -2254,7 +2259,26 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                            measure::Cc1ZoneProber::Cc1ModelKind::LinearRamp) {
               out << "  continuous CC1 ramp detected (slope=" << std::fixed
                   << std::setprecision(2) << cres.model.linearSlopeMsPerCc1
-                  << " ms/CC1); keeping multi-CC1 sweep.\n";
+                  << " ms/CC1)";
+
+              measure::Cc1ZoneProfile czProfile;
+              czProfile.articulationKey =
+                  measure::sanitiseArticulationKey(art.name);
+              czProfile.articulationName = art.name;
+              czProfile.probeNote =
+                  cres.sweepPitches.empty() ? 60 : cres.sweepPitches.front();
+              czProfile.startNote = czProfile.probeNote;
+              czProfile.points = cres.sweepPoints;
+              czProfile.zones = cres.model.zones;
+              cc1ZoneProfiles.push_back(std::move(czProfile));
+
+              if (effCc1.size() <= 1) {
+                art.cc1Override = std::vector<int>{32, 80, 120};
+                modified = true;
+                out << "; expanded CC1 sweep to [32, 80, 120].\n";
+              } else {
+                out << "; keeping multi-CC1 sweep.\n";
+              }
             } else {
               out << "  CC1 timing flat (" << cres.gateReason << ")\n";
             }
