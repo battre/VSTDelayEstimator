@@ -670,6 +670,8 @@ int AnalyzePage::applyDetectorSettingsToArticulations()
                 merged.arrivalCentsTolerance = sustainSchema.arrivalCentsTolerance;
                 merged.arrivalSustainMs      = sustainSchema.arrivalSustainMs;
                 merged.fluxDtPeakFraction    = sustainSchema.fluxDtPeakFraction;
+                merged.earlyPeakDbBelow      = sustainSchema.earlyPeakDbBelow;
+                merged.earlyPeakWindowMs     = sustainSchema.earlyPeakWindowMs;
                 art.sustainOnset = merged;
                 appliedKinds.add ("sustain_onset=" + juce::String (merged.kind));
             }

@@ -72,6 +72,8 @@ measure::SustainOnsetDetectorConfig toSustainCfg (const schemas::SustainOnsetCon
     c.spectralFftSize       = s.spectralFftSize;
     c.spectralHopSize       = s.spectralHopSize;
     c.fluxDtPeakFraction    = s.fluxDtPeakFraction;
+    c.earlyPeakDbBelow      = s.earlyPeakDbBelow;
+    c.earlyPeakWindowMs     = s.earlyPeakWindowMs;
     return c;
 }
 

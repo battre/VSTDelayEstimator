@@ -71,6 +71,7 @@ constexpr int kSustainPickerAutoId  = 1;
         case K::PitchArrival:         return "Pitch arrival";
         case K::SpectralFluxPeak:     return "Spectral flux peak";
         case K::PerceptualAttackTime: return "Perceptual attack time (recommended)";
+        case K::EarlyPeakThreshold:   return "Early peak threshold";
     }
     return {};
 }
@@ -113,6 +114,14 @@ constexpr std::array<ParamSpec, static_cast<std::size_t> (P::Count)> kSpecs { {
       u8"3-bin frequency max-filter vibrato suppression) at which the detector fires.  Same scaling "
       u8"logic as the slope / d/dt detectors — lower fires earlier, higher fires at the steepest "
       u8"moment.  Catches tonal swells whose harmonic content evolves abruptly.  Double-click to reset." },
+    { "Threshold (dB below early peak)", -30.0, -3.0, 1.0, -12.0,
+      u8"Early-peak threshold detector: fires when the smoothed RMS reaches this many dB below the "
+      u8"local peak P measured in the early window after emergence.  −12 dB is the cross-validated "
+      u8"default; lower (e.g. −15 dB) fires earlier, higher (e.g. −9 dB) fires later.  Double-click to reset." },
+    { "Early-peak window (ms)",   50.0, 400.0, 10.0, 150.0,
+      u8"Early-peak threshold detector: duration (ms) after initial emergence over which the local "
+      u8"early peak P is measured.  150 ms isolates the attack from later crescendos and overblown "
+      u8"harmonic surges.  Double-click to reset." },
 } };
 
 }  // namespace sustain_picker_detail
@@ -209,7 +218,9 @@ measure::SustainOnsetDetectorConfig SustainOnsetDetectorPicker::getParams() cons
     cfg.rmsPeakFloorDb        = static_cast<float> (rows[(size_t) P::FloorDb       ].slider.getValue());
     cfg.arrivalCentsTolerance = static_cast<float> (rows[(size_t) P::CentsTolerance].slider.getValue());
     cfg.arrivalSustainMs      = static_cast<int>   (rows[(size_t) P::SustainMs     ].slider.getValue());
-    cfg.fluxDtPeakFraction    = static_cast<float> (rows[(size_t) P::FluxFraction  ].slider.getValue());
+    cfg.fluxDtPeakFraction    = static_cast<float> (rows[(size_t) P::FluxFraction     ].slider.getValue());
+    cfg.earlyPeakDbBelow      = static_cast<float> (rows[(size_t) P::EarlyPeakDbBelow ].slider.getValue());
+    cfg.earlyPeakWindowMs     = static_cast<int>   (rows[(size_t) P::EarlyPeakWindowMs].slider.getValue());
     if (auto k = getKind(); k.has_value())
         cfg.kind = *k;
     return cfg;
@@ -219,12 +230,14 @@ void SustainOnsetDetectorPicker::setParams (const measure::SustainOnsetDetectorC
 {
     using P = SustainOnsetDetectorPicker::Param;
     baseConfig = cfg;
-    rows[(size_t) P::SustainPercent].slider.setValue (cfg.sustainPercent,        juce::dontSendNotification);
-    rows[(size_t) P::RmsDtFraction ].slider.setValue (cfg.rmsDtPeakFraction,     juce::dontSendNotification);
-    rows[(size_t) P::FloorDb       ].slider.setValue (cfg.rmsPeakFloorDb,        juce::dontSendNotification);
-    rows[(size_t) P::CentsTolerance].slider.setValue (cfg.arrivalCentsTolerance, juce::dontSendNotification);
-    rows[(size_t) P::SustainMs     ].slider.setValue (cfg.arrivalSustainMs,      juce::dontSendNotification);
-    rows[(size_t) P::FluxFraction  ].slider.setValue (cfg.fluxDtPeakFraction,    juce::dontSendNotification);
+    rows[(size_t) P::SustainPercent   ].slider.setValue (cfg.sustainPercent,        juce::dontSendNotification);
+    rows[(size_t) P::RmsDtFraction    ].slider.setValue (cfg.rmsDtPeakFraction,     juce::dontSendNotification);
+    rows[(size_t) P::FloorDb          ].slider.setValue (cfg.rmsPeakFloorDb,        juce::dontSendNotification);
+    rows[(size_t) P::CentsTolerance   ].slider.setValue (cfg.arrivalCentsTolerance, juce::dontSendNotification);
+    rows[(size_t) P::SustainMs        ].slider.setValue (cfg.arrivalSustainMs,      juce::dontSendNotification);
+    rows[(size_t) P::FluxFraction     ].slider.setValue (cfg.fluxDtPeakFraction,    juce::dontSendNotification);
+    rows[(size_t) P::EarlyPeakDbBelow ].slider.setValue (cfg.earlyPeakDbBelow,      juce::dontSendNotification);
+    rows[(size_t) P::EarlyPeakWindowMs].slider.setValue (cfg.earlyPeakWindowMs,     juce::dontSendNotification);
 }
 
 void SustainOnsetDetectorPicker::setFromSchema (const schemas::SustainOnsetConfig& s)
@@ -240,6 +253,8 @@ void SustainOnsetDetectorPicker::setFromSchema (const schemas::SustainOnsetConfi
     cfg.spectralFftSize       = s.spectralFftSize;
     cfg.spectralHopSize       = s.spectralHopSize;
     cfg.fluxDtPeakFraction    = s.fluxDtPeakFraction;
+    cfg.earlyPeakDbBelow      = s.earlyPeakDbBelow;
+    cfg.earlyPeakWindowMs     = s.earlyPeakWindowMs;
     setParams (cfg);
 
     if (auto k = measure::sustainOnsetDetectorKindFromString (s.kind); k.has_value())
@@ -264,6 +279,8 @@ schemas::SustainOnsetConfig SustainOnsetDetectorPicker::toSchema() const
     out.spectralFftSize       = cfg.spectralFftSize;
     out.spectralHopSize       = cfg.spectralHopSize;
     out.fluxDtPeakFraction    = cfg.fluxDtPeakFraction;
+    out.earlyPeakDbBelow      = cfg.earlyPeakDbBelow;
+    out.earlyPeakWindowMs     = cfg.earlyPeakWindowMs;
     return out;
 }
 
@@ -296,9 +313,11 @@ bool SustainOnsetDetectorPicker::paramVisibleForKind (
         case P::RmsDtFraction:  return *k == K::RmsDerivativePeak;
         case P::FloorDb:        return *k == K::RmsDerivativePeak || *k == K::PerceptualAttackTime;
         case P::CentsTolerance: return *k == K::PitchArrival;
-        case P::SustainMs:      return *k == K::PitchArrival;
-        case P::FluxFraction:   return *k == K::SpectralFluxPeak;
-        case P::Count:          return false;
+        case P::SustainMs:         return *k == K::PitchArrival;
+        case P::FluxFraction:      return *k == K::SpectralFluxPeak;
+        case P::EarlyPeakDbBelow:  return *k == K::EarlyPeakThreshold;
+        case P::EarlyPeakWindowMs: return *k == K::EarlyPeakThreshold;
+        case P::Count:             return false;
     }
     return false;
 }

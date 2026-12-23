@@ -173,6 +173,8 @@ struct SustainOnsetConfig
     int    spectralFftSize            { 2048 };
     int    spectralHopSize            { 256 };
     float  fluxDtPeakFraction         { 0.30f };
+    float  earlyPeakDbBelow           { -12.0f };
+    int    earlyPeakWindowMs          { 150 };
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

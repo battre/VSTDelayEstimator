@@ -82,6 +82,7 @@ enum class SustainOnsetDetectorKind
     PitchArrival,          ///< first frame stably inside the sustained note's tolerance band
     SpectralFluxPeak,      ///< first frame reaching `frac × peak STFT SuperFlux`
     PerceptualAttackTime,  ///< Gordon (1987) loudness-slope centroid across the attack
+    EarlyPeakThreshold,    ///< Emergence + local early-peak threshold (immune to late swells)
 };
 
 [[nodiscard]] const char* toString (SustainOnsetDetectorKind k) noexcept;
@@ -130,19 +131,26 @@ struct SustainOnsetDetectorConfig
     /** Fraction of the search window's peak STFT flux at which the
      *  detector fires.  Same shape as the slope / d/dt detectors. */
     float fluxDtPeakFraction    { 0.30f };
+
+    // EarlyPeakThreshold
+    /** Threshold in dB below the local early peak P (e.g. -12 dB). */
+    float earlyPeakDbBelow      { -12.0f };
+    /** Window (ms) after emergence t0 over which the local early peak P is taken. */
+    int   earlyPeakWindowMs     { 150 };
 };
 
 [[nodiscard]] std::unique_ptr<SustainOnsetDetector> makeSustainOnsetDetector (
     SustainOnsetDetectorKind kind, const SustainOnsetDetectorConfig& cfg);
 
-[[nodiscard]] inline constexpr std::array<SustainOnsetDetectorKind, 5>
+[[nodiscard]] inline constexpr std::array<SustainOnsetDetectorKind, 6>
 allSustainOnsetDetectorKinds() noexcept
 {
     return { SustainOnsetDetectorKind::PercentOfSustain,
               SustainOnsetDetectorKind::RmsDerivativePeak,
               SustainOnsetDetectorKind::PitchArrival,
               SustainOnsetDetectorKind::SpectralFluxPeak,
-              SustainOnsetDetectorKind::PerceptualAttackTime };
+              SustainOnsetDetectorKind::PerceptualAttackTime,
+              SustainOnsetDetectorKind::EarlyPeakThreshold };
 }
 
 [[nodiscard]] juce::String describeSustainOnsetDetectorKind (SustainOnsetDetectorKind k);

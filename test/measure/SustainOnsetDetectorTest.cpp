@@ -158,7 +158,7 @@ TEST (SustainOnsetDetector, KindStringRoundTrip)
 {
     using namespace vstdelayest::measure;
     const auto kinds = allSustainOnsetDetectorKinds();
-    EXPECT_EQ (kinds.size(), 5u);
+    EXPECT_EQ (kinds.size(), 6u);
     for (auto k : kinds)
     {
         const auto s = toString (k);
@@ -567,4 +567,62 @@ TEST (SustainOnsetDetector, SpectralFluxPeakRejectsSteadyNoiseAndNearSilenceButF
     ASSERT_TRUE (idx.has_value());
     EXPECT_GE (*idx, onset - cfg.spectralFftSize);
     EXPECT_LE (*idx, onset + attack + cfg.spectralFftSize);
+}
+
+TEST (SustainOnsetDetector, EarlyPeakThresholdIgnoresLateCrescendoAndOverblow)
+{
+    using namespace vstdelayest::measure;
+
+    // Note starts at 100 ms (searchStart = 100 ms), ramps to 0.15 over 80 ms,
+    // holds at 0.15 until 600 ms, then swells 5x louder (0.75) from 600..1200 ms.
+    // EarlyPeakThreshold must anchor on the initial attack (~100..180 ms) and
+    // NOT be dragged late by the 600..1200 ms crescendo.
+    const int total       = ms (2'000);
+    const int searchStart = ms (100);
+    const int attackStart = ms (140);
+    const int attackLen   = ms (80);
+    const int swellStart  = ms (600);
+    const int swellLen    = ms (600);
+
+    juce::AudioBuffer<float> buf (1, total);
+    buf.clear();
+    const double omega = 2.0 * juce::MathConstants<double>::pi * 440.0 / kSampleRate;
+    for (int i = attackStart; i < total; ++i)
+    {
+        float env = 0.0f;
+        if (i < attackStart + attackLen)
+            env = 0.15f * static_cast<float> (i - attackStart) / static_cast<float> (attackLen);
+        else if (i < swellStart)
+            env = 0.15f;
+        else if (i < swellStart + swellLen)
+            env = 0.15f + 0.60f * static_cast<float> (i - swellStart) / static_cast<float> (swellLen);
+        else
+            env = 0.75f;
+        buf.setSample (0, i, env * static_cast<float> (std::sin (omega * i)));
+    }
+
+    SustainOnsetDetectorConfig cfg;
+    EXPECT_EQ (sustainOnsetDetectorKindFromString ("early_peak_threshold"),
+               SustainOnsetDetectorKind::EarlyPeakThreshold);
+    EXPECT_STREQ (toString (SustainOnsetDetectorKind::EarlyPeakThreshold),
+                  "early_peak_threshold");
+
+    auto det = makeSustainOnsetDetector (SustainOnsetDetectorKind::EarlyPeakThreshold, cfg);
+    const auto idx = det->findOnset (buf, {}, 69, searchStart, total - searchStart, kSampleRate, -6.0f);
+    ASSERT_TRUE (idx.has_value());
+    const double onsetMs = (*idx - searchStart) * 1000.0 / kSampleRate;
+    // Initial attack starts at +40 ms and reaches -12 dB (25% of 0.15) around +60 ms.
+    EXPECT_GE (onsetMs, 35.0);
+    EXPECT_LE (onsetMs, 110.0);
+}
+
+TEST (SustainOnsetDetector, EarlyPeakThresholdReturnsNulloptOnSilence)
+{
+    using namespace vstdelayest::measure;
+
+    juce::AudioBuffer<float> silent (1, ms (1'000));
+    silent.clear();
+    SustainOnsetDetectorConfig cfg;
+    auto det = makeSustainOnsetDetector (SustainOnsetDetectorKind::EarlyPeakThreshold, cfg);
+    EXPECT_FALSE (det->findOnset (silent, {}, 69, ms (100), ms (900), kSampleRate, -140.0f).has_value());
 }

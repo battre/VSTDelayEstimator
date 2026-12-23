@@ -331,6 +331,10 @@ std::string formatSustainDetector (const schemas::SustainOnsetConfig& cfg,
     if (k == "perceptual_attack_time")
         return juce::String::formatted ("Perceptual Attack Time (%g dB)",
                                         static_cast<double> (cfg.rmsPeakFloorDb)).toStdString();
+    if (k == "early_peak_threshold")
+        return juce::String::formatted ("Early Peak Threshold (%g dB, %d ms)",
+                                        static_cast<double> (cfg.earlyPeakDbBelow),
+                                        cfg.earlyPeakWindowMs).toStdString();
     return k.empty() ? std::string (schemas::kDefaultSustainOnsetDetector) : k;
 }
 

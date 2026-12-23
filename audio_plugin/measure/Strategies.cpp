@@ -332,6 +332,8 @@ public:
             sdcfg.spectralFftSize       = cs.spectralFftSize;
             sdcfg.spectralHopSize       = cs.spectralHopSize;
             sdcfg.fluxDtPeakFraction    = cs.fluxDtPeakFraction;
+            sdcfg.earlyPeakDbBelow      = cs.earlyPeakDbBelow;
+            sdcfg.earlyPeakWindowMs     = cs.earlyPeakWindowMs;
         }
 
         // PitchArrival needs YIN frames; the other three don't.  Only
@@ -571,6 +573,8 @@ public:
                     sdcfg.spectralFftSize       = cs.spectralFftSize;
                     sdcfg.spectralHopSize       = cs.spectralHopSize;
                     sdcfg.fluxDtPeakFraction    = cs.fluxDtPeakFraction;
+                    sdcfg.earlyPeakDbBelow      = cs.earlyPeakDbBelow;
+                    sdcfg.earlyPeakWindowMs     = cs.earlyPeakWindowMs;
                 }
 
                 for (const auto kind : allSustainOnsetDetectorKinds())

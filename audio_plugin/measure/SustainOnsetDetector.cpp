@@ -540,6 +540,153 @@ private:
     int   winMs;
 };
 
+// ── EarlyPeakThresholdDetector ──────────────────────────────────────────────
+
+/** Emergence + local early-peak threshold detector for sustained notes and
+ *  legato note-1 attacks.
+ *
+ *  1. Smooth the 10 ms RMS envelope with the same ~25 ms moving average PAT
+ *     uses, starting up to 90 ms before searchStart to measure pre-roll noise.
+ *  2. Emergence t0: first frame at/after searchStart where the envelope rises
+ *     +10 dB above the floor, where floor = max(preRollMedian, peakFirst1s - 50 dB).
+ *  3. Early peak P: max smoothed RMS in [t0, t0 + earlyPeakWindowMs] (default 150 ms).
+ *  4. Onset: first crossing of P + earlyPeakDbBelow (default -12 dB) at/after
+ *     searchStart, with sub-frame linear interpolation.
+ *
+ *  Because P is taken strictly in the first ~150 ms after emergence, later
+ *  crescendos or overblown harmonic jumps cannot pull the onset late. */
+class EarlyPeakThresholdDetector final : public SustainOnsetDetector
+{
+public:
+    EarlyPeakThresholdDetector (float dbBelowIn, int earlyWinMsIn, int rmsWinMsIn)
+        : dbBelow (dbBelowIn), earlyWinMs (earlyWinMsIn), winMs (rmsWinMsIn) {}
+
+    std::optional<int> findOnset (
+        const juce::AudioBuffer<float>& audio,
+        const std::vector<analysis::PitchFrame>& /*pitchFrames*/,
+        int /*midiNote*/,
+        int searchStart, int searchLen, int sampleRate,
+        float /*sustainLevelDbfs*/) const override
+    {
+        if (sampleRate <= 0 || searchLen <= 0)
+            return std::nullopt;
+        searchStart = std::max (0, searchStart);
+        const int windowSamples = std::max (1, msToSamples (winMs, sampleRate));
+        const int hopSamples    = std::max (1, windowSamples / 3);
+        const int searchEnd     = std::min (searchStart + searchLen, audio.getNumSamples());
+        const int lastStart     = searchEnd - windowSamples;
+        if (lastStart < searchStart)
+            return std::nullopt;
+
+        const int preSamples = msToSamples (90, sampleRate);
+        const int envStart   = std::max (0, searchStart - preSamples);
+        const auto mono      = foldToMono (audio);
+
+        std::vector<int>   frameCenters;
+        std::vector<float> rawRms;
+        const auto estFrames = static_cast<std::size_t> ((lastStart - envStart) / hopSamples + 2);
+        frameCenters.reserve (estFrames);
+        rawRms.reserve (estFrames);
+        for (int s = envStart; s <= lastStart; s += hopSamples)
+        {
+            frameCenters.push_back (s + windowSamples / 2);
+            rawRms.push_back (features::rms (mono, s, windowSamples));
+        }
+        if (rawRms.size() < 2)
+            return std::nullopt;
+
+        const auto smoothRms = smoothMovingAverage (
+            rawRms, smoothingRadiusFrames (hopSamples, sampleRate));
+
+        const int preCutoffSample = searchStart - msToSamples (10, sampleRate);
+        const int firstSecEnd     = std::min (searchEnd, searchStart + sampleRate);
+
+        std::vector<float> preVals;
+        float peakFirst1s = 0.0f;
+        std::size_t firstPostIdx = smoothRms.size();
+        for (std::size_t i = 0; i < smoothRms.size(); ++i)
+        {
+            const int c = frameCenters[i];
+            if (c < preCutoffSample)
+                preVals.push_back (smoothRms[i]);
+            if (c >= searchStart)
+            {
+                if (firstPostIdx == smoothRms.size())
+                    firstPostIdx = i;
+                if (c <= firstSecEnd)
+                    peakFirst1s = std::max (peakFirst1s, smoothRms[i]);
+            }
+        }
+
+        constexpr float kMinRms = 1.0e-6f;
+        if (firstPostIdx == smoothRms.size() || peakFirst1s < kMinRms)
+            return std::nullopt;
+
+        float preMedian = 0.0f;
+        if (! preVals.empty())
+        {
+            const auto mid = preVals.begin() + static_cast<std::ptrdiff_t> (preVals.size() / 2);
+            std::nth_element (preVals.begin(), mid, preVals.end());
+            preMedian = *mid;
+        }
+
+        const float floorLin     = std::max (preMedian, peakFirst1s * features::dbfsToLinear (-50.0f));
+        const float emergeThresh = floorLin * features::dbfsToLinear (10.0f);
+
+        std::size_t t0Idx = smoothRms.size();
+        for (std::size_t i = firstPostIdx; i < smoothRms.size(); ++i)
+        {
+            if (smoothRms[i] >= emergeThresh)
+            {
+                t0Idx = i;
+                break;
+            }
+        }
+        if (t0Idx == smoothRms.size())
+            return std::nullopt;
+
+        const int earlyPeakEndSample = frameCenters[t0Idx]
+                                       + msToSamples (std::max (10, earlyWinMs), sampleRate);
+        float earlyPeak = 0.0f;
+        for (std::size_t i = t0Idx; i < smoothRms.size(); ++i)
+        {
+            if (frameCenters[i] > earlyPeakEndSample)
+                break;
+            earlyPeak = std::max (earlyPeak, smoothRms[i]);
+        }
+        if (earlyPeak < kMinRms)
+            return std::nullopt;
+
+        const float onsetThresh = earlyPeak * features::dbfsToLinear (dbBelow);
+        for (std::size_t i = firstPostIdx; i < smoothRms.size(); ++i)
+        {
+            if (smoothRms[i] >= onsetThresh)
+            {
+                if (i > firstPostIdx && smoothRms[i - 1] < onsetThresh)
+                {
+                    const double denom = static_cast<double> (smoothRms[i] - smoothRms[i - 1]) + 1.0e-12;
+                    const double frac  = static_cast<double> (onsetThresh - smoothRms[i - 1]) / denom;
+                    const double interp = static_cast<double> (frameCenters[i - 1])
+                                          + frac * static_cast<double> (frameCenters[i] - frameCenters[i - 1]);
+                    return std::max (searchStart, static_cast<int> (std::lround (interp)));
+                }
+                return std::max (searchStart, frameCenters[i]);
+            }
+        }
+        return std::nullopt;
+    }
+
+    const char* name() const noexcept override
+    {
+        return toString (SustainOnsetDetectorKind::EarlyPeakThreshold);
+    }
+
+private:
+    float dbBelow;
+    int   earlyWinMs;
+    int   winMs;
+};
+
 }  // namespace sustain_detector_detail
 
 const char* toString (SustainOnsetDetectorKind k) noexcept
@@ -551,6 +698,7 @@ const char* toString (SustainOnsetDetectorKind k) noexcept
         case SustainOnsetDetectorKind::PitchArrival:          return "pitch_arrival";
         case SustainOnsetDetectorKind::SpectralFluxPeak:      return "spectral_flux_peak";
         case SustainOnsetDetectorKind::PerceptualAttackTime:  return "perceptual_attack_time";
+        case SustainOnsetDetectorKind::EarlyPeakThreshold:    return "early_peak_threshold";
     }
     return "perceptual_attack_time";
 }
@@ -562,6 +710,7 @@ std::optional<SustainOnsetDetectorKind> sustainOnsetDetectorKindFromString (cons
     if (s == "pitch_arrival")          return SustainOnsetDetectorKind::PitchArrival;
     if (s == "spectral_flux_peak")     return SustainOnsetDetectorKind::SpectralFluxPeak;
     if (s == "perceptual_attack_time") return SustainOnsetDetectorKind::PerceptualAttackTime;
+    if (s == "early_peak_threshold")   return SustainOnsetDetectorKind::EarlyPeakThreshold;
     return std::nullopt;
 }
 
@@ -600,6 +749,11 @@ juce::String describeSustainOnsetDetectorKind (SustainOnsetDetectorKind k)
                                  u8"attack region (up to 90 % of peak) weighted by squared positive "
                                  u8"loudness slope, gated by the adaptive floor.  Naturally tracks the "
                                  u8"perceived rhythmic beat of both fast attacks and slow swells.");
+        case SustainOnsetDetectorKind::EarlyPeakThreshold:
+            return app::utf8 (u8"Emergence + local early-peak threshold: finds when the smoothed RMS "
+                                 u8"first rises +10 dB above the pre-roll noise floor, measures the local "
+                                 u8"peak P over the next 150 ms, and fires at P − 12 dB.  Immune to late "
+                                 u8"crescendos and overblown harmonic surges on slow swells.");
     }
     return {};
 }
@@ -624,6 +778,9 @@ std::unique_ptr<SustainOnsetDetector> makeSustainOnsetDetector (
         case SustainOnsetDetectorKind::PerceptualAttackTime:
             return std::make_unique<PerceptualAttackTimeDetector> (
                 cfg.rmsPeakFloorDb, cfg.rmsWindowMs);
+        case SustainOnsetDetectorKind::EarlyPeakThreshold:
+            return std::make_unique<EarlyPeakThresholdDetector> (
+                cfg.earlyPeakDbBelow, cfg.earlyPeakWindowMs, cfg.rmsWindowMs);
     }
     return std::make_unique<PerceptualAttackTimeDetector> (
         cfg.rmsPeakFloorDb, cfg.rmsWindowMs);

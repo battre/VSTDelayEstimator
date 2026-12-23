@@ -283,6 +283,10 @@ juce::String formatSustainDetectorLabel (const std::string& name,
     if (name == "perceptual_attack_time")
         return juce::String::formatted ("Sustain Perceptual Attack Time (%g dB floor)",
                                         static_cast<double> (cfg.rmsPeakFloorDb));
+    if (name == "early_peak_threshold")
+        return juce::String::formatted ("Early Peak Threshold (%g dB, %d ms)",
+                                        static_cast<double> (cfg.earlyPeakDbBelow),
+                                        cfg.earlyPeakWindowMs);
     return juce::String (name);
 }
 

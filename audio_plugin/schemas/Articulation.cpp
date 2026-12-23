@@ -312,6 +312,10 @@ Node convert<SustainOnsetConfig>::encode (const SustainOnsetConfig& rhs)
     node["spectral_fft_size"]          = rhs.spectralFftSize;
     node["spectral_hop_size"]          = rhs.spectralHopSize;
     node["flux_dt_peak_fraction"]      = rhs.fluxDtPeakFraction;
+    if (rhs.earlyPeakDbBelow != -12.0f)
+        node["early_peak_db_below"]    = rhs.earlyPeakDbBelow;
+    if (rhs.earlyPeakWindowMs != 150)
+        node["early_peak_window_ms"]   = rhs.earlyPeakWindowMs;
     return node;
 }
 
@@ -330,6 +334,8 @@ bool convert<SustainOnsetConfig>::decode (const Node& node, SustainOnsetConfig& 
     if (node["spectral_fft_size"])       rhs.spectralFftSize       = node["spectral_fft_size"].as<int>();
     if (node["spectral_hop_size"])       rhs.spectralHopSize       = node["spectral_hop_size"].as<int>();
     if (node["flux_dt_peak_fraction"])   rhs.fluxDtPeakFraction    = node["flux_dt_peak_fraction"].as<float>();
+    if (node["early_peak_db_below"])     rhs.earlyPeakDbBelow      = node["early_peak_db_below"].as<float>();
+    if (node["early_peak_window_ms"])    rhs.earlyPeakWindowMs     = node["early_peak_window_ms"].as<int>();
     return true;
 }
 

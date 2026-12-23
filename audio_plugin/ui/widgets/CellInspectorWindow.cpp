@@ -430,7 +430,7 @@ private:
     bool                showAnalysisOnsets { false };
     std::array<bool, 7> detectorVisible        { false, false, false, false, false, false, false };
     std::array<bool, 6> legatoDetectorVisible  { false, false, false, false, false, false };
-    std::array<bool, 5> sustainDetectorVisible { false, false, false, false, false };
+    std::array<bool, 6> sustainDetectorVisible { false, false, false, false, false, false };
 
     [[nodiscard]] double totalSeconds() const noexcept
     {
@@ -1052,6 +1052,7 @@ private:
                 if (name == "pitch_arrival")          return juce::Colours::mediumspringgreen;
                 if (name == "spectral_flux_peak")     return juce::Colours::violet;
                 if (name == "perceptual_attack_time") return juce::Colours::coral;
+                if (name == "early_peak_threshold")   return juce::Colours::mediumspringgreen;
                 return juce::Colours::white;
             };
             auto sustainKindIndex = [] (const std::string& name) -> std::optional<std::size_t>
@@ -1062,6 +1063,7 @@ private:
                 if (name == "pitch_arrival")          return static_cast<std::size_t> (SK::PitchArrival);
                 if (name == "spectral_flux_peak")     return static_cast<std::size_t> (SK::SpectralFluxPeak);
                 if (name == "perceptual_attack_time") return static_cast<std::size_t> (SK::PerceptualAttackTime);
+                if (name == "early_peak_threshold")   return static_cast<std::size_t> (SK::EarlyPeakThreshold);
                 return std::nullopt;
             };
             for (const auto& [name, sec] : analysis->sustainOnsetByDetectorSec)
@@ -1508,6 +1510,7 @@ private:
                 if (n == "pitch_arrival")          return static_cast<std::size_t> (SK::PitchArrival);
                 if (n == "spectral_flux_peak")     return static_cast<std::size_t> (SK::SpectralFluxPeak);
                 if (n == "perceptual_attack_time") return static_cast<std::size_t> (SK::PerceptualAttackTime);
+                if (n == "early_peak_threshold")   return static_cast<std::size_t> (SK::EarlyPeakThreshold);
                 return std::nullopt;
             };
             bool addedSustainHeader = false;
@@ -1912,6 +1915,7 @@ private:
         SustainPitchArrival,
         SustainSpectralFluxPeak,
         SustainPerceptualAttackTime,
+        SustainEarlyPeakThreshold,
     };
     ClickSource clickSource { ClickSource::ManualAnchor };
     bool        userSelectedClickSource { false };
@@ -1944,10 +1948,10 @@ private:
         return v;
     }
     /** Same idea, separate state for the sustain-detector family.  Indexed
-     *  by `SustainOnsetDetectorKind` (5 entries). */
-    static std::array<bool, 5>& sustainDetectorVisible()
+     *  by `SustainOnsetDetectorKind` (6 entries). */
+    static std::array<bool, 6>& sustainDetectorVisible()
     {
-        static std::array<bool, 5> v { false, false, false, false, false };
+        static std::array<bool, 6> v { false, false, false, false, false, false };
         return v;
     }
 
@@ -2208,6 +2212,7 @@ private:
             case ClickSource::SustainPitchArrival:
             case ClickSource::SustainSpectralFluxPeak:
             case ClickSource::SustainPerceptualAttackTime:
+            case ClickSource::SustainEarlyPeakThreshold:
             {
                 const auto kind = clickSourceToSustainDetectorKind (src);
                 if (! kind.has_value()) return std::nullopt;
@@ -2251,6 +2256,7 @@ private:
             case ClickSource::SustainPitchArrival:
             case ClickSource::SustainSpectralFluxPeak:
             case ClickSource::SustainPerceptualAttackTime:
+            case ClickSource::SustainEarlyPeakThreshold:
                 return std::nullopt;
         }
         return std::nullopt;
@@ -2283,6 +2289,7 @@ private:
             case ClickSource::SustainPitchArrival:
             case ClickSource::SustainSpectralFluxPeak:
             case ClickSource::SustainPerceptualAttackTime:
+            case ClickSource::SustainEarlyPeakThreshold:
                 return std::nullopt;
         }
         return std::nullopt;
@@ -2299,6 +2306,7 @@ private:
             case ClickSource::SustainPitchArrival:         return SK::PitchArrival;
             case ClickSource::SustainSpectralFluxPeak:     return SK::SpectralFluxPeak;
             case ClickSource::SustainPerceptualAttackTime: return SK::PerceptualAttackTime;
+            case ClickSource::SustainEarlyPeakThreshold:   return SK::EarlyPeakThreshold;
             case ClickSource::ManualAnchor:
             case ClickSource::Note1:
             case ClickSource::Note2:
@@ -2353,6 +2361,7 @@ private:
                     case SK::PitchArrival:         return TK::YinConfidence;
                     case SK::SpectralFluxPeak:     return TK::SpectralFlux;
                     case SK::PerceptualAttackTime: return TK::PatWeight;
+                    case SK::EarlyPeakThreshold:   return TK::Rms;
                 }
             }
         }
@@ -2427,6 +2436,7 @@ private:
                     case SK::PitchArrival:         return ClickSource::SustainPitchArrival;
                     case SK::SpectralFluxPeak:     return ClickSource::SustainSpectralFluxPeak;
                     case SK::PerceptualAttackTime: return ClickSource::SustainPerceptualAttackTime;
+                    case SK::EarlyPeakThreshold:   return ClickSource::SustainEarlyPeakThreshold;
                 }
             }
         }
@@ -2538,6 +2548,7 @@ private:
         addSustain (42, ClickSource::SustainPitchArrival,         SK::PitchArrival);
         addSustain (43, ClickSource::SustainSpectralFluxPeak,     SK::SpectralFluxPeak);
         addSustain (44, ClickSource::SustainPerceptualAttackTime, SK::PerceptualAttackTime);
+        addSustain (45, ClickSource::SustainEarlyPeakThreshold,   SK::EarlyPeakThreshold);
 
         juce::Component::SafePointer<CellInspectorView> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&clickButton),
@@ -2572,6 +2583,7 @@ private:
                 case 42: safeThis->clickSource = ClickSource::SustainPitchArrival;         break;
                 case 43: safeThis->clickSource = ClickSource::SustainSpectralFluxPeak;     break;
                 case 44: safeThis->clickSource = ClickSource::SustainPerceptualAttackTime; break;
+                case 45: safeThis->clickSource = ClickSource::SustainEarlyPeakThreshold;   break;
                 default: return;
             }
             if (choice >= 10)
@@ -2645,6 +2657,7 @@ private:
         addSustain (203, SK::PitchArrival);
         addSustain (204, SK::SpectralFluxPeak);
         addSustain (205, SK::PerceptualAttackTime);
+        addSustain (206, SK::EarlyPeakThreshold);
 
         juce::Component::SafePointer<CellInspectorView> safeThis (this);
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&onsetsButton),
@@ -2664,7 +2677,7 @@ private:
                 legatoDetectorVisible()[idx] = ! legatoDetectorVisible()[idx];
                 safeThis->plot.setLegatoDetectorVisible (idx, legatoDetectorVisible()[idx]);
             }
-            else if (choice >= 201 && choice <= 205)
+            else if (choice >= 201 && choice <= 206)
             {
                 const auto idx = static_cast<std::size_t> (choice - 201);
                 sustainDetectorVisible()[idx] = ! sustainDetectorVisible()[idx];

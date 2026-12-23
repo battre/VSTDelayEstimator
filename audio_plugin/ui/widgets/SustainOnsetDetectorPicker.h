@@ -67,6 +67,8 @@ public:
         CentsTolerance,
         SustainMs,
         FluxFraction,
+        EarlyPeakDbBelow,
+        EarlyPeakWindowMs,
         Count
     };
 
