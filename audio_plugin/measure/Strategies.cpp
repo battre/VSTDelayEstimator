@@ -400,10 +400,13 @@ public:
                                     && cfg.articulation.legato.has_value()
                                   ? cfg.articulation.legato->holdFirstMs
                                   : 1'000;
+        const int holdSecondMs = cfg.articulation.legato.has_value()
+                                  ? std::clamp (cfg.articulation.legato->holdSecondMs, 500, 10'000)
+                                  : kLegatoSecondHoldMs;
 
         const int firstOnS    = msToSamples (kPreRollMs, sr);
         const int secondOnS   = firstOnS + msToSamples (holdFirstMs, sr);
-        const int secondOffS  = secondOnS + msToSamples (kLegatoSecondHoldMs, sr);
+        const int secondOffS  = secondOnS + msToSamples (holdSecondMs, sr);
         const int overlap     = msToSamples (kLegatoOverlapMs, sr);
 
         const int prevNote = cell.previousNote.value_or (

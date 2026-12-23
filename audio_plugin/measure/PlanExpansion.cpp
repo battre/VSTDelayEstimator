@@ -63,10 +63,13 @@ double estimateCellAudioSec (const schemas::Articulation& art)
             break;
         case schemas::ArticulationType::Legato:
         {
-            const double holdFirstMs = art.legato.has_value()
-                                           ? static_cast<double> (std::max (0, art.legato->holdFirstMs))
-                                           : 1'000.0;
-            strategyMs = kEstPreRollMs + holdFirstMs + kEstLegatoSecondHoldMs + kEstLegatoTailMs;
+            const double holdFirstMs  = art.legato.has_value()
+                                            ? static_cast<double> (std::max (0, art.legato->holdFirstMs))
+                                            : 1'000.0;
+            const double holdSecondMs = art.legato.has_value()
+                                            ? static_cast<double> (std::clamp (art.legato->holdSecondMs, 500, 10'000))
+                                            : kEstLegatoSecondHoldMs;
+            strategyMs = kEstPreRollMs + holdFirstMs + holdSecondMs + kEstLegatoTailMs;
             break;
         }
     }

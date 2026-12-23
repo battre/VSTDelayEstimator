@@ -339,6 +339,8 @@ Node convert<LegatoConfig>::encode (const LegatoConfig& rhs)
 {
     Node node;
     node["hold_first_ms"] = rhs.holdFirstMs;
+    if (rhs.holdSecondMs != 2000)
+        node["hold_second_ms"] = rhs.holdSecondMs;
 
     Node intervals (NodeType::Sequence);
     intervals.SetStyle (EmitterStyle::Flow);
@@ -360,7 +362,8 @@ bool convert<LegatoConfig>::decode (const Node& node, LegatoConfig& rhs)
     if (! node.IsMap())
         return false;
 
-    if (node["hold_first_ms"]) rhs.holdFirstMs = node["hold_first_ms"].as<int>();
+    if (node["hold_first_ms"])  rhs.holdFirstMs  = node["hold_first_ms"].as<int>();
+    if (node["hold_second_ms"]) rhs.holdSecondMs = node["hold_second_ms"].as<int>();
 
     if (const auto ivs = node["intervals"]; ivs && ivs.IsSequence())
     {

@@ -2288,6 +2288,138 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
+      // Adaptive note-2 hold duration for Legato: probe one worst-case
+      // transition (slowest velocity + wide leap) with a generous 4.5 s hold,
+      // then size hold_second_ms = clamp(ceil_100(onset + 800 ms), 1000, 4500).
+      // Cuts render time on fast/normal legatos while preventing truncation on
+      // multi-second glissandos/portamentos.
+      if (!args.noProbe && rangeFound &&
+          art.type == schemas::ArticulationType::Legato &&
+          art.legato.has_value()) {
+        try {
+          const auto &effVels = art.velocitiesOverride.has_value()
+                                    ? *art.velocitiesOverride
+                                    : proj->data().measurementDefaults.velocities;
+          const auto &effCc1 = art.cc1Override.has_value()
+                                   ? *art.cc1Override
+                                   : proj->data().measurementDefaults.cc1Values;
+          const auto &effCc11 = art.cc11Override.has_value()
+                                    ? *art.cc11Override
+                                    : proj->data().measurementDefaults.cc11Values;
+
+          const int probeVel =
+              effVels.empty()
+                  ? 64
+                  : *std::min_element(effVels.begin(), effVels.end());
+          const int probeCc1 = effCc1.empty() ? 80 : effCc1.front();
+          const int probeCc11 = effCc11.empty() ? 127 : effCc11.front();
+
+          const int lo = std::clamp(std::min(art.range.low, art.range.high), 0, 127);
+          const int hi = std::clamp(std::max(art.range.low, art.range.high), 0, 127);
+          const int mid = (lo + hi) / 2;
+
+          int startNote = -1;
+          int destNote = -1;
+          for (const int span : {7, 5, 2}) {
+            const int candStart = std::clamp(mid - span / 2, lo, std::max(lo, hi - span));
+            const int candDest = candStart + span;
+            if (candDest <= hi && keyswitchNotes.count(candStart) == 0 &&
+                keyswitchNotes.count(candDest) == 0) {
+              startNote = candStart;
+              destNote = candDest;
+              break;
+            }
+          }
+
+          if (startNote >= 0 && destNote >= 0) {
+            auto probeArt = art;
+            probeArt.legato->holdSecondMs = 4500;
+
+            measure::Cell probeCell;
+            probeCell.articulationName = probeArt.name;
+            probeCell.midiNote = destNote;
+            probeCell.previousNote = startNote;
+            probeCell.direction = schemas::LegatoDirection::Up;
+            probeCell.velocity = std::clamp(probeVel, 1, 127);
+            probeCell.cc1 = probeCc1;
+            probeCell.cc11 = probeCc11;
+
+            measure::StrategyConfig scfg;
+            scfg.articulation = probeArt;
+            scfg.sampleRate = sampleRate;
+            scfg.pdcSamples = 0;
+
+            auto strat = measure::makeStrategy(schemas::ArticulationType::Legato);
+            const auto prep = strat->prepare(probeCell, scfg);
+
+            juce::MidiBuffer midi;
+            const int bodyOffset = measure::appendPrefix(midi, probeArt, 0, sampleRate);
+            constexpr int ch = 1;
+            if (probeCc1 >= 0 && !measure::prefixSetsController(probeArt.prefix, 1))
+              midi.addEvent(juce::MidiMessage::controllerEvent(ch, 1, probeCc1), bodyOffset);
+            if (probeCc11 >= 0 && !measure::prefixSetsController(probeArt.prefix, 11))
+              midi.addEvent(juce::MidiMessage::controllerEvent(ch, 11, probeCc11), bodyOffset);
+            for (const auto meta : prep.midi)
+              midi.addEvent(meta.getMessage(), meta.samplePosition + bodyOffset);
+
+            measure::OfflineRenderer::Options ropts;
+            ropts.sampleRate = sampleRate;
+            ropts.blockSize = std::max(64, blockSize);
+            ropts.numChannels = 2;
+            const auto fullAudio = measure::OfflineRenderer::render(
+                manager, restore.pluginId, midi,
+                bodyOffset + prep.totalSamples, ropts);
+
+            const int avail = std::max(0, fullAudio.getNumSamples() - bodyOffset);
+            juce::AudioBuffer<float> bodyAudio(std::min(2, fullAudio.getNumChannels()),
+                                               std::max(1, avail));
+            bodyAudio.clear();
+            for (int c = 0; c < bodyAudio.getNumChannels(); ++c)
+              if (avail > 0)
+                bodyAudio.copyFrom(c, 0, fullAudio, c, bodyOffset, avail);
+
+            const auto metrics = strat->extract(bodyAudio, prep, scfg);
+            analysis::CellMetricsRead mread;
+            mread.threshold = metrics.timeToThresholdMs;
+            mread.peak = metrics.timeToPeakMs;
+            mread.ninetyPct = metrics.timeToNinetyPctSustainMs;
+            mread.pitch = metrics.timeToPitchArrivalMs;
+            mread.onsetByDetector = metrics.onsetMsByDetector;
+            mread.legatoOnsetByDetector = metrics.legatoOnsetMsByDetector;
+            mread.sustainOnsetByDetector = metrics.sustainOnsetMsByDetector;
+            if (metrics.peakDbfs.has_value())
+              mread.peakDbfs = static_cast<double>(*metrics.peakDbfs);
+
+            if (!analysis::isSilentCell(mread)) {
+              if (const auto onsetMs = analysis::pickPrimaryMetric(probeArt, mread);
+                  onsetMs.has_value() && *onsetMs >= 0.0) {
+                const int targetHoldMs = std::clamp(
+                    static_cast<int>(std::ceil((*onsetMs + 800.0) / 100.0)) * 100,
+                    1000, 4500);
+                if (targetHoldMs != art.legato->holdSecondMs) {
+                  art.legato->holdSecondMs = targetHoldMs;
+                  modified = true;
+                }
+                out << "  adaptive legato hold_second_ms: " << targetHoldMs
+                    << " ms (probed v=" << probeVel << " onset ~"
+                    << std::fixed << std::setprecision(0) << *onsetMs << " ms)\n";
+              }
+            }
+
+            measure::OfflineRenderer::FlushOptions fopts;
+            fopts.sampleRate = sampleRate;
+            fopts.blockSize = std::max(64, blockSize);
+            fopts.numChannels = 2;
+            fopts.thresholdDbfs = -70.0f;
+            fopts.holdMs = 50.0;
+            fopts.maxFlushMs = 2000.0;
+            measure::OfflineRenderer::flushTail(manager, restore.pluginId, fopts);
+          }
+        } catch (const std::exception &e) {
+          out << "  adaptive legato hold probe warning: " << e.what() << "\n";
+        }
+      }
+
       // When probing is enabled and the articulation would yield fewer than 50
       // measurement samples (common for RR=1 sustains or narrow-range patches),
       // decrease range.step (down to 1) to aim for >= 50 samples.
