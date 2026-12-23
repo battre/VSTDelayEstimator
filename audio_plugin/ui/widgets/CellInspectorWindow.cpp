@@ -128,15 +128,17 @@ public:
         }
 
         analysis = an;
+        const double minT  = minTimeSeconds();
         const double total = (analysis != nullptr && analysis->audio.getNumSamples() > 0)
                                 ? analysis->audio.getNumSamples()
                                       / static_cast<double> (analysis->sampleRate)
                                 : 1.0;
+        const double span  = total - minT;
 
         if (! hadAnalysis || analysis == nullptr)
         {
-            // First cell: fit to file.
-            viewStart = 0.0;
+            // First cell: fit to file (including any artificial lead-in silence).
+            viewStart = minT;
             viewEnd   = total;
         }
         else
@@ -148,17 +150,18 @@ public:
             const double prevWidth = std::max (1e-4, prevEnd - prevStart);
             const double newAnchor = offsetAnchorSec();
             const double relStart  = prevStart - *prevAnchor;
-            if (prevWidth >= total)
+            if (prevWidth >= span)
             {
-                viewStart = 0.0;
+                viewStart = minT;
                 viewEnd   = total;
             }
             else
             {
-                viewStart = juce::jlimit (0.0, total - prevWidth, newAnchor + relStart);
+                viewStart = juce::jlimit (minT, total - prevWidth, newAnchor + relStart);
                 viewEnd   = viewStart + prevWidth;
             }
         }
+        playheadSec = minT;
 
         // Re-anchor the loop region the same way: if the user dragged a
         // selection around the anchor in cell A, that selection follows the
@@ -167,9 +170,9 @@ public:
         // On the very first cell opened in the inspector, pre-select a sensible
         // default loop region so pressing Play immediately loops the attack or
         // legato transition without a manual drag:
-        //   - Short / Sustain / Legato attack: [0.0 s, 1.0 s] (60 BPM pulse
-        //     starting at t=0 ms with the pre-roll before Note 1; if Note 1 is
-        //     unusually late, shifts to start 200 ms before Note 1).
+        //   - Short / Sustain / Legato attack: [-0.8 s, 1.0 s] (includes the
+        //     800 ms artificial lead-in silence + pre-roll before Note 1; if
+        //     Note 1 is unusually late, starts 1.0 s before Note 1).
         //   - Legato transition: [Note 2 - 500 ms, max(Note 2, est. transition) + 1.0 s]
         //     so Note 1 is heard for at least 500 ms and Note 2 for at least ~1 s.
         loopStart.reset();
@@ -177,8 +180,8 @@ public:
         if (savedRelLoop.has_value() && analysis != nullptr)
         {
             const double newAnchor = offsetAnchorSec();
-            const double s = juce::jlimit (0.0, total, newAnchor + savedRelLoop->first);
-            const double e = juce::jlimit (0.0, total, newAnchor + savedRelLoop->second);
+            const double s = juce::jlimit (minT, total, newAnchor + savedRelLoop->first);
+            const double e = juce::jlimit (minT, total, newAnchor + savedRelLoop->second);
             if (e - s > 1e-4)
             {
                 loopStart = s;
@@ -187,9 +190,9 @@ public:
         }
         else if (! hadAnalysis && analysis != nullptr && total > 1e-4)
         {
-            constexpr double kDefaultAttackLoopSec = 1.0;  // 60 BPM pulse
+            constexpr double kDefaultAttackLoopSec = 1.0;  // 60 BPM pulse after t=0
             const double anchor = offsetAnchorSec();
-            double s = 0.0;
+            double s = minT;
             double e = 0.0;
             if (analysis->isLegato)
             {
@@ -203,15 +206,17 @@ public:
                         estEndBase = std::max (anchor, it->second);
                     }
                 }
-                s = juce::jlimit (0.0, total, anchor - 0.5);
-                e = juce::jlimit (0.0, total, estEndBase + 1.0);
+                s = juce::jlimit (minT, total, anchor - 0.5);
+                e = juce::jlimit (minT, total, estEndBase + 1.0);
             }
             else
             {
-                // Start at t=0 ms so the pre-roll before Note 1 is included;
-                // only shift later if Note 1 sits unusually far into the file.
-                s = (anchor <= 0.5) ? 0.0 : juce::jlimit (0.0, total, anchor - 0.2);
-                e = std::min (total, s + kDefaultAttackLoopSec);
+                // Start at minT (-0.8 s) so the 800 ms artificial lead-in
+                // silence + pre-roll before Note 1 are included; only shift
+                // later if Note 1 sits unusually far into the file.
+                s = (anchor <= 0.5) ? minT
+                                    : juce::jlimit (minT, total, anchor - 0.2 - leadInSeconds());
+                e = std::min (total, std::max (0.0, s + leadInSeconds()) + kDefaultAttackLoopSec);
             }
             if (e - s > 1e-4)
             {
@@ -223,6 +228,18 @@ public:
     }
 
     void setPlayheadSec (double s) noexcept { playheadSec = s; }
+
+    /** Artificial lead-in silence prepended before Shorts, Sustains, Trills,
+     *  and Legato Attacks so the ear can settle before the note starts.
+     *  Legato Transitions already have Note 1 before Note 2, so they need none. */
+    static constexpr double kAttackLeadInSec = 0.8;
+
+    [[nodiscard]] double leadInSeconds() const noexcept
+    {
+        return (analysis != nullptr && ! analysis->isLegato) ? kAttackLeadInSec : 0.0;
+    }
+
+    [[nodiscard]] double minTimeSeconds() const noexcept { return -leadInSeconds(); }
 
     [[nodiscard]] double getViewStart() const noexcept { return viewStart; }
     [[nodiscard]] double getViewEnd()   const noexcept { return viewEnd; }
@@ -259,21 +276,23 @@ public:
 
     void setViewRange (double start, double end)
     {
+        const auto minT  = minTimeSeconds();
         const auto total = totalSeconds();
+        const auto span  = total - minT;
         const auto requestedWidth = std::max (1e-4, end - start);
         // Preserve the requested width when one edge would clip past a
         // boundary — clamping each edge independently collapses the
         // window into a zoom, which made a plain drag-scroll look like a
         // zoom whenever it ran into the start / end of the file.
-        if (requestedWidth > total)
+        if (requestedWidth > span)
         {
-            viewStart = 0.0;
+            viewStart = minT;
             viewEnd   = total;
         }
-        else if (start < 0.0)
+        else if (start < minT)
         {
-            viewStart = 0.0;
-            viewEnd   = requestedWidth;
+            viewStart = minT;
+            viewEnd   = minT + requestedWidth;
         }
         else if (end > total)
         {
@@ -291,13 +310,13 @@ public:
     void zoomBy (double factor, double centreSec)
     {
         const auto width = viewEnd - viewStart;
-        const auto newWidth = juce::jlimit (0.001, totalSeconds(), width / factor);
+        const auto newWidth = juce::jlimit (0.001, totalSeconds() - minTimeSeconds(), width / factor);
         const auto frac = (centreSec - viewStart) / std::max (1e-9, width);
         const auto newStart = centreSec - frac * newWidth;
         setViewRange (newStart, newStart + newWidth);
     }
 
-    void resetZoom() { setViewRange (0.0, totalSeconds()); }
+    void resetZoom() { setViewRange (minTimeSeconds(), totalSeconds()); }
 
     // ── Mouse interactions: shift+drag → loop region; plain drag → scroll. ──
     void mouseDown (const juce::MouseEvent& e) override
@@ -432,14 +451,24 @@ private:
         g.setColour (theme::surface());
         g.fillRect (area);
 
+        // Shade the artificial lead-in silence region [minTime, 0.0) so it is
+        // visually distinct from the recorded audio clip.
+        if (viewStart < 0.0)
+        {
+            const float x0 = timeToX (viewStart, viewStart, viewEnd, area);
+            const float x1 = timeToX (std::min (0.0, viewEnd), viewStart, viewEnd, area);
+            if (x1 > x0)
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.18f));
+                g.fillRect (juce::Rectangle<float> (x0, static_cast<float> (area.getY()),
+                                                    x1 - x0, static_cast<float> (area.getHeight())));
+            }
+        }
+
         const auto* x = analysis->audio.getReadPointer (0);
         const int n   = analysis->audio.getNumSamples();
         const int sr  = analysis->sampleRate;
-        const int startSample = juce::jlimit (0, n - 1,
-                                                static_cast<int> (viewStart * sr));
-        const int endSample   = juce::jlimit (startSample + 1, n,
-                                                static_cast<int> (viewEnd   * sr));
-        const auto numPixels  = area.getWidth();
+        const auto numPixels  = std::max (1, area.getWidth());
         const float midY      = static_cast<float> (area.getCentreY());
         const float halfH     = static_cast<float> (area.getHeight()) / 2.0f - 2.0f;
 
@@ -454,14 +483,25 @@ private:
             peakAbs = std::max (peakAbs, std::abs (x[s]));
         const float scale = peakAbs > 1.0e-6f ? 1.0f / peakAbs : 1.0f;
 
+        const double viewSpan = std::max (1e-9, viewEnd - viewStart);
         g.setColour (theme::accent());
         for (int p = 0; p < numPixels; ++p)
         {
-            const int s0 = startSample
-                              + (p * (endSample - startSample)) / numPixels;
-            const int s1 = startSample
-                              + ((p + 1) * (endSample - startSample)) / numPixels;
-            if (s1 <= s0) continue;
+            const double t0 = viewStart + (static_cast<double> (p)     / numPixels) * viewSpan;
+            const double t1 = viewStart + (static_cast<double> (p + 1) / numPixels) * viewSpan;
+            const int rawS0 = static_cast<int> (std::floor (t0 * sr));
+            const int rawS1 = static_cast<int> (std::ceil  (t1 * sr));
+            const float xpx = static_cast<float> (area.getX() + p);
+
+            if (rawS1 <= 0 || rawS0 >= n)
+            {
+                // Artificial lead-in silence: draw flat zero line.
+                g.drawHorizontalLine (static_cast<int> (std::lround (midY)), xpx, xpx + 1.0f);
+                continue;
+            }
+
+            const int s0 = juce::jlimit (0, n - 1, rawS0);
+            const int s1 = juce::jlimit (s0 + 1, n, rawS1);
             float lo = 0.0f, hi = 0.0f;
             // Use channel 0 for simplicity; multi-channel callers can pre-mix.
             for (int s = s0; s < s1; ++s)
@@ -469,9 +509,16 @@ private:
                 lo = std::min (lo, x[s]);
                 hi = std::max (hi, x[s]);
             }
-            const float xpx = static_cast<float> (area.getX() + p);
             g.drawLine (xpx, midY - hi * scale * halfH,
                           xpx, midY - lo * scale * halfH);
+        }
+
+        if (viewStart < 0.0 && viewEnd > 0.0)
+        {
+            const float xZero = timeToX (0.0, viewStart, viewEnd, area);
+            g.setColour (theme::textDim().withAlpha (0.4f));
+            g.drawLine (xZero, static_cast<float> (area.getY()),
+                        xZero, static_cast<float> (area.getBottom()), 1.0f);
         }
 
         g.setColour (theme::textDim());
@@ -1967,17 +2014,24 @@ private:
     juce::AudioBuffer<float>       playbackBuffer;
     juce::AudioBuffer<float>       pristinePlaybackBuffer;
 
+    [[nodiscard]] double playbackLeadInSec() const noexcept
+    {
+        return plot.leadInSeconds();
+    }
+
     void rebuildPlaybackBuffer()
     {
         const int origCh = analysis.audio.getNumChannels();
         const int numS   = analysis.audio.getNumSamples();
         const int sr     = analysis.sampleRate;
+        const int leadS  = juce::roundToInt (playbackLeadInSec() * static_cast<double> (sr));
+        const int totalS = leadS + numS;
 
         // Split modes always produce a 2-channel buffer; overlay preserves
         // the original channel layout.
         const bool split = (monitorMode != MonitorMode::Overlay);
         const int numCh  = split ? 2 : std::max (1, origCh);
-        playbackBuffer.setSize (numCh, numS, /*keepExistingContent*/ false,
+        playbackBuffer.setSize (numCh, totalS, /*keepExistingContent*/ false,
                                   /*clearExtraSpace*/ true,
                                   /*avoidReallocating*/ true);
         playbackBuffer.clear();
@@ -1990,7 +2044,7 @@ private:
         if (! split)
         {
             for (int ch = 0; ch < numCh; ++ch)
-                playbackBuffer.copyFrom (ch, 0, analysis.audio, ch, 0, numS);
+                playbackBuffer.copyFrom (ch, leadS, analysis.audio, ch, 0, numS);
         }
         else
         {
@@ -2004,11 +2058,11 @@ private:
             const int   chToSum = std::min (2, origCh);
             const float sumGain = (chToSum == 1) ? 1.41421356f : 1.0f;
             for (int ch = 0; ch < chToSum; ++ch)
-                playbackBuffer.addFrom (instCh, 0, analysis.audio, ch, 0, numS, sumGain);
+                playbackBuffer.addFrom (instCh, leadS, analysis.audio, ch, 0, numS, sumGain);
 
-            const float peak = playbackBuffer.getMagnitude (instCh, 0, numS);
+            const float peak = playbackBuffer.getMagnitude (instCh, leadS, numS);
             if (peak > 0.98f)
-                playbackBuffer.applyGain (instCh, 0, numS, 0.98f / peak);
+                playbackBuffer.applyGain (instCh, leadS, numS, 0.98f / peak);
         }
 
         if (const auto clickSec = clickSourceSec(); clickSec.has_value())
@@ -2019,7 +2073,7 @@ private:
             const int len    = std::max (1, static_cast<int> (0.006 * sr));
             const double f   = 1800.0;
             const float amp  = split ? 0.63f : 0.45f;
-            const auto start = static_cast<int> (std::round (*clickSec * sr));
+            const auto start = leadS + static_cast<int> (std::round (*clickSec * sr));
 
             // Channel mask for the click: overlay → every channel; split →
             // whichever channel was reserved for the click.
@@ -2033,7 +2087,7 @@ private:
             for (int i = 0; i < len; ++i)
             {
                 const int dst = start + i;
-                if (dst < 0 || dst >= numS) continue;
+                if (dst < 0 || dst >= totalS) continue;
                 const double t   = static_cast<double> (i) / sr;
                 const double win = 0.5 * (1.0 - std::cos (2.0 * juce::MathConstants<double>::pi
                                                               * i / std::max (1, len - 1)));
@@ -2056,8 +2110,9 @@ private:
         const int fadeSamples = juce::roundToInt (0.010 * static_cast<double> (sr));
         if (fadeSamples < 2) return;
 
-        const int loopStartSample = juce::roundToInt (region.first  * static_cast<double> (sr));
-        const int loopEndSample   = juce::roundToInt (region.second * static_cast<double> (sr));
+        const double leadInSec    = playbackLeadInSec();
+        const int loopStartSample = juce::roundToInt ((region.first  + leadInSec) * static_cast<double> (sr));
+        const int loopEndSample   = juce::roundToInt ((region.second + leadInSec) * static_cast<double> (sr));
         const int numSamples      = playbackBuffer.getNumSamples();
         const int numChannels     = playbackBuffer.getNumChannels();
 
@@ -2942,14 +2997,15 @@ private:
         if (loopRegion.has_value())
             applyLoopFades (*loopRegion);
 
+        const double leadInSec = playbackLeadInSec();
         hosting::PreviewAudioPlayer::PlayOptions opts;
         opts.sampleRate   = static_cast<double> (analysis.sampleRate);
-        opts.startSeconds = startSec;
+        opts.startSeconds = std::max (0.0, startSec + leadInSec);
         opts.loop         = loopRegion.has_value();
         if (loopRegion.has_value())
         {
-            opts.loopStartSeconds = loopRegion->first;
-            opts.loopEndSeconds   = loopRegion->second;
+            opts.loopStartSeconds = std::max (0.0, loopRegion->first  + leadInSec);
+            opts.loopEndSeconds   = std::max (0.0, loopRegion->second + leadInSec);
         }
 
         previewPlayer->playBuffer (this, playbackBuffer, opts);
@@ -2963,7 +3019,7 @@ private:
         if (previewPlayer != nullptr)
             previewPlayer->stop (this);
         playButton.setToggleState (false, juce::dontSendNotification);
-        plot.setPlayheadSec (0.0);
+        plot.setPlayheadSec (plot.minTimeSeconds());
         plot.repaint();
     }
 
@@ -2975,7 +3031,7 @@ private:
             playButton.setToggleState (false, juce::dontSendNotification);
             return;
         }
-        const auto pos = previewPlayer->getPositionSeconds (this);
+        const auto pos = previewPlayer->getPositionSeconds (this) - playbackLeadInSec();
         plot.setPlayheadSec (pos);
         plot.repaint();
     }
