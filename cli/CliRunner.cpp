@@ -3016,11 +3016,16 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
     struct RecomputeJob {
       juce::File wavFile;
       juce::File featFile;
+      schemas::ArticulationType type{schemas::ArticulationType::Legato};
       int note1{0};
       int note2{0};
       int holdFirstMs{1000};
       int soundingOffsetSemitones{0};
-      schemas::LegatoOnsetConfig targetCfg;
+      float sustainLevelDbfs{-20.0f};
+      bool recomputeLegato{false};
+      bool recomputeSustain{false};
+      schemas::LegatoOnsetConfig targetLegatoCfg;
+      schemas::SustainOnsetConfig targetSustainCfg;
     };
 
     std::vector<RecomputeJob> jobs;
@@ -3028,12 +3033,21 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
       if (cell.status != schemas::CellStatus::Done)
         continue;
       const auto parsed = measure::parseCellId(cell.cellId);
-      if (!parsed.has_value() || parsed->warmup ||
-          !parsed->startNote.has_value())
+      if (!parsed.has_value() || parsed->warmup)
         continue;
       const auto it = artByKey.find(parsed->articulationKey);
-      if (it == artByKey.end() ||
-          it->second.type != schemas::ArticulationType::Legato)
+      if (it == artByKey.end())
+        continue;
+
+      const auto type = it->second.type;
+      const bool isLegato = (type == schemas::ArticulationType::Legato);
+      const bool isSustainLike =
+          (type == schemas::ArticulationType::Sustain ||
+           type == schemas::ArticulationType::Trill ||
+           type == schemas::ArticulationType::FromPrefix);
+      if (!isLegato && !isSustainLike)
+        continue;
+      if (isLegato && !parsed->startNote.has_value())
         continue;
 
       const auto featFile = runDir.getChildFile(cell.featuresPath);
@@ -3045,16 +3059,41 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
       if (!read.has_value() || analysis::isSilentCell(*read))
         continue;
 
-      const schemas::LegatoOnsetConfig targetCfg =
+      const schemas::LegatoOnsetConfig targetLegatoCfg =
           it->second.legatoOnset.value_or(schemas::LegatoOnsetConfig{});
-      if (!args.force && read->legatoOnsetConfigSnapshot == targetCfg)
+      const schemas::SustainOnsetConfig targetSustainCfg =
+          it->second.sustainOnset.value_or(schemas::SustainOnsetConfig{});
+
+      const bool missingEarlyPeak =
+          (read->sustainOnsetByDetector.find("early_peak_threshold") ==
+           read->sustainOnsetByDetector.end());
+      const bool doLegato =
+          isLegato &&
+          (args.force || read->legatoOnsetConfigSnapshot != targetLegatoCfg);
+      const bool doSustain =
+          args.force || missingEarlyPeak ||
+          read->sustainOnsetConfigSnapshot != targetSustainCfg;
+      if (!doLegato && !doSustain)
         continue;
 
       const int holdFirstMs =
           it->second.legato.has_value() ? it->second.legato->holdFirstMs : 1000;
-      jobs.push_back({wavFile, featFile, *parsed->startNote, parsed->note,
-                      holdFirstMs, it->second.soundingOffsetSemitones,
-                      targetCfg});
+      const float sustainLvl =
+          read->sustainLevelDbfs.has_value()
+              ? static_cast<float>(*read->sustainLevelDbfs)
+              : -20.0f;
+      jobs.push_back({wavFile,
+                      featFile,
+                      type,
+                      parsed->startNote.value_or(parsed->note),
+                      parsed->note,
+                      holdFirstMs,
+                      it->second.soundingOffsetSemitones,
+                      sustainLvl,
+                      doLegato,
+                      doSustain,
+                      targetLegatoCfg,
+                      targetSustainCfg});
     }
 
     std::atomic<std::size_t> nextJob{0};
@@ -3090,34 +3129,64 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
             reader->read(&cached.audio, 0, cached.audio.getNumSamples(), 0,
                          true, true);
 
-            auto lcfg = analysis::toLegatoCfg(job.targetCfg);
-            lcfg.soundingOffsetSemitones = job.soundingOffsetSemitones;
-            const auto tsfMs = analysis::recomputeLegatoOnsetMs(
-                cached, measure::LegatoOnsetDetectorKind::TargetedSpectralFlux,
-                lcfg, job.note1, job.note2, job.holdFirstMs);
-            const auto hebMs = analysis::recomputeLegatoOnsetMs(
-                cached, measure::LegatoOnsetDetectorKind::HarmonicEnergyBalance,
-                lcfg, job.note1, job.note2, job.holdFirstMs);
-
             auto metricsNode = node["metrics"];
             if (!metricsNode || !metricsNode.IsMap())
               continue;
-            auto legatoNode = metricsNode["legato_onset_ms"];
-            if (!legatoNode || !legatoNode.IsMap())
-              legatoNode = YAML::Node(YAML::NodeType::Map);
 
-            if (tsfMs.has_value())
-              legatoNode["targeted_spectral_flux"] = *tsfMs;
-            else
-              legatoNode.remove("targeted_spectral_flux");
+            if (job.recomputeLegato) {
+              auto lcfg = analysis::toLegatoCfg(job.targetLegatoCfg);
+              lcfg.soundingOffsetSemitones = job.soundingOffsetSemitones;
+              const auto tsfMs = analysis::recomputeLegatoOnsetMs(
+                  cached, measure::LegatoOnsetDetectorKind::TargetedSpectralFlux,
+                  lcfg, job.note1, job.note2, job.holdFirstMs);
+              const auto hebMs = analysis::recomputeLegatoOnsetMs(
+                  cached, measure::LegatoOnsetDetectorKind::HarmonicEnergyBalance,
+                  lcfg, job.note1, job.note2, job.holdFirstMs);
 
-            if (hebMs.has_value())
-              legatoNode["harmonic_energy_balance"] = *hebMs;
-            else
-              legatoNode.remove("harmonic_energy_balance");
+              auto legatoNode = metricsNode["legato_onset_ms"];
+              if (!legatoNode || !legatoNode.IsMap())
+                legatoNode = YAML::Node(YAML::NodeType::Map);
 
-            metricsNode["legato_onset_ms"] = legatoNode;
-            metricsNode["legato_onset_config"] = job.targetCfg;
+              if (tsfMs.has_value())
+                legatoNode["targeted_spectral_flux"] = *tsfMs;
+              else
+                legatoNode.remove("targeted_spectral_flux");
+
+              if (hebMs.has_value())
+                legatoNode["harmonic_energy_balance"] = *hebMs;
+              else
+                legatoNode.remove("harmonic_energy_balance");
+
+              metricsNode["legato_onset_ms"] = legatoNode;
+              metricsNode["legato_onset_config"] = job.targetLegatoCfg;
+            }
+
+            if (job.recomputeSustain) {
+              const auto scfg = analysis::toSustainCfg(job.targetSustainCfg);
+              const auto eptMs =
+                  (job.type == schemas::ArticulationType::Legato)
+                      ? analysis::recomputeLegatoAttackOnsetMs(
+                            cached,
+                            measure::SustainOnsetDetectorKind::EarlyPeakThreshold,
+                            scfg, job.note1, job.holdFirstMs)
+                      : analysis::recomputeSustainOnsetMs(
+                            cached,
+                            measure::SustainOnsetDetectorKind::EarlyPeakThreshold,
+                            scfg, job.note2, job.sustainLevelDbfs);
+
+              auto sustainNode = metricsNode["sustain_onset_ms"];
+              if (!sustainNode || !sustainNode.IsMap())
+                sustainNode = YAML::Node(YAML::NodeType::Map);
+
+              if (eptMs.has_value())
+                sustainNode["early_peak_threshold"] = *eptMs;
+              else
+                sustainNode.remove("early_peak_threshold");
+
+              metricsNode["sustain_onset_ms"] = sustainNode;
+              metricsNode["sustain_onset_config"] = job.targetSustainCfg;
+            }
+
             node["metrics"] = metricsNode;
 
             io::YamlIO::saveAtomic(job.featFile, node);
