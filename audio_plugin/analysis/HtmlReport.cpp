@@ -1290,6 +1290,7 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
   border-radius: 6px;
 }
 .vel-filter-label { font-size: 12px; color: var(--text-dim); font-weight: 600; margin-right: 2px; }
+.vel-filter-sep { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
 .search-input {
   background: var(--surface);
   color: var(--text);
@@ -1569,7 +1570,8 @@ juce::String renderLegatoDirIntervalInner (
     const std::vector<CellObservation>& observations,
     std::optional<int>                  velFilter,
     bool                                includeVelCrossTable,
-    const std::vector<VelocityBucket>&  perVelocity)
+    const std::vector<VelocityBucket>&  perVelocity,
+    std::optional<int>                  cc1Filter = std::nullopt)
 {
     std::map<std::string, std::vector<double>> byDir;
     std::map<int, std::vector<double>>         byInterval;
@@ -1578,6 +1580,8 @@ juce::String renderLegatoDirIntervalInner (
         if (obs.isOutlier)
             continue;
         if (velFilter.has_value() && obs.velocity != *velFilter)
+            continue;
+        if (cc1Filter.has_value() && (! obs.cc1.has_value() || *obs.cc1 != *cc1Filter))
             continue;
         if (obs.direction.has_value())
             byDir[*obs.direction].push_back (obs.ms);
@@ -1644,6 +1648,8 @@ juce::String renderLegatoDirIntervalInner (
                     {
                         if (obs.isOutlier || obs.velocity != b.velocity || ! obs.startNote.has_value())
                             continue;
+                        if (cc1Filter.has_value() && (! obs.cc1.has_value() || *obs.cc1 != *cc1Filter))
+                            continue;
                         if (std::abs (obs.note - *obs.startNote) == semi)
                             cellVals.push_back (obs.ms);
                     }
@@ -1676,6 +1682,8 @@ juce::String renderLegatoDirIntervalInner (
                     for (const auto& obs : observations)
                     {
                         if (obs.isOutlier || obs.velocity != b.velocity || ! obs.direction.has_value())
+                            continue;
+                        if (cc1Filter.has_value() && (! obs.cc1.has_value() || *obs.cc1 != *cc1Filter))
                             continue;
                         if (*obs.direction == dir)
                             cellVals.push_back (obs.ms);
@@ -1993,20 +2001,37 @@ juce::String renderReportScript (
     });
   }
 
-  // Velocity-Stratified Drilldown Pill Bars
+  // Velocity- & CC1-Stratified Drilldown Pill Bars
   var velBars = Array.prototype.slice.call(document.querySelectorAll(".vel-filter-bar"));
   velBars.forEach(function(bar) {
-    var pills = Array.prototype.slice.call(bar.querySelectorAll("button[data-vel]"));
+    var velPills = Array.prototype.slice.call(bar.querySelectorAll("button[data-vel]"));
+    var cc1Pills = Array.prototype.slice.call(bar.querySelectorAll("button[data-cc1]"));
     var drill = bar.closest("details.drilldown");
     if (!drill) return;
-    pills.forEach(function(pill) {
+    var activeVel = "all";
+    var activeCc1 = "all";
+    function syncPanes() {
+      var panes = Array.prototype.slice.call(drill.querySelectorAll(".vel-pane"));
+      panes.forEach(function(pane) {
+        var pv = pane.getAttribute("data-vel-pane") || "any";
+        var pc = pane.getAttribute("data-cc1-pane") || "any";
+        var velMatch = (pv === "any") || (pv === activeVel);
+        var cc1Match = (pc === "any") || (pc === activeCc1);
+        pane.hidden = !(velMatch && cc1Match);
+      });
+    }
+    velPills.forEach(function(pill) {
       pill.addEventListener("click", function() {
-        var targetVel = pill.getAttribute("data-vel");
-        pills.forEach(function(p) { p.classList.toggle("active", p === pill); });
-        var panes = Array.prototype.slice.call(drill.querySelectorAll(".vel-pane[data-vel-pane]"));
-        panes.forEach(function(pane) {
-          pane.hidden = pane.getAttribute("data-vel-pane") !== targetVel;
-        });
+        activeVel = pill.getAttribute("data-vel");
+        velPills.forEach(function(p) { p.classList.toggle("active", p === pill); });
+        syncPanes();
+      });
+    });
+    cc1Pills.forEach(function(pill) {
+      pill.addEventListener("click", function() {
+        activeCc1 = pill.getAttribute("data-cc1");
+        cc1Pills.forEach(function(p) { p.classList.toggle("active", p === pill); });
+        syncPanes();
       });
     });
   });
@@ -2810,25 +2835,67 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</ul>\n";
         }
 
-        const bool isVelStratified = r.recommendation.velocityTiered
-                                     && r.aggregate.perVelocity.size() >= 2;
-        if (isVelStratified)
+        std::map<int, std::vector<double>> byVel;
+        std::map<int, std::vector<double>> byCc1;
+        for (const auto& obs : r.observations)
         {
-            html << "<div class=\"vel-filter-bar\" data-vel-drill=\"art-" << i << "\">\n"
-                 << "  <span class=\"vel-filter-label\">Velocity tier:</span>\n"
-                 << "  <button type=\"button\" class=\"pill active\" data-vel=\"all\">All</button>\n";
-            for (const auto& b : r.aggregate.perVelocity)
+            if (obs.isOutlier)
+                continue;
+            byVel[obs.velocity].push_back (obs.ms);
+            if (obs.cc1.has_value() && *obs.cc1 >= 0)
+                byCc1[*obs.cc1].push_back (obs.ms);
+        }
+
+        const bool isVelStratified = (r.recommendation.velocityTiered
+                                      || r.type == schemas::ArticulationType::Legato)
+                                     && byVel.size() >= 2;
+        const bool isCc1Stratified = byCc1.size() >= 2;
+
+        std::vector<std::optional<int>> velChoices { std::nullopt };
+        if (isVelStratified)
+            for (const auto& [v, _] : byVel)
+                velChoices.push_back (v);
+
+        std::vector<std::optional<int>> cc1Choices { std::nullopt };
+        if (isCc1Stratified)
+            for (const auto& [c, _] : byCc1)
+                cc1Choices.push_back (c);
+
+        if (isVelStratified || isCc1Stratified)
+        {
+            html << "<div class=\"vel-filter-bar\" data-vel-drill=\"art-" << i << "\">\n";
+            if (isVelStratified)
             {
-                const int velRec = -static_cast<int> (std::lround (b.medianMs));
-                html << "  <button type=\"button\" class=\"pill\" data-vel=\"" << b.velocity
-                     << "\">v" << b.velocity << " (" << escapeHtml (fmtDelay (velRec)) << ")</button>\n";
+                html << "  <span class=\"vel-filter-label\">Velocity:</span>\n"
+                     << "  <button type=\"button\" class=\"pill active\" data-vel=\"all\">All</button>\n";
+                for (const auto& [v, vals] : byVel)
+                {
+                    const auto st = computeBasicStats (vals);
+                    const int velRec = -static_cast<int> (std::lround (st.median));
+                    html << "  <button type=\"button\" class=\"pill\" data-vel=\"" << v
+                         << "\">v" << v << " (" << escapeHtml (fmtDelay (velRec)) << ")</button>\n";
+                }
+            }
+            if (isVelStratified && isCc1Stratified)
+                html << "  <span class=\"vel-filter-sep\"></span>\n";
+            if (isCc1Stratified)
+            {
+                html << "  <span class=\"vel-filter-label\">CC1:</span>\n"
+                     << "  <button type=\"button\" class=\"pill active\" data-cc1=\"all\">All</button>\n";
+                for (const auto& [c, vals] : byCc1)
+                {
+                    const auto st = computeBasicStats (vals);
+                    const int cc1Rec = -static_cast<int> (std::lround (st.median));
+                    html << "  <button type=\"button\" class=\"pill\" data-cc1=\"" << c
+                         << "\">CC1=" << c << " (" << escapeHtml (fmtDelay (cc1Rec)) << ")</button>\n";
+                }
             }
             html << "</div>\n";
         }
 
         html << "<div class=\"drill-grid\">\n";
 
-        // 1. Pitch dependence (with velocity-stratified panes when velocityTiered, and collapsible table when > 10 notes)
+        // 1. Pitch dependence (stratified by Velocity x CC1 when applicable)
         std::map<int, std::vector<double>> byPitch;
         for (const auto& obs : r.observations)
             if (! obs.isOutlier)
@@ -2837,20 +2904,32 @@ juce::String buildReportHtml (const project::Project&  project,
         if (byPitch.size() >= 2)
         {
             html << "<div>\n<h3>Pitch Dependence</h3>\n";
-            if (isVelStratified)
+            if (isVelStratified || isCc1Stratified)
             {
-                html << "<div class=\"vel-pane\" data-vel-pane=\"all\">\n"
-                     << renderPitchDependenceInner (byPitch)
-                     << "</div>\n";
-                for (const auto& b : r.aggregate.perVelocity)
+                for (const auto& vc : velChoices)
                 {
-                    std::map<int, std::vector<double>> byPitchVel;
-                    for (const auto& obs : r.observations)
-                        if (! obs.isOutlier && obs.velocity == b.velocity)
-                            byPitchVel[obs.note].push_back (obs.ms);
-                    html << "<div class=\"vel-pane\" data-vel-pane=\"" << b.velocity << "\" hidden>\n"
-                         << renderPitchDependenceInner (byPitchVel)
-                         << "</div>\n";
+                    for (const auto& cc : cc1Choices)
+                    {
+                        std::map<int, std::vector<double>> byPitchSlice;
+                        for (const auto& obs : r.observations)
+                        {
+                            if (obs.isOutlier)
+                                continue;
+                            if (vc.has_value() && obs.velocity != *vc)
+                                continue;
+                            if (cc.has_value() && (! obs.cc1.has_value() || *obs.cc1 != *cc))
+                                continue;
+                            byPitchSlice[obs.note].push_back (obs.ms);
+                        }
+                        const juce::String velAttr = vc.has_value() ? juce::String (*vc) : juce::String ("all");
+                        const juce::String cc1Attr = cc.has_value() ? juce::String (*cc) : juce::String ("all");
+                        const bool isDefault = ! vc.has_value() && ! cc.has_value();
+                        html << "<div class=\"vel-pane\" data-vel-pane=\"" << velAttr
+                             << "\" data-cc1-pane=\"" << cc1Attr << "\""
+                             << (isDefault ? "" : " hidden") << ">\n"
+                             << renderPitchDependenceInner (byPitchSlice)
+                             << "</div>\n";
+                    }
                 }
             }
             else
@@ -2860,39 +2939,128 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</div>\n";
         }
 
-        // 2. Velocity dependence
-        std::map<int, std::vector<double>> byVel;
-        for (const auto& obs : r.observations)
-            if (! obs.isOutlier)
-                byVel[obs.velocity].push_back (obs.ms);
-
+        // 2. Velocity dependence (sliced by CC1 when CC1 is stratified)
         if (byVel.size() >= 2)
         {
-            std::vector<std::pair<juce::String, BasicStats>> velGroups;
-            for (const auto& [v, vals] : byVel)
-                velGroups.emplace_back ("v" + juce::String (v), computeBasicStats (vals));
-
-            html << "<div>\n<h3>Velocity Dependence</h3>\n"
-                 << renderGroupedSvg (velGroups, "Delay by velocity")
-                 << "<table><thead><tr><th>Velocity</th>"
-                 << "<th class=\"num\" title=\"Number of valid inlier cells at this velocity.\">N</th>"
-                 << "<th class=\"num\" title=\"Median measured onset delay in milliseconds (50th percentile).\">Median</th>"
-                 << "<th class=\"num\" title=\"Interquartile range (p75 minus p25) of valid inlier onsets in milliseconds.\">IQR</th>"
-                 << "<th class=\"num\" title=\"Sample standard deviation of valid inlier onset delays in milliseconds.\">SD</th>"
-                 << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(median onset)) for this velocity.\">Rec.</th>"
-                 << "</tr></thead><tbody>\n";
-            for (const auto& [v, vals] : byVel)
+            auto renderVelTable = [&] (std::optional<int> cc1Filter) -> juce::String
             {
-                const auto st = computeBasicStats (vals);
-                const int rec = -static_cast<int> (std::round (st.median));
-                html << "<tr><td>" << v << "</td>"
-                     << "<td class=\"num\">" << st.n << "</td>"
-                     << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
-                     << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
-                     << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td>"
-                     << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                std::map<int, std::vector<double>> m;
+                for (const auto& obs : r.observations)
+                {
+                    if (obs.isOutlier)
+                        continue;
+                    if (cc1Filter.has_value() && (! obs.cc1.has_value() || *obs.cc1 != *cc1Filter))
+                        continue;
+                    m[obs.velocity].push_back (obs.ms);
+                }
+                if (m.empty())
+                    return "<p class=\"sub\">No cells in this slice.</p>\n";
+                std::vector<std::pair<juce::String, BasicStats>> velGroups;
+                for (const auto& [v, vals] : m)
+                    velGroups.emplace_back ("v" + juce::String (v), computeBasicStats (vals));
+                juce::String out;
+                out << renderGroupedSvg (velGroups, "Delay by velocity")
+                    << "<table><thead><tr><th>Velocity</th>"
+                    << "<th class=\"num\" title=\"Number of valid inlier cells at this velocity.\">N</th>"
+                    << "<th class=\"num\" title=\"Median measured onset delay in milliseconds (50th percentile).\">Median</th>"
+                    << "<th class=\"num\" title=\"Interquartile range (p75 minus p25) of valid inlier onsets in milliseconds.\">IQR</th>"
+                    << "<th class=\"num\" title=\"Sample standard deviation of valid inlier onset delays in milliseconds.\">SD</th>"
+                    << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(median onset)) for this velocity.\">Rec.</th>"
+                    << "</tr></thead><tbody>\n";
+                for (const auto& [v, vals] : m)
+                {
+                    const auto st = computeBasicStats (vals);
+                    const int rec = -static_cast<int> (std::round (st.median));
+                    out << "<tr><td>" << v << "</td>"
+                        << "<td class=\"num\">" << st.n << "</td>"
+                        << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
+                        << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
+                        << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td>"
+                        << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                }
+                out << "</tbody></table>\n";
+                return out;
+            };
+
+            html << "<div>\n<h3>Velocity Dependence</h3>\n";
+            if (isCc1Stratified)
+            {
+                for (const auto& cc : cc1Choices)
+                {
+                    const juce::String cc1Attr = cc.has_value() ? juce::String (*cc) : juce::String ("all");
+                    html << "<div class=\"vel-pane\" data-vel-pane=\"any\" data-cc1-pane=\"" << cc1Attr << "\""
+                         << (! cc.has_value() ? "" : " hidden") << ">\n"
+                         << renderVelTable (cc)
+                         << "</div>\n";
+                }
             }
-            html << "</tbody></table>\n</div>\n";
+            else
+            {
+                html << renderVelTable (std::nullopt);
+            }
+            html << "</div>\n";
+        }
+
+        // 2a. CC1 dependence (sliced by Velocity when Velocity is stratified)
+        if (byCc1.size() >= 2)
+        {
+            auto renderCc1Table = [&] (std::optional<int> velFilter) -> juce::String
+            {
+                std::map<int, std::vector<double>> m;
+                for (const auto& obs : r.observations)
+                {
+                    if (obs.isOutlier || ! obs.cc1.has_value() || *obs.cc1 < 0)
+                        continue;
+                    if (velFilter.has_value() && obs.velocity != *velFilter)
+                        continue;
+                    m[*obs.cc1].push_back (obs.ms);
+                }
+                if (m.empty())
+                    return "<p class=\"sub\">No cells in this slice.</p>\n";
+                std::vector<std::pair<juce::String, BasicStats>> cc1Groups;
+                for (const auto& [c, vals] : m)
+                    cc1Groups.emplace_back ("CC1=" + juce::String (c), computeBasicStats (vals));
+                juce::String out;
+                out << renderGroupedSvg (cc1Groups, "Delay by CC1")
+                    << "<table><thead><tr><th>CC1</th>"
+                    << "<th class=\"num\" title=\"Number of valid inlier cells at this CC1 value.\">N</th>"
+                    << "<th class=\"num\" title=\"Median measured onset delay in milliseconds (50th percentile).\">Median</th>"
+                    << "<th class=\"num\" title=\"Interquartile range (p75 minus p25) of valid inlier onsets in milliseconds.\">IQR</th>"
+                    << "<th class=\"num\" title=\"Sample standard deviation of valid inlier onset delays in milliseconds.\">SD</th>"
+                    << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(median onset)) for this CC1 value.\">Rec.</th>"
+                    << "</tr></thead><tbody>\n";
+                for (const auto& [c, vals] : m)
+                {
+                    const auto st = computeBasicStats (vals);
+                    const int rec = -static_cast<int> (std::round (st.median));
+                    out << "<tr><td>" << c << "</td>"
+                        << "<td class=\"num\">" << st.n << "</td>"
+                        << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
+                        << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
+                        << "<td class=\"num\">&#177;" << fmt1 (st.sd) << " ms</td>"
+                        << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                }
+                out << "</tbody></table>\n";
+                return out;
+            };
+
+            html << "<div>\n<h3>CC1 Dependence</h3>\n";
+            if (isVelStratified)
+            {
+                for (const auto& vc : velChoices)
+                {
+                    const juce::String velAttr = vc.has_value() ? juce::String (*vc) : juce::String ("all");
+                    html << "<div class=\"vel-pane\" data-vel-pane=\"" << velAttr << "\" data-cc1-pane=\"any\""
+                         << (! vc.has_value() ? "" : " hidden") << ">\n"
+                         << renderCc1Table (vc)
+                         << "</div>\n";
+                }
+            }
+            else
+            {
+                html << renderCc1Table (std::nullopt);
+            }
+            html << "</div>\n";
         }
 
         // 2b. Velocity-Zone Boundary Probe step-chart (when velocity_zones.yaml has a profile)
@@ -3049,16 +3217,22 @@ juce::String buildReportHtml (const project::Project&  project,
             if (byDirCheck.size() >= 2 || byIntervalCheck.size() >= 2)
             {
                 html << "<div>\n<h3>Legato Direction &amp; Interval</h3>\n";
-                if (isVelStratified)
+                if (isVelStratified || isCc1Stratified)
                 {
-                    html << "<div class=\"vel-pane\" data-vel-pane=\"all\">\n"
-                         << renderLegatoDirIntervalInner (r.observations, std::nullopt, true, r.aggregate.perVelocity)
-                         << "</div>\n";
-                    for (const auto& b : r.aggregate.perVelocity)
+                    for (const auto& vc : velChoices)
                     {
-                        html << "<div class=\"vel-pane\" data-vel-pane=\"" << b.velocity << "\" hidden>\n"
-                             << renderLegatoDirIntervalInner (r.observations, b.velocity, false, r.aggregate.perVelocity)
-                             << "</div>\n";
+                        for (const auto& cc : cc1Choices)
+                        {
+                            const juce::String velAttr = vc.has_value() ? juce::String (*vc) : juce::String ("all");
+                            const juce::String cc1Attr = cc.has_value() ? juce::String (*cc) : juce::String ("all");
+                            const bool isDefault = ! vc.has_value() && ! cc.has_value();
+                            const bool showCross = isVelStratified && ! vc.has_value();
+                            html << "<div class=\"vel-pane\" data-vel-pane=\"" << velAttr
+                                 << "\" data-cc1-pane=\"" << cc1Attr << "\""
+                                 << (isDefault ? "" : " hidden") << ">\n"
+                                 << renderLegatoDirIntervalInner (r.observations, vc, showCross, r.aggregate.perVelocity, cc)
+                                 << "</div>\n";
+                        }
                     }
                 }
                 else

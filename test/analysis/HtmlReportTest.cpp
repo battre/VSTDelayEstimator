@@ -599,4 +599,15 @@ TEST (HtmlReport, EmitsBothVelocityAndCc1SubRowsForLegatoWithCc1Zones)
     EXPECT_TRUE (html.contains ("&#8627; v110"));
     EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1=26 (1\xe2\x80\x93" "51)")));
     EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1=114 (52\xe2\x80\x93" "127)")));
+
+    // Drilldown has both Velocity and CC1 pill selectors, CC1 Dependence card, and 2D panes
+    EXPECT_TRUE (html.contains ("data-vel=\"all\""));
+    EXPECT_TRUE (html.contains ("data-vel=\"40\""));
+    EXPECT_TRUE (html.contains ("data-vel=\"110\""));
+    EXPECT_TRUE (html.contains ("data-cc1=\"all\""));
+    EXPECT_TRUE (html.contains ("data-cc1=\"26\""));
+    EXPECT_TRUE (html.contains ("data-cc1=\"114\""));
+    EXPECT_TRUE (html.contains ("<h3>CC1 Dependence</h3>"));
+    EXPECT_TRUE (html.contains ("data-vel-pane=\"40\" data-cc1-pane=\"any\""));
+    EXPECT_TRUE (html.contains ("data-vel-pane=\"any\" data-cc1-pane=\"26\""));
 }
