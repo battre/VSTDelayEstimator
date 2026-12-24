@@ -2895,6 +2895,16 @@ juce::String buildReportHtml (const project::Project&  project,
 
         html << "<div class=\"drill-grid\">\n";
 
+        auto sliceSuffix = [&] (std::optional<int> vc, std::optional<int> cc) -> juce::String
+        {
+            juce::StringArray parts;
+            if (isVelStratified)
+                parts.add (vc.has_value() ? ("v" + juce::String (*vc)) : juce::String ("Velocity: all"));
+            if (isCc1Stratified)
+                parts.add (cc.has_value() ? ("CC1=" + juce::String (*cc)) : juce::String ("CC1: all"));
+            return parts.isEmpty() ? juce::String() : (" (" + parts.joinIntoString (", ") + ")");
+        };
+
         // 1. Pitch dependence (stratified by Velocity x CC1 when applicable)
         std::map<int, std::vector<double>> byPitch;
         for (const auto& obs : r.observations)
@@ -2903,7 +2913,7 @@ juce::String buildReportHtml (const project::Project&  project,
 
         if (byPitch.size() >= 2)
         {
-            html << "<div>\n<h3>Pitch Dependence</h3>\n";
+            html << "<div>\n";
             if (isVelStratified || isCc1Stratified)
             {
                 for (const auto& vc : velChoices)
@@ -2927,6 +2937,7 @@ juce::String buildReportHtml (const project::Project&  project,
                         html << "<div class=\"vel-pane\" data-vel-pane=\"" << velAttr
                              << "\" data-cc1-pane=\"" << cc1Attr << "\""
                              << (isDefault ? "" : " hidden") << ">\n"
+                             << "<h3>Pitch Dependence" << sliceSuffix (vc, cc) << "</h3>\n"
                              << renderPitchDependenceInner (byPitchSlice)
                              << "</div>\n";
                     }
@@ -2934,7 +2945,8 @@ juce::String buildReportHtml (const project::Project&  project,
             }
             else
             {
-                html << renderPitchDependenceInner (byPitch);
+                html << "<h3>Pitch Dependence</h3>\n"
+                     << renderPitchDependenceInner (byPitch);
             }
             html << "</div>\n";
         }
@@ -2982,21 +2994,26 @@ juce::String buildReportHtml (const project::Project&  project,
                 return out;
             };
 
-            html << "<div>\n<h3>Velocity Dependence</h3>\n";
+            html << "<div>\n";
             if (isCc1Stratified)
             {
                 for (const auto& cc : cc1Choices)
                 {
                     const juce::String cc1Attr = cc.has_value() ? juce::String (*cc) : juce::String ("all");
+                    const juce::String cc1Hdr  = cc.has_value()
+                                                     ? (" (CC1=" + juce::String (*cc) + ")")
+                                                     : juce::String (" (CC1: all)");
                     html << "<div class=\"vel-pane\" data-vel-pane=\"any\" data-cc1-pane=\"" << cc1Attr << "\""
                          << (! cc.has_value() ? "" : " hidden") << ">\n"
+                         << "<h3>Velocity Dependence" << cc1Hdr << "</h3>\n"
                          << renderVelTable (cc)
                          << "</div>\n";
                 }
             }
             else
             {
-                html << renderVelTable (std::nullopt);
+                html << "<h3>Velocity Dependence</h3>\n"
+                     << renderVelTable (std::nullopt);
             }
             html << "</div>\n";
         }
@@ -3044,21 +3061,26 @@ juce::String buildReportHtml (const project::Project&  project,
                 return out;
             };
 
-            html << "<div>\n<h3>CC1 Dependence</h3>\n";
+            html << "<div>\n";
             if (isVelStratified)
             {
                 for (const auto& vc : velChoices)
                 {
                     const juce::String velAttr = vc.has_value() ? juce::String (*vc) : juce::String ("all");
+                    const juce::String velHdr  = vc.has_value()
+                                                     ? (" (v" + juce::String (*vc) + ")")
+                                                     : juce::String (" (Velocity: all)");
                     html << "<div class=\"vel-pane\" data-vel-pane=\"" << velAttr << "\" data-cc1-pane=\"any\""
                          << (! vc.has_value() ? "" : " hidden") << ">\n"
+                         << "<h3>CC1 Dependence" << velHdr << "</h3>\n"
                          << renderCc1Table (vc)
                          << "</div>\n";
                 }
             }
             else
             {
-                html << renderCc1Table (std::nullopt);
+                html << "<h3>CC1 Dependence</h3>\n"
+                     << renderCc1Table (std::nullopt);
             }
             html << "</div>\n";
         }
@@ -3216,7 +3238,7 @@ juce::String buildReportHtml (const project::Project&  project,
             }
             if (byDirCheck.size() >= 2 || byIntervalCheck.size() >= 2)
             {
-                html << "<div>\n<h3>Legato Direction &amp; Interval</h3>\n";
+                html << "<div>\n";
                 if (isVelStratified || isCc1Stratified)
                 {
                     for (const auto& vc : velChoices)
@@ -3230,6 +3252,7 @@ juce::String buildReportHtml (const project::Project&  project,
                             html << "<div class=\"vel-pane\" data-vel-pane=\"" << velAttr
                                  << "\" data-cc1-pane=\"" << cc1Attr << "\""
                                  << (isDefault ? "" : " hidden") << ">\n"
+                                 << "<h3>Legato Direction &amp; Interval" << sliceSuffix (vc, cc) << "</h3>\n"
                                  << renderLegatoDirIntervalInner (r.observations, vc, showCross, r.aggregate.perVelocity, cc)
                                  << "</div>\n";
                         }
@@ -3237,7 +3260,8 @@ juce::String buildReportHtml (const project::Project&  project,
                 }
                 else
                 {
-                    html << renderLegatoDirIntervalInner (r.observations, std::nullopt, false, r.aggregate.perVelocity);
+                    html << "<h3>Legato Direction &amp; Interval</h3>\n"
+                         << renderLegatoDirIntervalInner (r.observations, std::nullopt, false, r.aggregate.perVelocity);
                 }
                 html << "</div>\n";
             }

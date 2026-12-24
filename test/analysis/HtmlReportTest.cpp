@@ -607,7 +607,10 @@ TEST (HtmlReport, EmitsBothVelocityAndCc1SubRowsForLegatoWithCc1Zones)
     EXPECT_TRUE (html.contains ("data-cc1=\"all\""));
     EXPECT_TRUE (html.contains ("data-cc1=\"26\""));
     EXPECT_TRUE (html.contains ("data-cc1=\"114\""));
-    EXPECT_TRUE (html.contains ("<h3>CC1 Dependence</h3>"));
+    EXPECT_TRUE (html.contains ("<h3>Velocity Dependence (CC1: all)</h3>"));
+    EXPECT_TRUE (html.contains ("<h3>Velocity Dependence (CC1=26)</h3>"));
+    EXPECT_TRUE (html.contains ("<h3>CC1 Dependence (Velocity: all)</h3>"));
+    EXPECT_TRUE (html.contains ("<h3>CC1 Dependence (v40)</h3>"));
     EXPECT_TRUE (html.contains ("data-vel-pane=\"40\" data-cc1-pane=\"any\""));
     EXPECT_TRUE (html.contains ("data-vel-pane=\"any\" data-cc1-pane=\"26\""));
 }
