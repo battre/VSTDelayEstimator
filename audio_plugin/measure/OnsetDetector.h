@@ -63,6 +63,7 @@ enum class OnsetDetectorKind
     HighFrequencyContent,     ///< STFT magnitude weighted by bin index
     HighPassRmsDerivative,    ///< RMS derivative on a zero-phase HP-filtered signal
     PerceptualAttackTime,     ///< Gordon (1987) loudness-slope-weighted time centroid
+    EarlyPeakThreshold,       ///< Emergence + local early-peak threshold (−12 dB within 150 ms)
 };
 
 [[nodiscard]] const char* toString (OnsetDetectorKind k) noexcept;
@@ -75,7 +76,7 @@ enum class OnsetDetectorKind
  *  without re-rendering the audio. */
 struct OnsetDetectorConfig
 {
-    OnsetDetectorKind kind { OnsetDetectorKind::RmsDerivative };
+    OnsetDetectorKind kind { OnsetDetectorKind::EarlyPeakThreshold };
 
     // AbsoluteThreshold
     float absoluteDbfs                { -40.0f };
@@ -116,6 +117,10 @@ struct OnsetDetectorConfig
     // content that lags in time doesn't drag the RMS derivative late.
     // 200 Hz is a sensible default for piano-bass / kick / bass-pizz.
     double highPassCutoffHz           { 200.0 };
+
+    // EarlyPeakThreshold — emergence + local early-peak threshold.
+    float  earlyPeakDbBelow           { -12.0f };
+    int    earlyPeakWindowMs          { 150 };
 };
 
 [[nodiscard]] std::unique_ptr<OnsetDetector> makeOnsetDetector (
@@ -124,7 +129,7 @@ struct OnsetDetectorConfig
 /** The full set of detector kinds we ship; useful when running every
  *  detector during measurement (analyse-time switching) or populating a
  *  combo box. */
-[[nodiscard]] inline constexpr std::array<OnsetDetectorKind, 7>
+[[nodiscard]] inline constexpr std::array<OnsetDetectorKind, 8>
 allOnsetDetectorKinds() noexcept
 {
     return { OnsetDetectorKind::AbsoluteThreshold,
@@ -133,7 +138,8 @@ allOnsetDetectorKinds() noexcept
               OnsetDetectorKind::SpectralFlux,
               OnsetDetectorKind::HighFrequencyContent,
               OnsetDetectorKind::HighPassRmsDerivative,
-              OnsetDetectorKind::PerceptualAttackTime };
+              OnsetDetectorKind::PerceptualAttackTime,
+              OnsetDetectorKind::EarlyPeakThreshold };
 }
 
 /** Short human-facing description of where each detector shines, drawn

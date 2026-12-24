@@ -106,6 +106,8 @@ public:
         HfcRiseFactor,
         FluxRiseFactor,
         HpCutoffHz,
+        EarlyPeakDbBelow,
+        EarlyPeakWindowMs,
         Count
     };
 

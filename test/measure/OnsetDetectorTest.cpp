@@ -708,3 +708,47 @@ TEST (OnsetDetector, NearSilentAndSteadyNoiseDoNotFalseTrigger)
     EXPECT_FALSE (makeOnsetDetector (OnsetDetectorKind::SpectralFlux, cfg)
                       ->findOnset (steadyNoise, 0, total, kSampleRate).has_value());
 }
+
+TEST (OnsetDetector, EarlyPeakThresholdResistsLowRegisterBloom)
+{
+    using namespace vstdelayest::measure;
+
+    // 100 ms pre-roll + 80 Hz low-horn note starting at +45 ms (initial attack
+    // to 0.25 amplitude over 35 ms), followed by a 4x sforzando bloom to 1.0 at
+    // +220..+300 ms.  EarlyPeakThreshold must anchor to the ~45..65 ms attack
+    // instead of jumping to the +220 ms bloom.
+    const int sr          = kSampleRate;
+    const int preRoll     = (sr * 100) / 1000;
+    const int total       = (sr * 700) / 1000;
+    const int attackStart = preRoll + (sr * 45) / 1000;
+    const int attackRamp  = (sr * 35) / 1000;
+    const int bloomStart  = preRoll + (sr * 220) / 1000;
+    const int bloomRamp   = (sr * 80) / 1000;
+
+    juce::AudioBuffer<float> buf (1, total);
+    buf.clear();
+    auto* dst = buf.getWritePointer (0);
+    constexpr double kTwoPi = 6.28318530717958647692;
+    for (int i = attackStart; i < total; ++i)
+    {
+        double env = 0.25;
+        if (i < attackStart + attackRamp)
+            env = 0.25 * static_cast<double> (i - attackStart) / static_cast<double> (attackRamp);
+        else if (i >= bloomStart)
+        {
+            const double alpha = std::min (1.0, static_cast<double> (i - bloomStart)
+                                                / static_cast<double> (bloomRamp));
+            env = 0.25 + 0.75 * alpha;
+        }
+        const double t = static_cast<double> (i) / static_cast<double> (sr);
+        dst[i] = static_cast<float> (env * std::sin (kTwoPi * 82.4 * t));
+    }
+
+    OnsetDetectorConfig cfg;
+    const auto det = makeOnsetDetector (OnsetDetectorKind::EarlyPeakThreshold, cfg);
+    const auto idx = det->findOnset (buf, preRoll, total - preRoll, sr);
+    ASSERT_TRUE (idx.has_value());
+    const double onsetMs = (static_cast<double> (*idx - preRoll) * 1000.0) / static_cast<double> (sr);
+    EXPECT_GE (onsetMs, 35.0);
+    EXPECT_LE (onsetMs, 80.0);
+}

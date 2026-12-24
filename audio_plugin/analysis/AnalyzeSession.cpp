@@ -39,6 +39,8 @@ measure::OnsetDetectorConfig toOnsetCfg (const schemas::ShortOnsetConfig& s)
     c.spectralFluxRiseFactor  = s.spectralFluxRiseFactor;
     c.hfcRiseFactor           = s.hfcRiseFactor;
     c.highPassCutoffHz        = s.highPassCutoffHz;
+    c.earlyPeakDbBelow        = s.earlyPeakDbBelow;
+    c.earlyPeakWindowMs       = s.earlyPeakWindowMs;
     return c;
 }
 
@@ -155,6 +157,16 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
                                : std::string (schemas::kDefaultShortOnsetDetector);
             if (auto it = m.onsetByDetector.find (kindName); it != m.onsetByDetector.end())
                 return it->second;
+            // Legacy feature files recorded before early_peak_threshold was
+            // added for Shorts only contain rms_derivative; fall back to it
+            // when using the default detector so older projects remain readable.
+            if (shortDetectorOverride.empty()
+                && kindName == schemas::kDefaultShortOnsetDetector)
+            {
+                if (const auto it = m.onsetByDetector.find ("rms_derivative");
+                    it != m.onsetByDetector.end())
+                    return it->second;
+            }
             if (m.peak.has_value() && m.threshold.has_value())
                 return m.peak;
             return m.threshold;

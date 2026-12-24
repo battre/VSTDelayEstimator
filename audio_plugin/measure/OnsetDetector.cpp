@@ -15,6 +15,7 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "OnsetDetector.h"
+#include "SustainOnsetDetector.h"
 
 #include <algorithm>
 #include <cmath>
@@ -789,6 +790,33 @@ private:
     double peakFloorDbParam;
 };
 
+// ── EarlyPeakThresholdOnsetDetector ─────────────────────────────────────────
+
+class EarlyPeakThresholdOnsetDetector final : public OnsetDetector
+{
+public:
+    EarlyPeakThresholdOnsetDetector (float dbBelowIn, int earlyWinMsIn)
+        : dbBelow (dbBelowIn), earlyWinMs (earlyWinMsIn) {}
+
+    std::optional<int> findOnset (const juce::AudioBuffer<float>& buf,
+                                    int searchStart, int searchLength,
+                                    int sampleRate) const override
+    {
+        SustainOnsetDetectorConfig scfg;
+        scfg.kind              = SustainOnsetDetectorKind::EarlyPeakThreshold;
+        scfg.earlyPeakDbBelow  = dbBelow;
+        scfg.earlyPeakWindowMs = earlyWinMs;
+        return makeSustainOnsetDetector (SustainOnsetDetectorKind::EarlyPeakThreshold, scfg)
+            ->findOnset (buf, {}, 60, searchStart, searchLength, sampleRate, -20.0f);
+    }
+
+    const char* name() const noexcept override { return toString (OnsetDetectorKind::EarlyPeakThreshold); }
+
+private:
+    float dbBelow;
+    int   earlyWinMs;
+};
+
 }  // namespace
 
 const char* toString (OnsetDetectorKind k) noexcept
@@ -802,8 +830,9 @@ const char* toString (OnsetDetectorKind k) noexcept
         case OnsetDetectorKind::HighFrequencyContent: return "hfc";
         case OnsetDetectorKind::HighPassRmsDerivative:return "hp_rms_derivative";
         case OnsetDetectorKind::PerceptualAttackTime: return "perceptual_attack_time";
+        case OnsetDetectorKind::EarlyPeakThreshold:   return "early_peak_threshold";
     }
-    return "absolute_threshold";
+    return "early_peak_threshold";
 }
 
 std::optional<OnsetDetectorKind> onsetDetectorKindFromString (const std::string& s) noexcept
@@ -815,6 +844,7 @@ std::optional<OnsetDetectorKind> onsetDetectorKindFromString (const std::string&
     if (s == "hfc")                    return OnsetDetectorKind::HighFrequencyContent;
     if (s == "hp_rms_derivative")      return OnsetDetectorKind::HighPassRmsDerivative;
     if (s == "perceptual_attack_time") return OnsetDetectorKind::PerceptualAttackTime;
+    if (s == "early_peak_threshold")   return OnsetDetectorKind::EarlyPeakThreshold;
     return std::nullopt;
 }
 
@@ -864,6 +894,12 @@ juce::String describeOnsetDetectorKind (OnsetDetectorKind k)
                                  "returns the time centroid weighted by the squared rising loudness slope. "
                                  "Tracks the perceived beat centre across both fast percussive hits and "
                                  "slower ramped attacks.");
+        case OnsetDetectorKind::EarlyPeakThreshold:
+            return app::utf8 (u8"Recommended default.  Finds emergence (+10 dB above pre-roll floor), "
+                                 u8"takes the local peak within the next 150 ms, and triggers at −12 dB "
+                                 u8"below that early peak (sub-frame interpolated).  Immune to low-register "
+                                 u8"cycle ripple, brass/string sforzando blooms, and slow one-shot swells "
+                                 u8"while matching sharp percussive hits within 2–3 ms.");
     }
     return {};
 }
@@ -896,8 +932,12 @@ std::unique_ptr<OnsetDetector> makeOnsetDetector (OnsetDetectorKind kind,
         case OnsetDetectorKind::PerceptualAttackTime:
             return std::make_unique<PerceptualAttackTimeOnsetDetector> (
                 cfg.rmsWindowMs, cfg.rmsHopMs, cfg.rmsPeakFloorDb);
+        case OnsetDetectorKind::EarlyPeakThreshold:
+            return std::make_unique<EarlyPeakThresholdOnsetDetector> (
+                cfg.earlyPeakDbBelow, cfg.earlyPeakWindowMs);
     }
-    return std::make_unique<AbsoluteThresholdOnsetDetector> (cfg.absoluteDbfs);
+    return std::make_unique<EarlyPeakThresholdOnsetDetector> (
+        cfg.earlyPeakDbBelow, cfg.earlyPeakWindowMs);
 }
 
 float rmsDerivativeNoiseFloor (const juce::AudioBuffer<float>& buf,

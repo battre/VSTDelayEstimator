@@ -106,7 +106,7 @@ struct CcRampConfig
 /** Shared default onset-detector YAML keys so the schema, Analyze tab,
  *  HTML report generator, Cell Viewer, and BatchRunner never drift out
  *  of sync when an articulation omits an explicit detector block. */
-inline constexpr const char* kDefaultShortOnsetDetector   = "rms_derivative";
+inline constexpr const char* kDefaultShortOnsetDetector   = "early_peak_threshold";
 inline constexpr const char* kDefaultSustainOnsetDetector = "early_peak_threshold";
 inline constexpr const char* kDefaultLegatoOnsetDetector  = "targeted_spectral_flux";
 
@@ -144,6 +144,9 @@ struct ShortOnsetConfig
     double hfcRiseFactor             { 2.5 };
     /** Cutoff for the high-pass-filtered RMS-derivative variant. */
     double highPassCutoffHz          { 200.0 };
+    /** Early-peak threshold parameters (shared defaults with SustainOnsetConfig). */
+    float  earlyPeakDbBelow          { -12.0f };
+    int    earlyPeakWindowMs         { 150 };
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

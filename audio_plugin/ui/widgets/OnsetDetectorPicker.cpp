@@ -80,6 +80,7 @@ constexpr int kShortPickerAutoId = 1;
         case K::HighFrequencyContent:     return "HFC (transient / drums)";
         case K::HighPassRmsDerivative:    return "HP-RMS (low-pitched / bass)";
         case K::PerceptualAttackTime:     return "Perceptual attack time (Gordon)";
+        case K::EarlyPeakThreshold:       return "Early-peak threshold (recommended)";
     }
     return {};
 }
@@ -148,6 +149,14 @@ constexpr std::array<ParamSpec, static_cast<std::size_t> (P::Count)> kSpecs { {
       u8"delay — the goal is for the derivative to lock onto attack noise rather than the slow "
       u8"swell of a long-period fundamental.  200 Hz is sensible for piano-bass / kick / "
       u8"bass-pizz; raise it for higher-pitched sources.  Double-click to reset." },
+    { "Early-peak threshold (dB)",        -30.0, -3.0,   1.0,  -12.0,
+      u8"How far below the local early peak (in dB) the Early-peak threshold detector fires.  "
+      u8"Default −12 dB (~25 % of early peak) tracks perceived onset across percussive hits, "
+      u8"low strings, brass sforzandos, and short swells.  Double-click to reset." },
+    { "Early-peak window (ms)",            30.0, 400.0,  5.0,  150.0,
+      u8"Duration after initial emergence (+10 dB above pre-roll floor) over which the local "
+      u8"early peak is measured.  Default 150 ms captures the initial attack while ignoring "
+      u8"later brass/string blooms or crescendos.  Double-click to reset." },
 } };
 
 }  // namespace short_picker_detail
@@ -175,7 +184,7 @@ OnsetDetectorPicker::OnsetDetectorPicker (bool autoEntry)
     }
 
     kindCombo.setSelectedId (
-        includeAuto ? kShortPickerAutoId : comboIdFor (K::RmsDerivative, /*includeAuto*/ false),
+        includeAuto ? kShortPickerAutoId : comboIdFor (K::EarlyPeakThreshold, /*includeAuto*/ false),
         juce::dontSendNotification);
     kindCombo.onChange = [this]
     {
@@ -262,6 +271,8 @@ measure::OnsetDetectorConfig OnsetDetectorPicker::getParams() const
     cfg.hfcRiseFactor           =                    rows[(size_t) P::HfcRiseFactor    ].slider.getValue();
     cfg.spectralFluxRiseFactor  =                    rows[(size_t) P::FluxRiseFactor   ].slider.getValue();
     cfg.highPassCutoffHz        =                    rows[(size_t) P::HpCutoffHz       ].slider.getValue();
+    cfg.earlyPeakDbBelow        = static_cast<float> (rows[(size_t) P::EarlyPeakDbBelow ].slider.getValue());
+    cfg.earlyPeakWindowMs       = static_cast<int>   (rows[(size_t) P::EarlyPeakWindowMs].slider.getValue());
     if (auto k = getKind(); k.has_value())
         cfg.kind = *k;
     return cfg;
@@ -280,6 +291,8 @@ void OnsetDetectorPicker::setParams (const measure::OnsetDetectorConfig& cfg)
     rows[(size_t) P::HfcRiseFactor    ].slider.setValue (cfg.hfcRiseFactor,           juce::dontSendNotification);
     rows[(size_t) P::FluxRiseFactor   ].slider.setValue (cfg.spectralFluxRiseFactor,  juce::dontSendNotification);
     rows[(size_t) P::HpCutoffHz       ].slider.setValue (cfg.highPassCutoffHz,        juce::dontSendNotification);
+    rows[(size_t) P::EarlyPeakDbBelow ].slider.setValue (cfg.earlyPeakDbBelow,        juce::dontSendNotification);
+    rows[(size_t) P::EarlyPeakWindowMs].slider.setValue (cfg.earlyPeakWindowMs,       juce::dontSendNotification);
 }
 
 void OnsetDetectorPicker::setFromSchema (const schemas::ShortOnsetConfig& s)
@@ -297,13 +310,15 @@ void OnsetDetectorPicker::setFromSchema (const schemas::ShortOnsetConfig& s)
     cfg.spectralFluxRiseFactor  = s.spectralFluxRiseFactor;
     cfg.hfcRiseFactor           = s.hfcRiseFactor;
     cfg.highPassCutoffHz        = s.highPassCutoffHz;
+    cfg.earlyPeakDbBelow        = s.earlyPeakDbBelow;
+    cfg.earlyPeakWindowMs       = s.earlyPeakWindowMs;
     setParams (cfg);
 
-    // Decode the kind string; fall back to RMS derivative on unknown.
+    // Decode the kind string; fall back to EarlyPeakThreshold on unknown.
     if (auto k = measure::onsetDetectorKindFromString (s.kind); k.has_value())
         setKind (*k);
     else
-        setKind (measure::OnsetDetectorKind::RmsDerivative);
+        setKind (measure::OnsetDetectorKind::EarlyPeakThreshold);
 }
 
 schemas::ShortOnsetConfig OnsetDetectorPicker::toSchema() const
@@ -324,6 +339,8 @@ schemas::ShortOnsetConfig OnsetDetectorPicker::toSchema() const
     out.spectralFluxRiseFactor  = cfg.spectralFluxRiseFactor;
     out.hfcRiseFactor           = cfg.hfcRiseFactor;
     out.highPassCutoffHz        = cfg.highPassCutoffHz;
+    out.earlyPeakDbBelow        = cfg.earlyPeakDbBelow;
+    out.earlyPeakWindowMs       = cfg.earlyPeakWindowMs;
     return out;
 }
 
@@ -362,6 +379,8 @@ bool OnsetDetectorPicker::paramVisibleForKind (Param p,
         case P::HfcRiseFactor:     return *k == K::HighFrequencyContent;
         case P::FluxRiseFactor:    return *k == K::SpectralFlux;
         case P::HpCutoffHz:        return *k == K::HighPassRmsDerivative;
+        case P::EarlyPeakDbBelow:
+        case P::EarlyPeakWindowMs: return *k == K::EarlyPeakThreshold;
         case P::Count:             return false;
     }
     return false;

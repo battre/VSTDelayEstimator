@@ -231,6 +231,10 @@ juce::String formatDetectorLabel (const std::string& name,
     if (name == "perceptual_attack_time")
         return juce::String::formatted ("Perceptual Attack Time (%d ms)",
                                         cfg.rmsWindowMs);
+    if (name == "early_peak_threshold")
+        return juce::String::formatted ("Early-Peak Threshold (%g dB, %d ms)",
+                                        static_cast<double> (cfg.earlyPeakDbBelow),
+                                        cfg.earlyPeakWindowMs);
     return juce::String (name);
 }
 

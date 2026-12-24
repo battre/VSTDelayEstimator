@@ -112,6 +112,12 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
                                              : std::string (schemas::kDefaultShortOnsetDetector);
             if (auto it = m.onsetByDetector.find (kindName); it != m.onsetByDetector.end())
                 return it->second;
+            if (kindName == schemas::kDefaultShortOnsetDetector)
+            {
+                if (auto it = m.onsetByDetector.find ("rms_derivative");
+                    it != m.onsetByDetector.end())
+                    return it->second;
+            }
             if (m.peak.has_value() && m.threshold.has_value())
                 return m.peak;
             return m.threshold;
@@ -126,6 +132,12 @@ std::optional<double> selectPrimaryMetric (const schemas::Articulation& art,
             if (auto it = m.sustainOnsetByDetector.find (kindName);
                 it != m.sustainOnsetByDetector.end())
                 return it->second;
+            if (kindName == schemas::kDefaultSustainOnsetDetector)
+            {
+                if (auto it = m.sustainOnsetByDetector.find ("perceptual_attack_time");
+                    it != m.sustainOnsetByDetector.end())
+                    return it->second;
+            }
             return m.ninetyPct;
         }
         case T::Legato:
@@ -157,6 +169,12 @@ std::optional<double> selectLegatoAttackMetric (const schemas::Articulation& art
     if (auto it = m.sustainOnsetByDetector.find (kindName);
         it != m.sustainOnsetByDetector.end())
         return it->second;
+    if (kindName == schemas::kDefaultSustainOnsetDetector)
+    {
+        if (auto it = m.sustainOnsetByDetector.find ("perceptual_attack_time");
+            it != m.sustainOnsetByDetector.end())
+            return it->second;
+    }
     return std::nullopt;
 }
 

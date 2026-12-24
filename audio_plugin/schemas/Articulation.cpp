@@ -234,6 +234,10 @@ Node convert<ShortOnsetConfig>::encode (const ShortOnsetConfig& rhs)
     node["spectral_flux_rise_factor"]  = rhs.spectralFluxRiseFactor;
     node["hfc_rise_factor"]            = rhs.hfcRiseFactor;
     node["high_pass_cutoff_hz"]        = rhs.highPassCutoffHz;
+    if (rhs.earlyPeakDbBelow != -12.0f)
+        node["early_peak_db_below"]    = rhs.earlyPeakDbBelow;
+    if (rhs.earlyPeakWindowMs != 150)
+        node["early_peak_window_ms"]   = rhs.earlyPeakWindowMs;
     return node;
 }
 
@@ -254,6 +258,8 @@ bool convert<ShortOnsetConfig>::decode (const Node& node, ShortOnsetConfig& rhs)
     if (node["spectral_flux_rise_factor"])  rhs.spectralFluxRiseFactor = node["spectral_flux_rise_factor"].as<double>();
     if (node["hfc_rise_factor"])            rhs.hfcRiseFactor          = node["hfc_rise_factor"].as<double>();
     if (node["high_pass_cutoff_hz"])        rhs.highPassCutoffHz       = node["high_pass_cutoff_hz"].as<double>();
+    if (node["early_peak_db_below"])        rhs.earlyPeakDbBelow       = node["early_peak_db_below"].as<float>();
+    if (node["early_peak_window_ms"])       rhs.earlyPeakWindowMs      = node["early_peak_window_ms"].as<int>();
     return true;
 }
 

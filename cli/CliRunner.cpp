@@ -3037,8 +3037,10 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
       int holdFirstMs{1000};
       int soundingOffsetSemitones{0};
       float sustainLevelDbfs{-20.0f};
+      bool recomputeShort{false};
       bool recomputeLegato{false};
       bool recomputeSustain{false};
+      schemas::ShortOnsetConfig targetShortCfg;
       schemas::LegatoOnsetConfig targetLegatoCfg;
       schemas::SustainOnsetConfig targetSustainCfg;
     };
@@ -3055,12 +3057,13 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
         continue;
 
       const auto type = it->second.type;
+      const bool isShort = (type == schemas::ArticulationType::Short);
       const bool isLegato = (type == schemas::ArticulationType::Legato);
       const bool isSustainLike =
           (type == schemas::ArticulationType::Sustain ||
            type == schemas::ArticulationType::Trill ||
            type == schemas::ArticulationType::FromPrefix);
-      if (!isLegato && !isSustainLike)
+      if (!isShort && !isLegato && !isSustainLike)
         continue;
       if (isLegato && !parsed->startNote.has_value())
         continue;
@@ -3074,21 +3077,31 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
       if (!read.has_value() || analysis::isSilentCell(*read))
         continue;
 
+      const schemas::ShortOnsetConfig targetShortCfg =
+          it->second.shortOnset.value_or(schemas::ShortOnsetConfig{});
       const schemas::LegatoOnsetConfig targetLegatoCfg =
           it->second.legatoOnset.value_or(schemas::LegatoOnsetConfig{});
       const schemas::SustainOnsetConfig targetSustainCfg =
           it->second.sustainOnset.value_or(schemas::SustainOnsetConfig{});
 
-      const bool missingEarlyPeak =
+      const bool missingShortEarlyPeak =
+          (read->onsetByDetector.find("early_peak_threshold") ==
+           read->onsetByDetector.end());
+      const bool missingSustainEarlyPeak =
           (read->sustainOnsetByDetector.find("early_peak_threshold") ==
            read->sustainOnsetByDetector.end());
+      const bool doShort =
+          isShort &&
+          (args.force || missingShortEarlyPeak ||
+           read->shortOnsetConfigSnapshot != targetShortCfg);
       const bool doLegato =
           isLegato &&
           (args.force || read->legatoOnsetConfigSnapshot != targetLegatoCfg);
       const bool doSustain =
-          args.force || missingEarlyPeak ||
-          read->sustainOnsetConfigSnapshot != targetSustainCfg;
-      if (!doLegato && !doSustain)
+          (isLegato || isSustainLike) &&
+          (args.force || missingSustainEarlyPeak ||
+           read->sustainOnsetConfigSnapshot != targetSustainCfg);
+      if (!doShort && !doLegato && !doSustain)
         continue;
 
       const int holdFirstMs =
@@ -3105,8 +3118,10 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
                       holdFirstMs,
                       it->second.soundingOffsetSemitones,
                       sustainLvl,
+                      doShort,
                       doLegato,
                       doSustain,
+                      targetShortCfg,
                       targetLegatoCfg,
                       targetSustainCfg});
     }
@@ -3147,6 +3162,24 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
             auto metricsNode = node["metrics"];
             if (!metricsNode || !metricsNode.IsMap())
               continue;
+
+            if (job.recomputeShort) {
+              const auto ocfg = analysis::toOnsetCfg(job.targetShortCfg);
+              const auto eptMs = analysis::recomputeShortOnsetMs(
+                  cached, measure::OnsetDetectorKind::EarlyPeakThreshold, ocfg);
+
+              auto onsetNode = metricsNode["onset_ms"];
+              if (!onsetNode || !onsetNode.IsMap())
+                onsetNode = YAML::Node(YAML::NodeType::Map);
+
+              if (eptMs.has_value())
+                onsetNode["early_peak_threshold"] = *eptMs;
+              else
+                onsetNode.remove("early_peak_threshold");
+
+              metricsNode["onset_ms"] = onsetNode;
+              metricsNode["short_onset_config"] = job.targetShortCfg;
+            }
 
             if (job.recomputeLegato) {
               auto lcfg = analysis::toLegatoCfg(job.targetLegatoCfg);

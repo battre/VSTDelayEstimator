@@ -121,7 +121,7 @@ TEST (CellAnalysis, LoadAndAnalyseCellComputesTracesAndOnsets)
     ASSERT_NE (it, res.onsetByDetectorSec.end());
     EXPECT_NEAR (it->second, 0.150, 0.010);
 
-    EXPECT_TRUE (analysis::formatActiveDetectorLabel (res).contains ("RMS Derivative"));
+    EXPECT_TRUE (analysis::formatActiveDetectorLabel (res).contains ("Early-Peak Threshold"));
 }
 
 TEST (AnalyzeSession, ReadFeaturesSilentGuardAndMetricSelection)

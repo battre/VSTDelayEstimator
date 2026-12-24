@@ -428,7 +428,7 @@ private:
     // Analysis-onset display state — driven by the toolbar's Onsets button
     // and the per-detector subset picker on its context menu.
     bool                showAnalysisOnsets { false };
-    std::array<bool, 7> detectorVisible        { false, false, false, false, false, false, false };
+    std::array<bool, 8> detectorVisible        { false, false, false, false, false, false, false, false };
     std::array<bool, 6> legatoDetectorVisible  { false, false, false, false, false, false };
     std::array<bool, 6> sustainDetectorVisible { false, false, false, false, false, false };
 
@@ -985,6 +985,7 @@ private:
             if (name == "hfc")                    return juce::Colours::orange;
             if (name == "hp_rms_derivative")      return juce::Colours::violet;
             if (name == "perceptual_attack_time") return juce::Colours::gold;
+            if (name == "early_peak_threshold")   return juce::Colours::aquamarine;
             return juce::Colours::white;
         };
         // Map a detector's YAML key back to its OnsetDetectorKind enum
@@ -999,6 +1000,7 @@ private:
             if (name == "hfc")                    return static_cast<std::size_t> (K::HighFrequencyContent);
             if (name == "hp_rms_derivative")      return static_cast<std::size_t> (K::HighPassRmsDerivative);
             if (name == "perceptual_attack_time") return static_cast<std::size_t> (K::PerceptualAttackTime);
+            if (name == "early_peak_threshold")   return static_cast<std::size_t> (K::EarlyPeakThreshold);
             return std::nullopt;
         };
         if (showAnalysisOnsets)
@@ -1462,6 +1464,7 @@ private:
                 if (n == "hfc")                    return static_cast<std::size_t> (K::HighFrequencyContent);
                 if (n == "hp_rms_derivative")      return static_cast<std::size_t> (K::HighPassRmsDerivative);
                 if (n == "perceptual_attack_time") return static_cast<std::size_t> (K::PerceptualAttackTime);
+                if (n == "early_peak_threshold")   return static_cast<std::size_t> (K::EarlyPeakThreshold);
                 return std::nullopt;
             };
             bool addedHeader = false;
@@ -1904,6 +1907,7 @@ private:
         Hfc,
         HpRmsDerivative,
         PerceptualAttackTime,
+        EarlyPeakThreshold,
         LegatoPitchArrival,
         LegatoPitchDeparture,
         LegatoPitchMidpointCrossing,
@@ -1930,13 +1934,13 @@ private:
      *  Onsets button to pick a subset.  Static so the user's last subset
      *  survives closing and reopening the inspector — they shouldn't have
      *  to re-pick the same detectors every time they look at a new row. */
-    static std::array<bool, 7>& detectorVisible()
+    static std::array<bool, 8>& detectorVisible()
     {
         // Empty by default — the user opts into showing detector vlines
         // via the Onsets-button right-click subset menu.  Avoids
         // overwhelming a freshly-opened cell with overlapping coloured
         // lines.
-        static std::array<bool, 7> v { false, false, false, false, false, false, false };
+        static std::array<bool, 8> v { false, false, false, false, false, false, false, false };
         return v;
     }
     /** Same idea, separate state for the legato-detector family.  Indexed
@@ -2183,6 +2187,7 @@ private:
             case ClickSource::Hfc:
             case ClickSource::HpRmsDerivative:
             case ClickSource::PerceptualAttackTime:
+            case ClickSource::EarlyPeakThreshold:
             {
                 const auto kind = clickSourceToDetectorKind (src);
                 if (! kind.has_value()) return std::nullopt;
@@ -2239,6 +2244,7 @@ private:
             case ClickSource::Hfc:                  return K::HighFrequencyContent;
             case ClickSource::HpRmsDerivative:      return K::HighPassRmsDerivative;
             case ClickSource::PerceptualAttackTime: return K::PerceptualAttackTime;
+            case ClickSource::EarlyPeakThreshold:   return K::EarlyPeakThreshold;
             // Non-short-detector sources — nothing to map.  Listed
             // explicitly so -Wswitch-enum keeps us honest when a new
             // ClickSource lands.
@@ -2284,6 +2290,7 @@ private:
             case ClickSource::Hfc:
             case ClickSource::HpRmsDerivative:
             case ClickSource::PerceptualAttackTime:
+            case ClickSource::EarlyPeakThreshold:
             case ClickSource::SustainPercentOfSustain:
             case ClickSource::SustainRmsDerivativePeak:
             case ClickSource::SustainPitchArrival:
@@ -2317,6 +2324,7 @@ private:
             case ClickSource::Hfc:
             case ClickSource::HpRmsDerivative:
             case ClickSource::PerceptualAttackTime:
+            case ClickSource::EarlyPeakThreshold:
             case ClickSource::LegatoPitchArrival:
             case ClickSource::LegatoPitchDeparture:
             case ClickSource::LegatoPitchMidpointCrossing:
@@ -2379,6 +2387,7 @@ private:
                     case K::HighFrequencyContent:  return TK::Hfc;
                     case K::HighPassRmsDerivative: return TK::HpRms;
                     case K::PerceptualAttackTime:  return TK::PatWeight;
+                    case K::EarlyPeakThreshold:    return TK::Rms;
                 }
             }
         }
@@ -2454,6 +2463,7 @@ private:
                     case K::HighFrequencyContent:  return ClickSource::Hfc;
                     case K::HighPassRmsDerivative: return ClickSource::HpRmsDerivative;
                     case K::PerceptualAttackTime:  return ClickSource::PerceptualAttackTime;
+                    case K::EarlyPeakThreshold:    return ClickSource::EarlyPeakThreshold;
                 }
             }
         }
@@ -2511,6 +2521,7 @@ private:
         addDetector (24, ClickSource::Hfc,                  K::HighFrequencyContent);
         addDetector (25, ClickSource::HpRmsDerivative,      K::HighPassRmsDerivative);
         addDetector (26, ClickSource::PerceptualAttackTime, K::PerceptualAttackTime);
+        addDetector (27, ClickSource::EarlyPeakThreshold,   K::EarlyPeakThreshold);
 
         m.addSeparator();
         m.addSectionHeader ("Click on legato detector:");
@@ -2572,6 +2583,7 @@ private:
                 case 24: safeThis->clickSource = ClickSource::Hfc;                  break;
                 case 25: safeThis->clickSource = ClickSource::HpRmsDerivative;      break;
                 case 26: safeThis->clickSource = ClickSource::PerceptualAttackTime; break;
+                case 27: safeThis->clickSource = ClickSource::EarlyPeakThreshold;   break;
                 case 30: safeThis->clickSource = ClickSource::LegatoPitchArrival;          break;
                 case 31: safeThis->clickSource = ClickSource::LegatoPitchDeparture;        break;
                 case 32: safeThis->clickSource = ClickSource::LegatoPitchMidpointCrossing; break;
@@ -2620,6 +2632,7 @@ private:
         addShort (5, K::HighFrequencyContent);
         addShort (6, K::HighPassRmsDerivative);
         addShort (7, K::PerceptualAttackTime);
+        addShort (8, K::EarlyPeakThreshold);
 
         m.addSeparator();
         m.addSectionHeader ("Show legato detectors:");
@@ -2665,7 +2678,7 @@ private:
         {
             if (safeThis == nullptr)
                 return;
-            if (choice >= 1 && choice <= 7)
+            if (choice >= 1 && choice <= 8)
             {
                 const auto idx = static_cast<std::size_t> (choice - 1);
                 detectorVisible()[idx] = ! detectorVisible()[idx];
