@@ -815,10 +815,19 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
                        const schemas::BatchInstrument *batchInst,
                        double durationSec, const juce::File &reportHtml,
                        const std::string &pluginName) {
+  auto toRelativeIfInside = [](const juce::File &target,
+                               const juce::File &base) -> std::string {
+    if (target == base)
+      return ".";
+    if (target.isAChildOf(base))
+      return target.getRelativePathFrom(base).replaceCharacter('\\', '/').toStdString();
+    return target.getFullPathName().toStdString();
+  };
+
   schemas::InstrumentSummary summary;
   summary.status = schemas::BatchItemStatus::Done;
-  summary.runDir = runDir.getFullPathName().toStdString();
-  summary.reportHtml = reportHtml.getFullPathName().toStdString();
+  summary.runDir = toRelativeIfInside(runDir, project.root());
+  summary.reportHtml = toRelativeIfInside(reportHtml, project.root());
   summary.durationSec = durationSec;
   summary.pluginName = pluginName;
   summary.completedUtc = nowUtcIso();
@@ -2757,8 +2766,14 @@ int runBatch(const CliArgs &args, std::ostream &out, std::ostream &err) {
       if (latestSummary.existsAsFile()) {
         try {
           const auto sum = schemas::loadInstrumentSummary(latestSummary);
-          if (!sum.runDir.empty())
-            inst.lastRunDir = sum.runDir;
+          if (!sum.runDir.empty()) {
+            const auto runFile = resolveRelativePath(sum.runDir, projDir);
+            inst.lastRunDir = runFile.isAChildOf(projDir)
+                                  ? runFile.getRelativePathFrom(projDir)
+                                        .replaceCharacter('\\', '/')
+                                        .toStdString()
+                                  : sum.runDir;
+          }
         } catch (...) {
           // Non-fatal: summary metadata is optional
         }

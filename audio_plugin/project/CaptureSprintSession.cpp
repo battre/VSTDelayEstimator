@@ -368,10 +368,20 @@ bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&    
 
     const std::string profName = schemas::normalizeSamplingProfileName (opts.samplingProfile);
 
+    const auto planDir = planOutputFile.getParentDirectory();
+    auto toPlanRelative = [&planDir] (const juce::File& target) -> std::string
+    {
+        if (target == planDir)
+            return ".";
+        if (target.isAChildOf (planDir))
+            return target.getRelativePathFrom (planDir).replaceCharacter ('\\', '/').toStdString();
+        return target.getFullPathName().toStdString();
+    };
+
     schemas::BatchPlan newPlan;
     newPlan.schemaVersion = 1;
     newPlan.name          = effectiveLibrary + " Capture Sprint";
-    newPlan.outputRoot    = outputRoot.getFullPathName().toStdString();
+    newPlan.outputRoot    = toPlanRelative (outputRoot);
 
     if (! schemas::isBuiltInSamplingProfile (profName))
     {
@@ -409,7 +419,7 @@ bool CaptureSprintSession::createFromExpressionMapsFolder (const juce::File&    
         inst.priority          = 2;
         inst.status            = schemas::BatchItemStatus::NeedsPrep;
         inst.loader            = schemas::BatchLoaderType::NeedsManualPrep;
-        inst.expressionMapPath = mapFile.getFullPathName().toStdString();
+        inst.expressionMapPath = toPlanRelative (mapFile);
         inst.samplingProfile   = profName;
         inst.cc1OffForShorts   = opts.cc1OffForShorts;
 

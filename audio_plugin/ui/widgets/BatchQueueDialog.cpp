@@ -72,13 +72,26 @@ void ensureLatestSummaryForBatchResult (const measure::BatchProjectResult& p)
     if (! p.projectDir.isDirectory())
         return;
 
+    auto toProjectRelative = [&p] (const juce::File& target) -> std::string
+    {
+        if (target == p.projectDir)
+            return ".";
+        if (target.isAChildOf (p.projectDir))
+            return target.getRelativePathFrom (p.projectDir).replaceCharacter ('\\', '/').toStdString();
+        return target.getFullPathName().toStdString();
+    };
+
+    const auto relRunDir = p.runDir.getFullPathName().isNotEmpty()
+                               ? toProjectRelative (p.runDir)
+                               : std::string {};
     const auto latestFile = p.projectDir.getChildFile ("latest_summary.yaml");
-    if (latestFile.existsAsFile() && p.runDir.getFullPathName().isNotEmpty())
+    if (latestFile.existsAsFile() && ! relRunDir.empty())
     {
         try
         {
             const auto existing = schemas::loadInstrumentSummary (latestFile);
-            if (existing.runDir == p.runDir.getFullPathName().toStdString())
+            if (existing.runDir == relRunDir
+                || existing.runDir == p.runDir.getFullPathName().toStdString())
                 return;
         }
         catch (...) {}
@@ -90,7 +103,7 @@ void ensureLatestSummaryForBatchResult (const measure::BatchProjectResult& p)
     summary.status       = (p.status == measure::BatchProjectStatus::Done)
                                ? schemas::BatchItemStatus::Done
                                : schemas::BatchItemStatus::Failed;
-    summary.runDir       = p.runDir.getFullPathName().toStdString();
+    summary.runDir       = relRunDir;
     summary.completedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
     summary.error        = p.errorMessage;
 
@@ -113,7 +126,7 @@ void ensureLatestSummaryForBatchResult (const measure::BatchProjectResult& p)
             }
         }
         if (reportHtml.existsAsFile())
-            summary.reportHtml = reportHtml.getFullPathName().toStdString();
+            summary.reportHtml = toProjectRelative (reportHtml);
     }
 
     summary.articulations.reserve (p.articulations.size());
@@ -333,7 +346,13 @@ BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
                                     inst.status = schemas::BatchItemStatus::Done;
                                     inst.lastError.clear();
                                     if (p.runDir.getFullPathName().isNotEmpty())
-                                        inst.lastRunDir = p.runDir.getFullPathName().toStdString();
+                                    {
+                                        inst.lastRunDir = p.runDir.isAChildOf (instDir)
+                                                              ? p.runDir.getRelativePathFrom (instDir)
+                                                                    .replaceCharacter ('\\', '/')
+                                                                    .toStdString()
+                                                              : p.runDir.getFullPathName().toStdString();
+                                    }
                                     inst.lastUpdatedUtc = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
                                     planChanged = true;
                                 }
