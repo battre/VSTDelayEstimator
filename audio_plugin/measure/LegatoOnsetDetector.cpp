@@ -754,6 +754,225 @@ private:
     float conf;
 };
 
+// ── Template-progress plausibility gate for TargetedSpectralFlux ────────────
+
+/** Estimate the legato transition point from the broadband log-magnitude
+ *  spectrum progress between a Note-1 steady-state template T1 and a Note-2
+ *  steady-state template T2 (40–6000 Hz, 4096-pt Hann STFT, 5 ms hop).
+ *
+ *  For each frame, p(t) = ||L(t) - T1|| / (||L(t) - T1|| + ||L(t) - T2||)
+ *  moves monotonically from ~0 on Note 1 to ~1 on Note 2.  Normalised by its
+ *  pre-transition and post-transition medians, the first 0.35 upward crossing
+ *  confirmed to reach >= 0.70 within 700 ms gives a swell-invariant transition
+ *  estimate.  Used by TargetedSpectralFlux as a plausibility gate: if raw TSF
+ *  fires > 100 ms later than template progress (e.g. a low-register or wet-hall
+ *  gradual crossfade where flux latches onto a late bow swell), we fall back
+ *  to this estimate. */
+std::optional<int> computeTemplateProgressEstimate (
+    const juce::AudioBuffer<float>& buf,
+    int                             searchStart,
+    int                             sampleRate)
+{
+    const int n = buf.getNumSamples();
+    if (n <= 0 || sampleRate <= 0 || searchStart <= 0 || searchStart >= n)
+        return std::nullopt;
+
+    const double sr          = static_cast<double> (sampleRate);
+    const double availPreMs  = (static_cast<double> (searchStart) * 1000.0) / sr;
+    const double availPostMs = (static_cast<double> (n - searchStart) * 1000.0) / sr;
+    if (availPreMs < 200.0 || availPostMs < 500.0)
+        return std::nullopt;
+
+    constexpr int    kFftOrder = 12;
+    constexpr int    kFftSize  = 1 << kFftOrder;  // 4096
+    constexpr int    kHalfFft  = kFftSize / 2;
+    const int        hop       = std::max (1, sampleRate / 200);  // 5 ms
+    const double     halfFftMs = (static_cast<double> (kHalfFft) * 1000.0) / sr;
+
+    constexpr double kPreMs    = 400.0;
+    const double     postToMs  = std::min (900.0, std::max (500.0, availPostMs - 150.0));
+    const double     postFromMs = std::max (200.0, postToMs - 400.0);
+
+    const int r0 = std::max (0, searchStart - static_cast<int> (std::llround ((kPreMs + 100.0) * sr / 1000.0)));
+    const int r1 = std::min (n, searchStart + static_cast<int> (std::llround ((postToMs + 100.0) * sr / 1000.0)));
+    if (r1 - r0 < kFftSize)
+        return std::nullopt;
+
+    const int kLo = std::max (1, static_cast<int> (std::ceil (40.0 * static_cast<double> (kFftSize) / sr)));
+    const int kHi = std::min (kHalfFft, static_cast<int> (std::floor (6000.0 * static_cast<double> (kFftSize) / sr)));
+    if (kHi < kLo)
+        return std::nullopt;
+    const std::size_t numBins = static_cast<std::size_t> (kHi - kLo + 1);
+
+    const auto mono   = foldToMono (buf);
+    const auto* x     = mono.getReadPointer (0);
+    const auto window = makeHannWindow (kFftSize);
+    juce::dsp::FFT fft (kFftOrder);
+    std::vector<float> work (static_cast<std::size_t> (kFftSize) * 2u, 0.0f);
+
+    const int numFrames = (r1 - r0 - kFftSize) / hop + 1;
+    if (numFrames < 4)
+        return std::nullopt;
+
+    std::vector<double> timesMs;
+    timesMs.reserve (static_cast<std::size_t> (numFrames));
+    std::vector<float> mags (static_cast<std::size_t> (numFrames) * numBins, 0.0f);
+    float magPeak = 0.0f;
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const int s = r0 + f * hop;
+        for (int i = 0; i < kFftSize; ++i)
+            work[static_cast<std::size_t> (i)] =
+                x[s + i] * window[static_cast<std::size_t> (i)];
+        std::fill (work.begin() + kFftSize, work.end(), 0.0f);
+        fft.performRealOnlyForwardTransform (work.data());
+
+        const double tMs = (static_cast<double> ((s + kHalfFft) - searchStart) * 1000.0) / sr;
+        timesMs.push_back (tMs);
+
+        float* row = mags.data() + static_cast<std::size_t> (f) * numBins;
+        for (int k = kLo; k <= kHi; ++k)
+        {
+            const float re = work[static_cast<std::size_t> (2 * k)];
+            const float im = work[static_cast<std::size_t> (2 * k + 1)];
+            const float m  = std::hypot (re, im);
+            row[static_cast<std::size_t> (k - kLo)] = m;
+            if (m > magPeak) magPeak = m;
+        }
+    }
+
+    if (magPeak < 1.0e-12f)
+        return std::nullopt;
+
+    const float scale = 100.0f / magPeak;
+    for (float& m : mags)
+        m = std::log1p (m * scale);
+
+    std::vector<double> t1 (numBins, 0.0);
+    std::vector<double> t2 (numBins, 0.0);
+    int c1 = 0;
+    int c2 = 0;
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const double tMs = timesMs[static_cast<std::size_t> (f)];
+        const float* row = mags.data() + static_cast<std::size_t> (f) * numBins;
+        if (tMs >= -kPreMs && tMs <= -halfFftMs)
+        {
+            for (std::size_t b = 0; b < numBins; ++b)
+                t1[b] += static_cast<double> (row[b]);
+            ++c1;
+        }
+        else if (tMs >= postFromMs && tMs <= postToMs)
+        {
+            for (std::size_t b = 0; b < numBins; ++b)
+                t2[b] += static_cast<double> (row[b]);
+            ++c2;
+        }
+    }
+    if (c1 < 2 || c2 < 2)
+        return std::nullopt;
+
+    const double invC1 = 1.0 / static_cast<double> (c1);
+    const double invC2 = 1.0 / static_cast<double> (c2);
+    for (std::size_t b = 0; b < numBins; ++b)
+    {
+        t1[b] *= invC1;
+        t2[b] *= invC2;
+    }
+
+    std::vector<double> progress (static_cast<std::size_t> (numFrames), 0.0);
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const float* row = mags.data() + static_cast<std::size_t> (f) * numBins;
+        double s1 = 0.0;
+        double s2 = 0.0;
+        for (std::size_t b = 0; b < numBins; ++b)
+        {
+            const double v  = static_cast<double> (row[b]);
+            const double d1 = v - t1[b];
+            const double d2 = v - t2[b];
+            s1 += d1 * d1;
+            s2 += d2 * d2;
+        }
+        const double dist1 = std::sqrt (s1);
+        const double dist2 = std::sqrt (s2);
+        progress[static_cast<std::size_t> (f)] = dist1 / (dist1 + dist2 + 1.0e-12);
+    }
+
+    auto medianOf = [] (std::vector<double>& v) -> double
+    {
+        const std::size_t mid = v.size() / 2u;
+        std::nth_element (v.begin(), v.begin() + static_cast<std::ptrdiff_t> (mid), v.end());
+        if (v.size() % 2u == 1u)
+            return v[mid];
+        const double hi = v[mid];
+        const double lo = *std::max_element (v.begin(), v.begin() + static_cast<std::ptrdiff_t> (mid));
+        return 0.5 * (lo + hi);
+    };
+
+    const double tLast = timesMs.back();
+    std::vector<double> preVals;
+    std::vector<double> postVals;
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const double tMs = timesMs[static_cast<std::size_t> (f)];
+        if (tMs >= -300.0 && tMs <= -40.0)
+            preVals.push_back (progress[static_cast<std::size_t> (f)]);
+        if (tMs >= tLast - 400.0)
+            postVals.push_back (progress[static_cast<std::size_t> (f)]);
+    }
+    if (preVals.empty() || postVals.empty())
+        return std::nullopt;
+
+    const double lo = medianOf (preVals);
+    const double hi = medianOf (postVals);
+    if (hi - lo < 1.0e-4)
+        return std::nullopt;
+
+    const double invSpan = 1.0 / (hi - lo);
+    std::vector<double> q (static_cast<std::size_t> (numFrames), 0.0);
+    for (int f = 0; f < numFrames; ++f)
+        q[static_cast<std::size_t> (f)] = (progress[static_cast<std::size_t> (f)] - lo) * invSpan;
+
+    constexpr double kCrossThresh   = 0.35;
+    constexpr double kConfirmThresh = 0.70;
+    constexpr double kMaxSearchMs   = 700.0;
+
+    for (int f = 0; f < numFrames; ++f)
+    {
+        const double tMs = timesMs[static_cast<std::size_t> (f)];
+        if (tMs < 0.0) continue;
+        if (tMs > kMaxSearchMs) break;
+        if (q[static_cast<std::size_t> (f)] < kCrossThresh) continue;
+
+        bool confirmed = false;
+        for (int g = f; g < numFrames && timesMs[static_cast<std::size_t> (g)] <= kMaxSearchMs; ++g)
+        {
+            if (q[static_cast<std::size_t> (g)] >= kConfirmThresh)
+            {
+                confirmed = true;
+                break;
+            }
+        }
+        if (! confirmed)
+            return std::nullopt;
+
+        double crossMs = tMs;
+        if (f > 0 && q[static_cast<std::size_t> (f - 1)] < kCrossThresh)
+        {
+            const double q0 = q[static_cast<std::size_t> (f - 1)];
+            const double q1 = q[static_cast<std::size_t> (f)];
+            const double t0 = timesMs[static_cast<std::size_t> (f - 1)];
+            const double alpha = (q1 > q0) ? ((kCrossThresh - q0) / (q1 - q0)) : 0.0;
+            crossMs = std::max (0.0, t0 + std::clamp (alpha, 0.0, 1.0) * (tMs - t0));
+        }
+        return searchStart + static_cast<int> (std::llround (crossMs * sr / 1000.0));
+    }
+
+    return std::nullopt;
+}
+
 // ── TargetedSpectralFluxLegatoDetector ──────────────────────────────────────
 
 class TargetedSpectralFluxLegatoDetector final : public LegatoOnsetDetector
@@ -895,6 +1114,20 @@ public:
             return frames[onsetIdx].sampleIndex;
         };
 
+        auto applyTemplatePlausibilityGate = [&] (int tsfSample) -> int
+        {
+            if (note1 == note2)
+                return tsfSample;
+            if (const auto tmplSample = computeTemplateProgressEstimate (buf, searchStart, sampleRate);
+                tmplSample.has_value())
+            {
+                const int maxLagSamples = (sampleRate * 100) / 1000;
+                if (tsfSample - *tmplSample > maxLagSamples)
+                    return *tmplSample;
+            }
+            return tsfSample;
+        };
+
         std::size_t i = firstValid;
         while (i <= lastValid)
         {
@@ -918,7 +1151,8 @@ public:
             if (lobePeak >= lobeMinPeak
                 && lobeConfirmedByBalance (frames[lobePeakIdx].timeSeconds))
             {
-                return anchorInsideLobe (lobeStart, lobePeakIdx, lobePeak);
+                return applyTemplatePlausibilityGate (
+                    anchorInsideLobe (lobeStart, lobePeakIdx, lobePeak));
             }
             ++i;
         }
@@ -926,7 +1160,8 @@ public:
         std::size_t fallbackStart = globalPeakIdx;
         while (fallbackStart > firstValid && frames[fallbackStart - 1].value >= lobeFloor)
             --fallbackStart;
-        return anchorInsideLobe (fallbackStart, globalPeakIdx, globalPeak);
+        return applyTemplatePlausibilityGate (
+            anchorInsideLobe (fallbackStart, globalPeakIdx, globalPeak));
     }
     const char* name() const noexcept override
     {

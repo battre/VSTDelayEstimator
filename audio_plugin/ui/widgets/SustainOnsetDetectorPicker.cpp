@@ -70,8 +70,8 @@ constexpr int kSustainPickerAutoId  = 1;
         case K::RmsDerivativePeak:    return "RMS d/dt peak";
         case K::PitchArrival:         return "Pitch arrival";
         case K::SpectralFluxPeak:     return "Spectral flux peak";
-        case K::PerceptualAttackTime: return "Perceptual attack time (recommended)";
-        case K::EarlyPeakThreshold:   return "Early peak threshold";
+        case K::PerceptualAttackTime: return "Perceptual attack time";
+        case K::EarlyPeakThreshold:   return "Early peak threshold (recommended)";
     }
     return {};
 }
@@ -142,7 +142,7 @@ SustainOnsetDetectorPicker::SustainOnsetDetectorPicker (bool autoEntry)
         kindCombo.addItem (shortLabelFor (k), id++);
 
     kindCombo.setSelectedId (
-        includeAuto ? kSustainPickerAutoId : comboIdFor (K::PerceptualAttackTime, /*includeAuto*/ false),
+        includeAuto ? kSustainPickerAutoId : comboIdFor (K::EarlyPeakThreshold, /*includeAuto*/ false),
         juce::dontSendNotification);
     kindCombo.onChange = [this]
     {
@@ -260,7 +260,7 @@ void SustainOnsetDetectorPicker::setFromSchema (const schemas::SustainOnsetConfi
     if (auto k = measure::sustainOnsetDetectorKindFromString (s.kind); k.has_value())
         setKind (*k);
     else
-        setKind (measure::SustainOnsetDetectorKind::PerceptualAttackTime);
+        setKind (measure::SustainOnsetDetectorKind::EarlyPeakThreshold);
 }
 
 schemas::SustainOnsetConfig SustainOnsetDetectorPicker::toSchema() const

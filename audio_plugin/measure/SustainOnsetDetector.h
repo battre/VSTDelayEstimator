@@ -94,7 +94,7 @@ enum class SustainOnsetDetectorKind
  *  without re-rendering. */
 struct SustainOnsetDetectorConfig
 {
-    SustainOnsetDetectorKind kind { SustainOnsetDetectorKind::PerceptualAttackTime };
+    SustainOnsetDetectorKind kind { SustainOnsetDetectorKind::EarlyPeakThreshold };
 
     /** Length of the sliding RMS window used by every amplitude-based
      *  detector. */

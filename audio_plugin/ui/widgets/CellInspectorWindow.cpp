@@ -1052,7 +1052,7 @@ private:
                 if (name == "pitch_arrival")          return juce::Colours::mediumspringgreen;
                 if (name == "spectral_flux_peak")     return juce::Colours::violet;
                 if (name == "perceptual_attack_time") return juce::Colours::coral;
-                if (name == "early_peak_threshold")   return juce::Colours::mediumspringgreen;
+                if (name == "early_peak_threshold")   return juce::Colours::aquamarine;
                 return juce::Colours::white;
             };
             auto sustainKindIndex = [] (const std::string& name) -> std::optional<std::size_t>

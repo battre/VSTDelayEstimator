@@ -171,6 +171,16 @@ std::optional<double> pickPrimaryMetric (const schemas::Articulation& art,
             if (auto it = m.sustainOnsetByDetector.find (kindName);
                 it != m.sustainOnsetByDetector.end())
                 return it->second;
+            // Legacy feature files recorded before early_peak_threshold was
+            // added only contain perceptual_attack_time; fall back to it when
+            // using the default detector so older projects remain readable.
+            if (sustainDetectorOverride.empty()
+                && kindName == schemas::kDefaultSustainOnsetDetector)
+            {
+                if (const auto it = m.sustainOnsetByDetector.find ("perceptual_attack_time");
+                    it != m.sustainOnsetByDetector.end())
+                    return it->second;
+            }
             return m.ninetyPct;
         }
         case T::Legato:
@@ -204,6 +214,13 @@ std::optional<double> pickLegatoAttackMetric (const schemas::Articulation& art,
     if (const auto it = m.sustainOnsetByDetector.find (kindName);
         it != m.sustainOnsetByDetector.end())
         return it->second;
+    if (sustainDetectorOverride.empty()
+        && kindName == schemas::kDefaultSustainOnsetDetector)
+    {
+        if (const auto it = m.sustainOnsetByDetector.find ("perceptual_attack_time");
+            it != m.sustainOnsetByDetector.end())
+            return it->second;
+    }
     return std::nullopt;
 }
 

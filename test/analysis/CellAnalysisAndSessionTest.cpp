@@ -161,10 +161,17 @@ TEST (AnalyzeSession, ReadFeaturesSilentGuardAndMetricSelection)
     ASSERT_TRUE (legOverride.has_value());
     EXPECT_DOUBLE_EQ (*legOverride, 328.0);
 
-    // Legato attack metric uses sustain detector default (perceptual_attack_time).
-    const auto legAtk = analysis::pickLegatoAttackMetric (legArt, *m);
-    ASSERT_TRUE (legAtk.has_value());
-    EXPECT_DOUBLE_EQ (*legAtk, 64.0);
+    // Legacy feature files without early_peak_threshold fall back to perceptual_attack_time.
+    const auto legAtkLegacy = analysis::pickLegatoAttackMetric (legArt, *m);
+    ASSERT_TRUE (legAtkLegacy.has_value());
+    EXPECT_DOUBLE_EQ (*legAtkLegacy, 64.0);
+
+    // When early_peak_threshold is present, it is preferred as the default sustain detector.
+    auto withEarlyPeak = *m;
+    withEarlyPeak.sustainOnsetByDetector["early_peak_threshold"] = 48.0;
+    const auto legAtkDefault = analysis::pickLegatoAttackMetric (legArt, withEarlyPeak);
+    ASSERT_TRUE (legAtkDefault.has_value());
+    EXPECT_DOUBLE_EQ (*legAtkDefault, 48.0);
 
     // Silent cell floor matches schemas::kSilentCellFloorDbfs (-60 dBFS).
     auto quiet = *m;

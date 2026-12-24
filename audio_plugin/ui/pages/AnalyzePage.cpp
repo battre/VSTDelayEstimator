@@ -1270,7 +1270,7 @@ public:
                         const auto& art = artIt->second.art;
                         const auto curSus = art.sustainOnset.value_or (schemas::SustainOnsetConfig{});
                         const auto kindOpt = measure::sustainOnsetDetectorKindFromString (curSus.kind);
-                        const auto kind = kindOpt.value_or (measure::SustainOnsetDetectorKind::PerceptualAttackTime);
+                        const auto kind = kindOpt.value_or (measure::SustainOnsetDetectorKind::EarlyPeakThreshold);
                         if (kind == measure::SustainOnsetDetectorKind::PitchArrival)
                             ensurePitchFrames (cc);
                         const int holdFirstMs = art.legato.has_value() ? art.legato->holdFirstMs : 1'000;

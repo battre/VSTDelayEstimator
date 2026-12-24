@@ -107,7 +107,7 @@ struct CcRampConfig
  *  HTML report generator, Cell Viewer, and BatchRunner never drift out
  *  of sync when an articulation omits an explicit detector block. */
 inline constexpr const char* kDefaultShortOnsetDetector   = "rms_derivative";
-inline constexpr const char* kDefaultSustainOnsetDetector = "perceptual_attack_time";
+inline constexpr const char* kDefaultSustainOnsetDetector = "early_peak_threshold";
 inline constexpr const char* kDefaultLegatoOnsetDetector  = "targeted_spectral_flux";
 
 /** Peak amplitude floor (dBFS) below which a recorded cell is treated as

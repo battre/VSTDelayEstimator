@@ -1029,6 +1029,79 @@ TEST (LegatoOnsetDetector, TargetedSpectralFluxResistsLateNote2SwellOrTransient)
     EXPECT_NEAR (tMs, kTransMs, 25.0) << "Late Note-2 swell hijacked legato onset";
 }
 
+TEST (LegatoOnsetDetector, TargetedSpectralFluxTemplateProgressGateRescuesLateSwell)
+{
+    // Low-register gradual crossfade (E2=40 -> A2=45) starting at searchStart + 100 ms
+    // (600 ms absolute, with 500 ms pre-roll) over 80 ms, where Note 2 enters gently
+    // at 0.35x amplitude and then swells sharply to 1.0x at searchStart + 420 ms
+    // (920 ms absolute).  Raw harmonic flux can latch onto the much larger +420 ms
+    // swell, while broadband spectral template progress sees the spectrum switch
+    // from Note 1 to Note 2 around +100..+180 ms and the plausibility gate (>100 ms
+    // lag) rescues the onset back to the actual transition.
+    constexpr int    n1 = 40;   // E2 (~82.4 Hz)
+    constexpr int    n2 = 45;   // A2 (~110.0 Hz)
+    constexpr double kSearchStartMs = 500.0;
+    constexpr double kTransStartMs  = 600.0;  // +100 ms
+    constexpr double kTransEndMs    = 680.0;  // +180 ms
+    constexpr double kSwellStartMs  = 920.0;  // +420 ms
+    constexpr double kBufferDurMs   = 1800.0;
+    const int totalSamples = static_cast<int> (std::round (kBufferDurMs * kSampleRate / 1000.0));
+    const int searchStart  = static_cast<int> (std::round (kSearchStartMs * kSampleRate / 1000.0));
+
+    juce::AudioBuffer<float> buf (1, totalSamples);
+    auto* dst = buf.getWritePointer (0);
+    const double f1    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double f2    = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+    const double twoPi = juce::MathConstants<double>::twoPi;
+    const double dt    = 1.0 / static_cast<double> (kSampleRate);
+
+    for (int i = 0; i < totalSamples; ++i)
+    {
+        const double tSec = static_cast<double> (i) * dt;
+        const double tMs  = tSec * 1000.0;
+
+        double g1 = 1.0;
+        double g2 = 0.0;
+        if (tMs >= kTransEndMs)
+        {
+            g1 = 0.0;
+            g2 = 0.35;
+        }
+        else if (tMs > kTransStartMs)
+        {
+            const double alpha = (tMs - kTransStartMs) / (kTransEndMs - kTransStartMs);
+            g1 = 1.0 - alpha;
+            g2 = 0.35 * alpha;
+        }
+
+        if (tMs >= kSwellStartMs)
+        {
+            const double ramp = std::min (1.0, (tMs - kSwellStartMs) / 30.0);
+            g2 = 0.35 + 0.65 * ramp;
+        }
+
+        double s1 = 0.0;
+        double s2 = 0.0;
+        for (int h = 1; h <= 6; ++h)
+        {
+            const double amp = 0.25 / static_cast<double> (h);
+            s1 += amp * std::sin (twoPi * f1 * static_cast<double> (h) * tSec);
+            s2 += amp * std::sin (twoPi * f2 * static_cast<double> (h) * tSec);
+        }
+        dst[i] = static_cast<float> (g1 * s1 + g2 * s2);
+    }
+
+    LegatoOnsetDetectorConfig cfg;
+    const auto idx = makeLegatoOnsetDetector (
+        LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg)
+            ->findOnset ({}, buf, n1, n2, searchStart, kSampleRate);
+    ASSERT_TRUE (idx.has_value());
+    const double onsetRelMs = (static_cast<double> (*idx - searchStart) * 1000.0)
+                              / static_cast<double> (kSampleRate);
+    EXPECT_GE (onsetRelMs, 60.0);
+    EXPECT_LE (onsetRelMs, 220.0) << "Template-progress gate should prevent jumping to the +420 ms swell";
+}
+
 TEST (LegatoOnsetDetector, TargetedSpectralFluxIsVelocityInvariantAcrossLoudAndQuietBuffers)
 {
     constexpr double kTransMs = 140.0;
