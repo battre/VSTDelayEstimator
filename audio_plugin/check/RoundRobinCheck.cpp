@@ -228,32 +228,49 @@ Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
     }
     const int holdLen       = measure::msToSamples (opts.noteHoldMs, opts.sampleRate);
     const int tailLen       = measure::msToSamples (opts.tailMs,     opts.sampleRate);
-    const int noteOff       = noteOn + holdLen;
     const int compareLen    = measure::msToSamples (opts.compareWindowMs, opts.sampleRate);
     const int prePdcSamples = std::max (0, instance->getLatencySamples());
+    const auto velByte      = juce::uint8 (juce::jlimit (1, 127, velocity));
 
-    midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote,
-                                                   juce::uint8 (juce::jlimit (1, 127, velocity))),
-                    noteOn);
-    midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOff);
-    if (articulation.type == schemas::ArticulationType::Trill)
+    int fingerprintAnchor = noteOn;
+    if (opts.legatoTransition)
     {
-        const int partner = (midiNote + 2 <= 127) ? (midiNote + 2) : std::max (0, midiNote - 2);
-        const int note2On = noteOn + std::max (1, measure::msToSamples (15, opts.sampleRate));
-        midi.addEvent (juce::MidiMessage::noteOn  (1, partner,
-                                                       juce::uint8 (juce::jlimit (1, 127, velocity))),
-                        note2On);
-        midi.addEvent (juce::MidiMessage::noteOff (1, partner), noteOff);
+        constexpr int kLegatoOverlapMs = 50;
+        const int note1     = (midiNote - 2 >= 0) ? (midiNote - 2) : std::min (127, midiNote + 2);
+        const int hold1Len  = measure::msToSamples (std::max (1, opts.legatoHoldFirstMs), opts.sampleRate);
+        const int overlap   = measure::msToSamples (kLegatoOverlapMs, opts.sampleRate);
+        const int note2On   = noteOn + hold1Len;
+        const int note1Off  = note2On + overlap;
+        const int note2Off  = note2On + holdLen;
+
+        midi.addEvent (juce::MidiMessage::noteOn  (1, note1,    velByte), noteOn);
+        midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, velByte), note2On);
+        midi.addEvent (juce::MidiMessage::noteOff (1, note1),             note1Off);
+        midi.addEvent (juce::MidiMessage::noteOff (1, midiNote),          note2Off);
+        fingerprintAnchor = note2On;
+    }
+    else
+    {
+        const int noteOff = noteOn + holdLen;
+        midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, velByte), noteOn);
+        midi.addEvent (juce::MidiMessage::noteOff (1, midiNote), noteOff);
+        if (articulation.type == schemas::ArticulationType::Trill)
+        {
+            const int partner = (midiNote + 2 <= 127) ? (midiNote + 2) : std::max (0, midiNote - 2);
+            const int note2On = noteOn + std::max (1, measure::msToSamples (15, opts.sampleRate));
+            midi.addEvent (juce::MidiMessage::noteOn  (1, partner, velByte), note2On);
+            midi.addEvent (juce::MidiMessage::noteOff (1, partner), noteOff);
+        }
     }
 
-    const int totalSamples = noteOn + std::max (holdLen + tailLen, compareLen) + prePdcSamples;
+    const int totalSamples = fingerprintAnchor + std::max (holdLen + tailLen, compareLen) + prePdcSamples;
     auto audio = measure::OfflineRenderer::render (mgr, pluginId, midi,
                                                      totalSamples, renderOpts);
 
     // Re-query PDC after render in case prepareToPlay() or a prefix keyswitch
     // updated the plugin's reported latency.
     const int pdcSamples = std::max (0, instance->getLatencySamples());
-    const int sliceStart = noteOn + pdcSamples;
+    const int sliceStart = fingerprintAnchor + pdcSamples;
     const int sliceLen   = std::min (compareLen,
                                      audio.getNumSamples() - sliceStart);
     if (sliceLen <= 0)

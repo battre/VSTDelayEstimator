@@ -507,6 +507,8 @@ Node convert<Articulation>::encode (const Articulation& rhs)
 
     if (rhs.roundRobin.has_value())
         node["round_robin"] = *rhs.roundRobin;
+    if (rhs.roundRobinTransition.has_value())
+        node["round_robin_transition"] = *rhs.roundRobinTransition;
 
     if (rhs.soundingOffsetSemitones != 0)
         node["sounding_offset_semitones"] = rhs.soundingOffsetSemitones;
@@ -603,6 +605,8 @@ bool convert<Articulation>::decode (const Node& node, Articulation& rhs)
         rhs.adaptiveRepetitions = node["adaptive_repetitions"].as<bool>();
 
     if (node["round_robin"]) rhs.roundRobin = node["round_robin"].as<RoundRobinReport>();
+    if (node["round_robin_transition"])
+        rhs.roundRobinTransition = node["round_robin_transition"].as<RoundRobinReport>();
     if (node["sounding_offset_semitones"])
         rhs.soundingOffsetSemitones = node["sounding_offset_semitones"].as<int>();
 

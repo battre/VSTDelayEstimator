@@ -266,6 +266,168 @@ TEST (RrProbe, JitteredIdenticalEnvelopesRecognisedAsSingleVariant)
     EXPECT_GT (rZeroLag.variantCount, 1);
 }
 
+TEST (RrProbe, LegatoTransitionProbesNote2WindowWithOverlap)
+{
+    using namespace vstdelayest;
+
+    // Mock plugin where Note-1 attacks cycle through 4 distinct harmonic
+    // spectra while overlapping legato Note-2 transitions always render the
+    // exact same 440 Hz tone.
+    class MockLegatoRrPlugin final : public juce::AudioPluginInstance
+    {
+    public:
+        MockLegatoRrPlugin()
+            : juce::AudioPluginInstance (
+                  BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true))
+        {}
+
+        const juce::String getName() const override { return "MockLegatoRr"; }
+        void fillInPluginDescription (juce::PluginDescription& d) const override
+        {
+            d.name              = "MockLegatoRr";
+            d.pluginFormatName  = "MockLegatoRrFmt";
+            d.isInstrument      = true;
+            d.numOutputChannels = 2;
+        }
+        void prepareToPlay (double sampleRate, int) override { sr = sampleRate > 0.0 ? sampleRate : 48'000.0; }
+        void releaseResources() override {}
+
+        void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
+        {
+            buffer.clear();
+            const int n = buffer.getNumSamples();
+            auto it = midi.cbegin();
+            for (int i = 0; i < n; ++i)
+            {
+                while (it != midi.cend() && (*it).samplePosition <= i)
+                {
+                    const auto msg = (*it).getMessage();
+                    if (msg.isNoteOn())
+                    {
+                        const bool isLegato = (activeNotes > 0);
+                        ++activeNotes;
+                        if (isLegato)
+                        {
+                            freq  = 440.0;
+                            phase = 0.0;
+                            sawOverlappingNote2 = true;
+                        }
+                        else
+                        {
+                            static constexpr double kAtkFreqs[4] = { 220.0, 330.0, 550.0, 770.0 };
+                            freq  = kAtkFreqs[attackCounter++ % 4];
+                            phase = 0.0;
+                        }
+                    }
+                    else if (msg.isNoteOff())
+                    {
+                        activeNotes = std::max (0, activeNotes - 1);
+                    }
+                    else if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                    {
+                        activeNotes = 0;
+                    }
+                    ++it;
+                }
+                const float sample = (activeNotes > 0)
+                                         ? static_cast<float> (0.4 * std::sin (phase))
+                                         : 0.0f;
+                phase += 2.0 * juce::MathConstants<double>::pi * freq / sr;
+                for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                    buffer.getWritePointer (ch)[i] = sample;
+            }
+        }
+
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return true; }
+        bool producesMidi() const override { return false; }
+        juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+        bool hasEditor() const override { return false; }
+        int getNumPrograms() override { return 1; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram (int) override {}
+        const juce::String getProgramName (int) override { return {}; }
+        void changeProgramName (int, const juce::String&) override {}
+        void getStateInformation (juce::MemoryBlock&) override {}
+        void setStateInformation (const void*, int) override {}
+
+        bool sawOverlappingNote2 { false };
+
+    private:
+        double sr { 48'000.0 };
+        double freq { 440.0 };
+        double phase { 0.0 };
+        int    activeNotes { 0 };
+        int    attackCounter { 0 };
+    };
+
+    class MockLegatoRrFormat final : public juce::AudioPluginFormat
+    {
+    public:
+        juce::String getName() const override { return "MockLegatoRrFmt"; }
+        void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+        bool fileMightContainThisPluginType (const juce::String& s) override { return s.startsWith ("mock://"); }
+        juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+        bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+        juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+        bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+        juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+        bool canScanForPlugins() const override { return false; }
+        bool isTrivialToScan() const override { return true; }
+        void createPluginInstance (const juce::PluginDescription&, double sr, int bs,
+                                   PluginCreationCallback cb) override
+        {
+            auto p = std::make_unique<MockLegatoRrPlugin>();
+            p->prepareToPlay (sr, bs);
+            cb (std::move (p), {});
+        }
+        bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+    };
+
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<MockLegatoRrFormat>());
+    mgr.prepareToPlay (48'000.0, 256);
+
+    juce::PluginDescription desc;
+    desc.name              = "MockLegatoRr";
+    desc.pluginFormatName  = "MockLegatoRrFmt";
+    desc.fileOrIdentifier  = "mock://legatorr";
+    desc.isInstrument      = true;
+    desc.numOutputChannels = 2;
+
+    const auto id = mgr.loadPlugin (desc);
+    ASSERT_NE (id, 0u);
+
+    schemas::Articulation art;
+    art.name = "Perf Legato";
+    art.type = schemas::ArticulationType::Legato;
+
+    // 1. Attack probe sees 4 distinct variants
+    check::RoundRobinCheck::Options atkOpts;
+    atkOpts.blockSize         = 256;
+    atkOpts.noteHoldMs        = 120;
+    atkOpts.tailMs            = 50;
+    atkOpts.compareWindowMs   = 120;
+    atkOpts.warmupHits        = 0;
+    const auto atkRes = check::RoundRobinCheck::run (mgr, id, art, 62, 100, atkOpts);
+    EXPECT_EQ (atkRes.variantCount, 4);
+
+    // 2. Legato-transition probe sends overlapping Note 1 -> Note 2 and sees 1 variant!
+    check::RoundRobinCheck::Options trOpts = atkOpts;
+    trOpts.legatoTransition  = true;
+    trOpts.legatoHoldFirstMs = 150;
+    const auto trRes = check::RoundRobinCheck::run (mgr, id, art, 62, 100, trOpts);
+    EXPECT_EQ (trRes.variantCount, 1);
+    EXPECT_EQ (trRes.suggestedRepetitions, 1);
+    EXPECT_EQ (trRes.verdict, check::RoundRobinCheck::Verdict::None);
+
+    auto* rawPlug = dynamic_cast<MockLegatoRrPlugin*> (mgr.getPluginInstance (id));
+    ASSERT_NE (rawPlug, nullptr);
+    EXPECT_TRUE (rawPlug->sawOverlappingNote2);
+
+    mgr.unloadPlugin (id);
+}
+
 TEST (RrProbe, DistinctAttackShapesRemainSeparatedWithLagTolerance)
 {
     using namespace vstdelayest::check;

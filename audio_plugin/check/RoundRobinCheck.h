@@ -119,6 +119,15 @@ struct Options
      *  counting as an extra "+1" variant against tailed repeats). */
     int   warmupHits           { 1 };
 
+    /** When true, probe a two-note overlapping legato transition
+     *  (`midiNote - 2` -> `midiNote`) and fingerprint starting at note-2-on + PDC
+     *  instead of a single-note attack (WP D). */
+    bool  legatoTransition     { false };
+    /** Duration (ms) Note 1 is held before Note 2 starts when `legatoTransition`
+     *  is true.  Note 1 releases 50 ms after Note 2 starts (matching
+     *  `LegatoStrategy::prepare`). */
+    int   legatoHoldFirstMs    { 600 };
+
     // ── Adaptive-probe parameters ───────────────────────────────────────
     /** Hard cap on how many hits we render before giving up.  When we hit
      *  this without a strike we report `hitMaxWithoutStrike = true`. */

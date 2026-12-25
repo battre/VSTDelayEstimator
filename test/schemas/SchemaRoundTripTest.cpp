@@ -149,6 +149,34 @@ TEST (ArticulationSchema, RoundRobinReportRoundTrip)
     EXPECT_EQ (*reloaded.roundRobin, rr);
 }
 
+TEST (ArticulationSchema, RoundRobinTransitionRoundTrip)
+{
+    using namespace vstdelayest::schemas;
+    Articulation art;
+    art.name = "Perf Legato";
+    art.type = ArticulationType::Legato;
+
+    RoundRobinReport atk;
+    atk.count      = 6;
+    atk.ordering   = "cyclic";
+    atk.hitsProbed = 10;
+    atk.strikes    = 4;
+    art.roundRobin = atk;
+
+    RoundRobinReport tr;
+    tr.count      = 1;
+    tr.ordering   = "cyclic";
+    tr.hitsProbed = 4;
+    tr.strikes    = 3;
+    art.roundRobinTransition = tr;
+
+    const auto node = YAML::convert<Articulation>::encode (art);
+    ASSERT_TRUE (node["round_robin_transition"]);
+    EXPECT_EQ (node["round_robin_transition"]["count"].as<int>(), 1);
+    const auto decoded = roundTrip (art);
+    EXPECT_EQ (decoded.roundRobinTransition, art.roundRobinTransition);
+}
+
 TEST (ArticulationSchema, LegatoOnsetConfigRoundTripsBalanceThreshold)
 {
     using namespace vstdelayest::schemas;

@@ -2197,15 +2197,39 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
           report.lastProbedAt = nowUtcIso();
           art.roundRobin = report;
 
+          int suggestedReps = rr.suggestedRepetitions;
+          if (art.type == schemas::ArticulationType::Legato) {
+            check::RoundRobinCheck::Options transOpts = rrOpts;
+            transOpts.legatoTransition = true;
+            const auto rrTrans = check::RoundRobinCheck::run(
+                manager, restore.pluginId, art, probeNote, 100, transOpts);
+
+            schemas::RoundRobinReport transReport;
+            transReport.count = rrTrans.variantCount;
+            transReport.ordering =
+                check::RoundRobinCheck::orderingToString(rrTrans.ordering);
+            transReport.hitsProbed = rrTrans.hitsProbed;
+            transReport.strikes = rrTrans.strikes;
+            transReport.hitMaxWithoutStrike = rrTrans.hitMaxWithoutStrike;
+            transReport.lastProbedAt = nowUtcIso();
+            art.roundRobinTransition = transReport;
+
+            suggestedReps = rrTrans.suggestedRepetitions;
+            out << "  RR: " << rr.variantCount << "x attack (" << report.ordering
+                << "), " << rrTrans.variantCount << "x transition ("
+                << transReport.ordering << ")\n";
+          } else {
+            out << "  RR: " << rr.variantCount << " (" << report.ordering
+                << ")\n";
+          }
+
           if (batchInst != nullptr && activeProfile.maxRepetitions > 0) {
-            art.repetitionsOverride = std::clamp(rr.suggestedRepetitions, 1,
-                                                 activeProfile.maxRepetitions);
+            art.repetitionsOverride =
+                std::clamp(suggestedReps, 1, activeProfile.maxRepetitions);
           } else if (!art.repetitionsOverride.has_value()) {
-            art.repetitionsOverride = rr.suggestedRepetitions;
+            art.repetitionsOverride = suggestedReps;
           }
           modified = true;
-          out << "  RR: " << rr.variantCount << " (" << report.ordering
-              << ")\n";
         } catch (const std::exception &e) {
           out << "  RR probe warning: " << e.what() << "\n";
         }

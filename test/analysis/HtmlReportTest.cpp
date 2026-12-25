@@ -623,6 +623,8 @@ TEST (HtmlReport, RendersVelocityZonesCardAndPrimaryZoneBadge)
     leg.name  = "Perf Legato";
     leg.type  = schemas::ArticulationType::Legato;
     leg.range = schemas::PlayableRange { 55, 79, 3 };
+    leg.roundRobin = schemas::RoundRobinReport { 6, "cyclic", 10, 4, false, {} };
+    leg.roundRobinTransition = schemas::RoundRobinReport { 1, "cyclic", 4, 3, false, {} };
     io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/perf_legato.yaml"), YAML::Node (leg));
 
     schemas::Project ps;
@@ -693,4 +695,5 @@ TEST (HtmlReport, RendersVelocityZonesCardAndPrimaryZoneBadge)
     EXPECT_TRUE (html.contains ("auto-applicable"));
     EXPECT_TRUE (html.contains ("sugg-summary"));
     EXPECT_TRUE (html.contains ("distinct_velocity_zone"));
+    EXPECT_TRUE (html.contains ("RR 6&#215; attack &#183; 1&#215; transition"));
 }

@@ -275,6 +275,10 @@ struct Articulation
      *  through and whether the order is cyclic or random. */
     std::optional<RoundRobinReport> roundRobin {};
 
+    /** Legato-only: result of the two-note legato-transition RR probe (WP D).
+     *  Omitted from YAML when absent. */
+    std::optional<RoundRobinReport> roundRobinTransition {};
+
     /** Detected or user-configured sounding octave transposition in semitones
      *  relative to MIDI note numbers (e.g. -12 for double basses / contrabassoon,
      *  +12 for piccolo / celesta, +24 for glockenspiel; 0 = concert pitch).

@@ -2983,7 +2983,16 @@ juce::String buildReportHtml (const project::Project&  project,
              << "<span class=\"badge badge-type\">" << escapeHtmlStd (r.typeLabel) << "</span>";
         if (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
         {
-            html << "<span class=\"badge badge-type\">RR " << r.art.roundRobin->count << "x</span>";
+            if (r.art.roundRobinTransition.has_value() && r.art.roundRobinTransition->count > 0)
+            {
+                html << "<span class=\"badge badge-type\">RR " << r.art.roundRobin->count
+                     << "&#215; attack &#183; " << r.art.roundRobinTransition->count
+                     << "&#215; transition</span>";
+            }
+            else
+            {
+                html << "<span class=\"badge badge-type\">RR " << r.art.roundRobin->count << "x</span>";
+            }
         }
         if (r.stats.n > 0)
         {
@@ -3029,12 +3038,23 @@ juce::String buildReportHtml (const project::Project&  project,
         if (r.art.roundRobin.has_value() && r.art.roundRobin->count > 0)
         {
             const auto& ord = r.art.roundRobin->ordering;
-            html << "  <span>Round Robins: <strong>" << r.art.roundRobin->count
-                 << (r.art.roundRobin->hitMaxWithoutStrike ? "+" : "") << "x"
-                 << ((! ord.empty() && ord != "inconclusive")
-                         ? (" (" + escapeHtmlStd (ord).toStdString() + ")")
-                         : "")
-                 << "</strong></span>\n";
+            if (r.art.roundRobinTransition.has_value() && r.art.roundRobinTransition->count > 0)
+            {
+                html << "  <span>Round Robins: <strong>RR " << r.art.roundRobin->count
+                     << (r.art.roundRobin->hitMaxWithoutStrike ? "+" : "") << "&#215; attack &#183; "
+                     << r.art.roundRobinTransition->count
+                     << (r.art.roundRobinTransition->hitMaxWithoutStrike ? "+" : "")
+                     << "&#215; transition</strong></span>\n";
+            }
+            else
+            {
+                html << "  <span>Round Robins: <strong>" << r.art.roundRobin->count
+                     << (r.art.roundRobin->hitMaxWithoutStrike ? "+" : "") << "x"
+                     << ((! ord.empty() && ord != "inconclusive")
+                             ? (" (" + escapeHtmlStd (ord).toStdString() + ")")
+                             : "")
+                     << "</strong></span>\n";
+            }
         }
         html << "  <span>Median: <strong>" << fmt1 (r.stats.median) << " ms</strong></span>\n"
              << "  <span>Mean: <strong>" << fmt1 (r.stats.mean) << " ms</strong></span>\n"
