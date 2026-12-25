@@ -34,6 +34,7 @@
 #include "Recommend.h"
 #include "Suggestions.h"
 #include "../io/YamlIO.h"
+#include "../measure/AdaptiveRepetitions.h"
 #include "../measure/Cell.h"
 #include "../measure/Cc1ZoneProber.h"
 #include "../measure/VelocityZoneProber.h"
@@ -2441,6 +2442,9 @@ juce::String buildReportHtml (const project::Project&  project,
             ++auditionedCnt;
     }
 
+    const auto adaptiveStatesByName = measure::loadAdaptiveRepetitionsFile (
+        runDir.getChildFile ("adaptive_repetitions.yaml"));
+
     // Second pass: compute WP B suggestions per row (so legato transition rows
     // can consult their sibling attack row's identical repetition share).
     const int projDefaultReps = project.data().measurementDefaults.repetitions;
@@ -2458,6 +2462,15 @@ juce::String buildReportHtml (const project::Project&  project,
         sin.velocityProbe          = findVelocityZoneProfile (r);
         sin.medianPitchConfidence  = r.aggregate.medianPitchConfidence;
         sin.defaultRepetitions     = projDefaultReps;
+        if (! r.isLegatoAttack)
+        {
+            if (const auto aIt = adaptiveStatesByName.find (r.name);
+                aIt != adaptiveStatesByName.end()
+                && aIt->second.decision == measure::RepDecision::Reduced)
+            {
+                sin.adaptiveRepetitionsReduced = true;
+            }
+        }
         if (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack)
         {
             const auto key = measure::sanitiseArticulationKey (r.name);
@@ -3067,6 +3080,30 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "  <span>Outliers: <strong>" << r.aggregate.overallOutlierCount
                  << "</strong> (stratified; pooled filter: "
                  << r.aggregate.pooledOutlierCountForReference << ")</span>\n";
+        }
+        if (! r.isLegatoAttack)
+        {
+            if (const auto aIt = adaptiveStatesByName.find (r.name);
+                aIt != adaptiveStatesByName.end())
+            {
+                const auto& ast = aIt->second;
+                const int plannedReps = ast.plannedRepetitions > 0
+                                            ? ast.plannedRepetitions
+                                            : r.art.repetitionsOverride.value_or (projDefaultReps);
+                if (ast.decision == measure::RepDecision::Reduced)
+                {
+                    html << "  <span>Repetitions: <strong>" << plannedReps
+                         << " planned &#8594; 1 effective</strong> (pilot "
+                         << ast.pilotIdentical << "/" << ast.pilotSeen << " identical, "
+                         << ast.spotChecks << " spot checks OK)</span>\n";
+                }
+                else if (ast.decision == measure::RepDecision::Reverted)
+                {
+                    html << "  <span>Repetitions: <strong>reduced after pilot, reverted at burst "
+                         << ast.revertedAtBurst << "</strong> ("
+                         << ast.pruned << " cells pruned before revert)</span>\n";
+                }
+            }
         }
         html << "</div>\n";
 

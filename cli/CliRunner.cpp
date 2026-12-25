@@ -53,9 +53,11 @@
 #include "../audio_plugin/hosting/VstPresetLoader.h"
 #include "../audio_plugin/io/ExpressionMapIO.h"
 #include "../audio_plugin/io/YamlIO.h"
+#include "../audio_plugin/measure/AdaptiveRepetitions.h"
 #include "../audio_plugin/measure/Cc1ZoneProber.h"
 #include "../audio_plugin/measure/Cell.h"
 #include "../audio_plugin/measure/DynamicsProber.h"
+#include "../audio_plugin/measure/MetricsRead.h"
 #include "../audio_plugin/measure/MidiBuilders.h"
 #include "../audio_plugin/measure/OfflineRenderer.h"
 #include "../audio_plugin/measure/Pipeline.h"
@@ -928,6 +930,9 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
     if (artIt == byKey.end())
       continue;
 
+    if (cell.status == schemas::CellStatus::Pruned)
+      continue;
+
     ++totalCellsByKey[parsed->articulationKey];
 
     if (cell.status != schemas::CellStatus::Done)
@@ -1163,6 +1168,29 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         dst.pooledOutlierCountForReference = agg.pooledOutlierCountForReference;
       };
 
+  // Load adaptive_repetitions.yaml if present (WP C).
+  const auto adaptiveStatesByName = measure::loadAdaptiveRepetitionsFile(
+      runDir.getChildFile("adaptive_repetitions.yaml"));
+
+  auto buildAdaptiveSummary = [&](const std::string &artName)
+      -> std::optional<schemas::AdaptiveRepetitionsSummary> {
+    const auto it = adaptiveStatesByName.find(artName);
+    if (it == adaptiveStatesByName.end())
+      return std::nullopt;
+    const auto &st = it->second;
+    if (st.decision == measure::RepDecision::Disabled)
+      return std::nullopt;
+    schemas::AdaptiveRepetitionsSummary s;
+    s.decision = measure::toString(st.decision);
+    s.pilotBursts = st.pilotSeen;
+    s.pilotIdentical = st.pilotIdentical;
+    s.spotChecks = st.spotChecks;
+    s.spotCheckFailures = st.spotCheckFailures;
+    s.prunedCells = st.pruned;
+    s.attackSpreadMedianMs = measure::medianAttackSpreadMs(st);
+    return s;
+  };
+
   auto convertSuggestions = [](const std::vector<analysis::Suggestion> &src)
       -> std::vector<schemas::SuggestionSummary> {
     std::vector<schemas::SuggestionSummary> out;
@@ -1297,6 +1325,7 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       as.nValid = agg.totalN;
       as.warnings = rec.warnings;
       populateWpASummaryFields(as, agg, rec);
+      as.adaptiveRepetitions = buildAdaptiveSummary(entry.art.name);
 
       analysis::SuggestionInput sin;
       sin.art = &entry.art;
@@ -1311,6 +1340,9 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       sin.medianPitchConfidence = agg.medianPitchConfidence;
       sin.attackRowIdenticalShare = attackRowIdenticalShare;
       sin.defaultRepetitions = projDefaultReps;
+      sin.adaptiveRepetitionsReduced =
+          as.adaptiveRepetitions.has_value() &&
+          as.adaptiveRepetitions->decision == "reduced";
       as.suggestions = convertSuggestions(analysis::computeSuggestions(sin));
 
       for (const auto &w : agg.axisSpreadWarnings) {
@@ -2558,16 +2590,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                 bodyAudio.copyFrom(c, 0, fullAudio, c, bodyOffset, avail);
 
             const auto metrics = strat->extract(bodyAudio, prep, scfg);
-            analysis::CellMetricsRead mread;
-            mread.threshold = metrics.timeToThresholdMs;
-            mread.peak = metrics.timeToPeakMs;
-            mread.ninetyPct = metrics.timeToNinetyPctSustainMs;
-            mread.pitch = metrics.timeToPitchArrivalMs;
-            mread.onsetByDetector = metrics.onsetMsByDetector;
-            mread.legatoOnsetByDetector = metrics.legatoOnsetMsByDetector;
-            mread.sustainOnsetByDetector = metrics.sustainOnsetMsByDetector;
-            if (metrics.peakDbfs.has_value())
-              mread.peakDbfs = static_cast<double>(*metrics.peakDbfs);
+            const auto mread = measure::toMetricsRead(metrics);
 
             if (!analysis::isSilentCell(mread)) {
               if (const auto onsetMs = analysis::pickPrimaryMetric(probeArt, mread);
@@ -2663,9 +2686,12 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
     std::map<std::string, int> donePerArt;
     int completedArticulations = 0;
     int completedCells = 0;
+    int prunedCellsCount = 0;
     pipeline.onCellComplete = [&](const std::string &cellId,
                                   schemas::CellStatus status) {
       ++completedCells;
+      if (status == schemas::CellStatus::Pruned)
+        ++prunedCellsCount;
       std::string finishedArtName;
       if (const auto it = cellIdToArt.find(cellId); it != cellIdToArt.end()) {
         const auto &artName = it->second;
@@ -2678,18 +2704,22 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                              ? (100.0 * static_cast<double>(completedCells) /
                                 static_cast<double>(totalCells))
                              : 100.0;
+      const std::string prunedSuffix =
+          prunedCellsCount > 0
+              ? (", pruned " + std::to_string(prunedCellsCount))
+              : std::string();
       if (!finishedArtName.empty()) {
         out << "[run-one] Articulation " << completedArticulations << "/"
             << totalArticulations << " '" << finishedArtName << "' complete ("
-            << completedCells << "/" << totalCells << " cells, " << std::fixed
-            << std::setprecision(1) << pct << "%)\n";
+            << completedCells << "/" << totalCells << " cells" << prunedSuffix
+            << ", " << std::fixed << std::setprecision(1) << pct << "%)\n";
         out.flush();
       } else if (completedCells == 1 || completedCells == totalCells ||
                  completedCells % 25 == 0 ||
                  status == schemas::CellStatus::Failed) {
         out << "[run-one] Cell " << completedCells << "/" << totalCells << " ("
-            << std::fixed << std::setprecision(1) << pct << "%, "
-            << completedArticulations << "/" << totalArticulations
+            << std::fixed << std::setprecision(1) << pct << "%" << prunedSuffix
+            << ", " << completedArticulations << "/" << totalArticulations
             << " articulations done) [" << cellId
             << "]: " << schemas::toString(status) << "\n";
         out.flush();

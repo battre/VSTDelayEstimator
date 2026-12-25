@@ -155,34 +155,37 @@ std::optional<SamplingProfileConfig> getBuiltInSamplingProfile (const std::strin
     if (lower == "full")
     {
         SamplingProfileConfig cfg;
-        cfg.targetNotes       = 0;
-        cfg.noteStep          = 3;
-        cfg.maxRepetitions    = 0;
-        cfg.warmupRepetitions = -1;
+        cfg.targetNotes         = 0;
+        cfg.noteStep            = 3;
+        cfg.maxRepetitions      = 0;
+        cfg.warmupRepetitions   = -1;
+        cfg.adaptiveRepetitions = false;
         return cfg;
     }
     if (lower == "balanced")
     {
         SamplingProfileConfig cfg;
-        cfg.targetNotes       = 5;
-        cfg.noteStep          = 0;
-        cfg.velocities        = { 40, 80, 110 };
-        cfg.maxRepetitions    = 4;
-        cfg.warmupRepetitions = 1;
-        cfg.legatoIntervals   = { 2, 7 };
-        cfg.legatoDirections  = { LegatoDirection::Up, LegatoDirection::Down };
+        cfg.targetNotes         = 5;
+        cfg.noteStep            = 0;
+        cfg.velocities          = { 40, 80, 110 };
+        cfg.maxRepetitions      = 4;
+        cfg.warmupRepetitions   = 1;
+        cfg.legatoIntervals     = { 2, 7 };
+        cfg.legatoDirections    = { LegatoDirection::Up, LegatoDirection::Down };
+        cfg.adaptiveRepetitions = true;
         return cfg;
     }
     if (lower == "survey")
     {
         SamplingProfileConfig cfg;
-        cfg.targetNotes       = 3;
-        cfg.noteStep          = 0;
-        cfg.velocities        = { 40, 110 };
-        cfg.maxRepetitions    = 2;
-        cfg.warmupRepetitions = 1;
-        cfg.legatoIntervals   = { 2, 7 };
-        cfg.legatoDirections  = { LegatoDirection::Up, LegatoDirection::Down };
+        cfg.targetNotes         = 3;
+        cfg.noteStep            = 0;
+        cfg.velocities          = { 40, 110 };
+        cfg.maxRepetitions      = 2;
+        cfg.warmupRepetitions   = 1;
+        cfg.legatoIntervals     = { 2, 7 };
+        cfg.legatoDirections    = { LegatoDirection::Up, LegatoDirection::Down };
+        cfg.adaptiveRepetitions = true;
         return cfg;
     }
     return std::nullopt;
@@ -300,6 +303,9 @@ void applySamplingProfileConfig (Articulation&                art,
     if (cfg.warmupRepetitions >= 0)
         art.warmupRepetitionsOverride = cfg.warmupRepetitions;
 
+    if (cfg.adaptiveRepetitions.has_value() && ! art.adaptiveRepetitions.has_value())
+        art.adaptiveRepetitions = *cfg.adaptiveRepetitions;
+
     if (art.type == ArticulationType::Legato && art.legato.has_value())
     {
         if (! cfg.legatoIntervals.empty())
@@ -328,6 +334,7 @@ void resetArticulationToProfile (Articulation&                art,
 
     art.repetitionsOverride.reset();
     art.warmupRepetitionsOverride.reset();
+    art.adaptiveRepetitions.reset();
     art.range.step = 3;
 
     if (art.type == ArticulationType::Legato && art.legato.has_value())
@@ -697,6 +704,8 @@ Node convert<SamplingProfileConfig>::encode (const SamplingProfileConfig& rhs)
             seq.push_back (std::string (vstdelayest::schemas::toString (d)));
         node["legato_directions"] = seq;
     }
+    if (rhs.adaptiveRepetitions.has_value())
+        node["adaptive_repetitions"] = *rhs.adaptiveRepetitions;
 
     return node;
 }
@@ -805,6 +814,8 @@ bool convert<SamplingProfileConfig>::decode (const Node& node, SamplingProfileCo
             rhs.legatoDirections.push_back (*parsed);
         }
     }
+    if (const auto n = present ("adaptive_repetitions"))
+        rhs.adaptiveRepetitions = n.as<bool>();
 
     return true;
 }

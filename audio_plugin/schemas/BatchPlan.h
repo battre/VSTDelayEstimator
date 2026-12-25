@@ -69,6 +69,7 @@ struct SamplingProfileConfig
     int                          warmupRepetitions { -1 };  ///< < 0 = inherit default (1); >= 0 sets warmupRepetitionsOverride
     std::vector<int>             legatoIntervals;           ///< empty = inherit default {2, 5, 7, 12}
     std::vector<LegatoDirection> legatoDirections;          ///< empty = inherit default {Up, Down}
+    std::optional<bool>          adaptiveRepetitions;       ///< nullopt = inherit project default
 
     friend bool operator== (const SamplingProfileConfig&, const SamplingProfileConfig&) = default;
 };

@@ -267,6 +267,7 @@ struct Articulation
     std::optional<std::vector<int>> cc11Override              {};
     std::optional<int>              repetitionsOverride       {};
     std::optional<int>              warmupRepetitionsOverride {};
+    std::optional<bool>             adaptiveRepetitions       {};
 
     /** Result of the most recent RR probe (Sanity Checks → Run RR Probe).
      *  Persisted so other tooling — and the user, between sessions — can

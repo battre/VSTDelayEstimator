@@ -87,6 +87,24 @@ struct SuggestionSummary
     friend bool operator== (const SuggestionSummary&, const SuggestionSummary&) = default;
 };
 
+/** Summary of in-run adaptive repetition decisions (WP C), persisted in
+ *  `summary.yaml` under `adaptive_repetitions:` (omitted when disabled). */
+struct AdaptiveRepetitionsSummary
+{
+    std::string           decision;            ///< "reduced" | "kept" | "reverted" | "pilot" | "disabled"
+    int                   pilotBursts        { 0 };
+    int                   pilotIdentical     { 0 };
+    int                   spotChecks         { 0 };
+    int                   spotCheckFailures  { 0 };
+    int                   prunedCells        { 0 };
+    std::optional<double> attackSpreadMedianMs;
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wfloat-equal"
+    friend bool operator== (const AdaptiveRepetitionsSummary&, const AdaptiveRepetitionsSummary&) = default;
+#pragma clang diagnostic pop
+};
+
 /** Per-articulation machine-readable summary emitted at the end of `run-one`
  *  inside `summary.yaml` for downstream consumption by MasterReport (Phase 5). */
 struct ArticulationSummary
@@ -126,6 +144,9 @@ struct ArticulationSummary
 
     // WP B: actionable per-articulation suggestions
     std::vector<SuggestionSummary>    suggestions;
+
+    // WP C: in-run adaptive repetitions summary (omitted when disabled)
+    std::optional<AdaptiveRepetitionsSummary> adaptiveRepetitions;
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

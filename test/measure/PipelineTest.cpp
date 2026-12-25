@@ -703,6 +703,99 @@ TEST (Pipeline, FlushesReverbBetweenCellsToPreventBleed)
     mgr.unloadPlugin (pluginId);
 }
 
+TEST (Pipeline, AdaptiveRepetitionsPrunesIdenticalBurstsAndResumesCleanly)
+{
+    using namespace vstdelayest;
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<MockPluginFormat>());
+    mgr.prepareToPlay (48'000.0, 256);
+
+    juce::PluginDescription desc;
+    desc.name              = "MockMultiOut";
+    desc.pluginFormatName  = "MockFormat";
+    desc.fileOrIdentifier  = "mock://multiout";
+    desc.isInstrument      = true;
+    desc.numOutputChannels = 16;
+
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    // 12 notes x 1 velocity x 3 reps = 36 cells (12 bursts).
+    // MockMultiOut produces identical deterministic onsets across reps:
+    //   - first 8 bursts (pilot): 8 x 3 = 24 cells rendered
+    //   - remaining 4 bursts (j=0..3): 4 x 1 = 4 rendered, 4 x 2 = 8 pruned.
+    schemas::Articulation art;
+    art.name                = "short_adapt";
+    art.type                = schemas::ArticulationType::Short;
+    art.range               = schemas::PlayableRange { 60, 71, 1 };
+    art.adaptiveRepetitions = true;
+
+    measure::Pipeline::Settings s;
+    s.outDir                                = tmp.root().getChildFile ("run-adapt");
+    s.measurementDefaults.velocities        = { 100 };
+    s.measurementDefaults.repetitions       = 3;
+    s.measurementDefaults.warmupRepetitions = 0;
+    s.articulations                         = { art };
+    s.pluginId                              = pluginId;
+    s.blockSize                             = 256;
+
+    {
+        measure::Pipeline pipe (s, mgr);
+        ASSERT_EQ (pipe.cells().size(), 36u);
+        pipe.runSynchronously();
+
+        const auto p = pipe.snapshotProgress();
+        EXPECT_TRUE (p.finished);
+        EXPECT_EQ   (p.totalCells,  36);
+        EXPECT_EQ   (p.doneCells,   28);
+        EXPECT_EQ   (p.prunedCells,  8);
+        EXPECT_EQ   (p.failedCells,  0);
+
+        const auto m = io::YamlIO::load (s.outDir.getChildFile ("manifest.yaml")).as<schemas::Manifest>();
+        ASSERT_EQ (m.cells.size(), 36u);
+        int doneCnt = 0, prunedCnt = 0;
+        for (const auto& c : m.cells)
+        {
+            if (c.status == schemas::CellStatus::Done)
+            {
+                ++doneCnt;
+                EXPECT_TRUE (s.outDir.getChildFile (juce::String (c.featuresPath)).existsAsFile());
+            }
+            else if (c.status == schemas::CellStatus::Pruned)
+            {
+                ++prunedCnt;
+                EXPECT_TRUE (c.audioPath.empty());
+                EXPECT_TRUE (c.featuresPath.empty());
+                EXPECT_FALSE (s.outDir.getChildFile ("features")
+                                      .getChildFile (juce::String (c.cellId) + ".yaml")
+                                      .existsAsFile());
+            }
+        }
+        EXPECT_EQ (doneCnt,   28);
+        EXPECT_EQ (prunedCnt,  8);
+
+        const auto adaptFile = s.outDir.getChildFile ("adaptive_repetitions.yaml");
+        ASSERT_TRUE (adaptFile.existsAsFile());
+        const auto states = measure::loadAdaptiveRepetitionsFile (adaptFile);
+        ASSERT_EQ (states.count ("short_adapt"), 1u);
+        EXPECT_EQ (states.at ("short_adapt").decision, measure::RepDecision::Reduced);
+        EXPECT_EQ (states.at ("short_adapt").pruned, 8);
+    }
+
+    // Resume: both Done and Pruned cells are treated as already done -> 0 re-renders.
+    {
+        measure::Pipeline pipe (s, mgr);
+        pipe.runSynchronously();
+        const auto p = pipe.snapshotProgress();
+        EXPECT_EQ (p.doneCells,    0);
+        EXPECT_EQ (p.prunedCells,  0);
+        EXPECT_EQ (p.skippedCells, 36);
+    }
+
+    mgr.unloadPlugin (pluginId);
+}
+
 // ── Opt-in integration: VSTDELAYEST_TEST_PLUGIN ──────────────────────────────
 
 TEST (Pipeline, IntegrationFourCellPlanThenResumeThenCancel)

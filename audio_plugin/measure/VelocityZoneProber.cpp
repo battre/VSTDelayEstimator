@@ -15,6 +15,7 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "VelocityZoneProber.h"
+#include "MetricsRead.h"
 
 #include <algorithm>
 #include <chrono>
@@ -128,25 +129,6 @@ std::pair<int, int> pickProbeNotes (const schemas::Articulation& art,
         return { startNote, chosen };
     }
     return { chosen, chosen };
-}
-
-analysis::CellMetricsRead toMetricsRead (const CellMetrics& m)
-{
-    analysis::CellMetricsRead r;
-    r.threshold                 = m.timeToThresholdMs;
-    r.peak                      = m.timeToPeakMs;
-    r.ninetyPct                 = m.timeToNinetyPctSustainMs;
-    r.pitch                     = m.timeToPitchArrivalMs;
-    r.onsetByDetector           = m.onsetMsByDetector;
-    r.legatoOnsetByDetector     = m.legatoOnsetMsByDetector;
-    r.sustainOnsetByDetector    = m.sustainOnsetMsByDetector;
-    if (m.sustainLevelDbfs.has_value())
-        r.sustainLevelDbfs = static_cast<double> (*m.sustainLevelDbfs);
-    if (m.peakDbfs.has_value())
-        r.peakDbfs = static_cast<double> (*m.peakDbfs);
-    r.timeToSilenceMs           = m.timeToSilenceMs;
-    r.postAttackPitchConfidence = m.postAttackPitchConfidence;
-    return r;
 }
 
 }  // namespace velocity_zone_detail
@@ -714,7 +696,7 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
             const int sliceLen     = fullAudio.getNumSamples() - measureStart;
             const auto stereoAudio = velocity_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
             const auto metrics     = strategy->extract (stereoAudio, strategyOut, extractCfg);
-            const auto metricsRead = velocity_zone_detail::toMetricsRead (metrics);
+            const auto metricsRead = toMetricsRead (metrics);
 
             if (! analysis::isSilentCell (metricsRead))
             {
@@ -1191,7 +1173,7 @@ AdaptiveVelocityProbeResult probeAdaptive (
             const int sliceLen        = fullAudio.getNumSamples() - measureStart;
             const auto stereoAudio    = velocity_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
             const auto metrics        = strategy->extract (stereoAudio, strategyOut, extractCfg);
-            const auto metricsRead    = velocity_zone_detail::toMetricsRead (metrics);
+            const auto metricsRead    = toMetricsRead (metrics);
 
             if (! analysis::isSilentCell (metricsRead))
             {

@@ -25,6 +25,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include "AdaptiveRepetitions.h"
 #include "Cell.h"
 #include "Strategies.h"
 #include "../hosting/HostedPluginManager.h"
@@ -134,6 +135,7 @@ public:
         int          doneCells    { 0 };
         int          failedCells  { 0 };
         int          skippedCells { 0 };
+        int          prunedCells  { 0 };
         std::string  currentCellId;
         bool         finished     { false };
         bool         cancelled    { false };
@@ -187,6 +189,7 @@ private:
     void loadOrCreateManifest();
     void saveManifest();
     void maybeSaveManifest();
+    void saveAdaptiveState (bool forceSave);
     void recordCellInManifest (const std::string& cellId,
                                 const std::string& audioPath,
                                 const std::string& featuresPath,
@@ -221,11 +224,15 @@ private:
     std::unordered_map<std::string,
                           const schemas::Articulation*>  artIndex;
     int                                   pdcSamples       { 0 };
+    std::unique_ptr<AdaptiveRepetitionController> repController;
+    int                                   lastSavedClosedBursts { 0 };
+    double                                lastAdaptiveSaveMs    { 0.0 };
 
     mutable std::mutex stateMutex;
     std::atomic<int>   doneCells    { 0 };
     std::atomic<int>   failedCells  { 0 };
     std::atomic<int>   skippedCells { 0 };
+    std::atomic<int>   prunedCells  { 0 };
     std::atomic<bool>  cancelled    { false };
     std::atomic<bool>  finished     { false };
     std::string        currentCellId;  // guarded by stateMutex

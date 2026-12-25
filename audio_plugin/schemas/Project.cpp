@@ -55,6 +55,8 @@ Node convert<Project>::encode (const Project& rhs)
     defaults["cc11"]               = cc11Vals;
     defaults["repetitions"]        = rhs.measurementDefaults.repetitions;
     defaults["warmup_repetitions"] = rhs.measurementDefaults.warmupRepetitions;
+    if (rhs.measurementDefaults.adaptiveRepetitions)
+        defaults["adaptive_repetitions"] = true;
     node["measurement_defaults"]   = defaults;
 
     if (! rhs.measureSelection.empty())
@@ -117,6 +119,8 @@ bool convert<Project>::decode (const Node& node, Project& rhs)
             rhs.measurementDefaults.repetitions = defaults["repetitions"].as<int>();
         if (defaults["warmup_repetitions"])
             rhs.measurementDefaults.warmupRepetitions = defaults["warmup_repetitions"].as<int>();
+        if (defaults["adaptive_repetitions"])
+            rhs.measurementDefaults.adaptiveRepetitions = defaults["adaptive_repetitions"].as<bool>();
     }
 
     if (const auto sel = node["measure_selection"]; sel && sel.IsSequence())

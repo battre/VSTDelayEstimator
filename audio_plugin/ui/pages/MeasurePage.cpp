@@ -892,7 +892,7 @@ void MeasurePage::scheduleNextStep()
                 0.0005, 30.0);
 
             const auto p = safeThis->pipeline->snapshotProgress();
-            const auto totalProcessed = p.doneCells + p.failedCells + p.skippedCells;
+            const auto totalProcessed = p.doneCells + p.failedCells + p.skippedCells + p.prunedCells;
             const auto total          = juce::jmax (1, p.totalCells);
             safeThis->progressValue   = static_cast<double> (totalProcessed) / total;
 
@@ -919,6 +919,7 @@ void MeasurePage::scheduleNextStep()
                 + juce::String (p.totalCells) + " cells  "
                 + "(done=" + juce::String (p.doneCells)
                 + " skipped=" + juce::String (p.skippedCells)
+                + (p.prunedCells > 0 ? (" pruned=" + juce::String (p.prunedCells)) : juce::String())
                 + " failed=" + juce::String (p.failedCells) + ")";
 
             if (more && totalProcessed > 0 && totalProcessed < p.totalCells
@@ -1008,6 +1009,7 @@ void MeasurePage::onRunFinished()
         (p.cancelled ? juce::String ("Cancelled. ") : juce::String ("Done. "))
             + juce::String (p.doneCells) + " done, "
             + juce::String (p.skippedCells) + " skipped, "
+            + (p.prunedCells > 0 ? (juce::String (p.prunedCells) + " pruned, ") : juce::String())
             + juce::String (p.failedCells) + " failed"
             + (analyzedOk ? app::utf8 (u8" — analyzed.") : juce::String (".")),
         juce::dontSendNotification);

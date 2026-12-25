@@ -24,10 +24,12 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include "Features.h"
+#include "MetricsRead.h"
 #include "MidiBuilders.h"
 #include "OfflineRenderer.h"
 #include "PlanExpansion.h"
 #include "SampleConv.h"
+#include "../analysis/AnalyzeSession.h"
 #include "../io/AudioIO.h"
 #include "../io/YamlIO.h"
 #include "../schemas/Articulation.h"
@@ -38,9 +40,10 @@ namespace vstdelayest::measure
 namespace
 {
 
-constexpr const char* kAudioSubdir    = "audio";
-constexpr const char* kFeaturesSubdir = "features";
-constexpr const char* kManifestName   = "manifest.yaml";
+constexpr const char* kAudioSubdir           = "audio";
+constexpr const char* kFeaturesSubdir        = "features";
+constexpr const char* kManifestName          = "manifest.yaml";
+constexpr const char* kAdaptiveRepsFileName  = "adaptive_repetitions.yaml";
 
 constexpr int kPanicSettleMs = 5;
 /** Settle period between the per-cell CC1/CC11 burst and the
@@ -192,6 +195,7 @@ Pipeline::Progress Pipeline::snapshotProgress() const
     p.doneCells    = doneCells   .load (std::memory_order_acquire);
     p.failedCells  = failedCells .load (std::memory_order_acquire);
     p.skippedCells = skippedCells.load (std::memory_order_acquire);
+    p.prunedCells  = prunedCells .load (std::memory_order_acquire);
     p.cancelled    = cancelled   .load (std::memory_order_acquire);
     p.finished     = finished    .load (std::memory_order_acquire);
     {
@@ -237,6 +241,55 @@ void Pipeline::initOnce()
     for (const auto& a : settings.articulations)
         artIndex.emplace (a.name, &a);
 
+    repController = std::make_unique<AdaptiveRepetitionController> (
+        AdaptiveRepetitionParams {},
+        [this] (const std::string& artName) -> bool
+        {
+            if (const auto it = artIndex.find (artName); it != artIndex.end() && it->second != nullptr)
+            {
+                if (it->second->adaptiveRepetitions.has_value())
+                    return *it->second->adaptiveRepetitions;
+            }
+            return settings.measurementDefaults.adaptiveRepetitions;
+        },
+        [this] (const std::string& artName) -> int
+        {
+            if (const auto it = artIndex.find (artName); it != artIndex.end() && it->second != nullptr)
+            {
+                if (it->second->repetitionsOverride.has_value())
+                    return *it->second->repetitionsOverride;
+            }
+            return settings.measurementDefaults.repetitions;
+        });
+
+    const auto adaptiveFile = settings.outDir.getChildFile (kAdaptiveRepsFileName);
+    if (! settings.force && adaptiveFile.existsAsFile())
+    {
+        const auto restored = loadAdaptiveRepetitionsFile (adaptiveFile);
+        if (! restored.empty())
+            repController->restore (restored);
+    }
+    else if (! settings.force && ! manifest.cells.empty())
+    {
+        // Legacy resume without adaptive_repetitions.yaml: disable adaptive
+        // pruning for any articulation that already has Done cells in manifest.
+        std::unordered_map<std::string, std::string> keyToName;
+        for (const auto& a : settings.articulations)
+            keyToName.emplace (sanitiseArticulationKey (a.name), a.name);
+        for (const auto& mc : manifest.cells)
+        {
+            if (mc.status != schemas::CellStatus::Done)
+                continue;
+            if (const auto parsed = parseCellId (mc.cellId); parsed.has_value())
+            {
+                if (const auto it = keyToName.find (parsed->articulationKey); it != keyToName.end())
+                    repController->markDisabled (it->second);
+            }
+        }
+    }
+    lastSavedClosedBursts = 0;
+    lastAdaptiveSaveMs    = juce::Time::getMillisecondCounterHiRes();
+
     pdcSamples          = std::max (0, manager.getPluginInstance (settings.pluginId)->getLatencySamples());
     manifest.pdcSamples = pdcSamples;
     initialised         = true;
@@ -248,6 +301,11 @@ void Pipeline::finalizeOnce()
         return;
     if (initialised)
     {
+        if (repController != nullptr)
+        {
+            repController->finalize();
+            try { saveAdaptiveState (/*forceSave*/ true); } catch (...) {}
+        }
         manifest.finishedAt = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
         try { saveManifest(); } catch (...) {}
     }
@@ -294,6 +352,26 @@ bool Pipeline::stepOneCell()
         if (! more)
             finalizeOnce();
         return more;
+    }
+
+    if (! cell.isWarmup && repController != nullptr)
+    {
+        const int beforeClosed = repController->closedBurstCount();
+        const bool renderIt    = repController->shouldRender (cell);
+        if (repController->closedBurstCount() != beforeClosed)
+            saveAdaptiveState (/*forceSave*/ false);
+        if (! renderIt)
+        {
+            recordCellInManifest (id, {}, {}, schemas::CellStatus::Pruned, "adaptive_repetitions");
+            prunedCells.fetch_add (1, std::memory_order_acq_rel);
+            if (onCellComplete)
+                onCellComplete (id, schemas::CellStatus::Pruned);
+            const bool more = nextCellIndex < static_cast<int> (planned.size())
+                              && ! cancelled.load (std::memory_order_acquire);
+            if (! more)
+                finalizeOnce();
+            return more;
+        }
     }
 
     const auto* artPtr = artIndex.count (cell.articulationName)
@@ -452,6 +530,22 @@ void Pipeline::runOneCell (const Cell& cell,
 
     const auto metrics = strategy.extract (stereoAudio, strategyOut, extractCfg);
 
+    if (! cell.isWarmup && repController != nullptr)
+    {
+        const auto read    = toMetricsRead (metrics);
+        const bool silent  = analysis::isSilentCell (read);
+        const auto primary = silent
+                                 ? std::nullopt
+                                 : analysis::pickPrimaryMetric (extractCfg.articulation, read);
+        std::optional<double> attack;
+        if (! silent && extractCfg.articulation.type == schemas::ArticulationType::Legato)
+            attack = analysis::pickLegatoAttackMetric (extractCfg.articulation, read);
+        const int beforeClosed = repController->closedBurstCount();
+        repController->recordResult (cell, primary, attack);
+        if (repController->closedBurstCount() != beforeClosed)
+            saveAdaptiveState (/*forceSave*/ false);
+    }
+
     persistAudio    (cell, stereoAudio);
     persistFeatures (cell, extractCfg.articulation, metrics, cellPdc);
 
@@ -534,12 +628,43 @@ void Pipeline::maybeSaveManifest()
     }
 }
 
+void Pipeline::saveAdaptiveState (bool forceSave)
+{
+    if (repController == nullptr)
+        return;
+
+    const auto snap = repController->snapshot();
+    if (snap.empty())
+        return;
+
+    const bool anyEnabled = std::any_of (
+        snap.begin(), snap.end(),
+        [] (const auto& kv) { return kv.second.decision != RepDecision::Disabled; });
+    if (! anyEnabled)
+        return;
+
+    const int closedNow = repController->closedBurstCount();
+    const double nowMs  = juce::Time::getMillisecondCounterHiRes();
+    constexpr double kAdaptiveFlushIntervalMs = 10'000.0;
+    if (! forceSave
+        && (closedNow - lastSavedClosedBursts) < 8
+        && (nowMs - lastAdaptiveSaveMs) < kAdaptiveFlushIntervalMs)
+    {
+        return;
+    }
+
+    saveAdaptiveRepetitionsFile (settings.outDir.getChildFile (kAdaptiveRepsFileName), snap);
+    lastSavedClosedBursts = closedNow;
+    lastAdaptiveSaveMs    = nowMs;
+}
+
 bool Pipeline::isAlreadyDone (const std::string& id) const
 {
     const auto it = manifestIndexById.find (id);
     if (it == manifestIndexById.end())
         return false;
-    return manifest.cells[it->second].status == schemas::CellStatus::Done;
+    const auto st = manifest.cells[it->second].status;
+    return st == schemas::CellStatus::Done || st == schemas::CellStatus::Pruned;
 }
 
 void Pipeline::recordCellInManifest (const std::string& id,

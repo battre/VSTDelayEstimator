@@ -296,10 +296,12 @@ TEST (BatchPlanHelpers, BuiltInAndCustomSamplingProfiles)
     fullArt.range      = { 55, 91, 3 };
     fullArt.legato     = LegatoConfig { 1000, { 2, 5, 7 }, { LegatoDirection::Up, LegatoDirection::Down } };
 
-    // Full built-in leaves default grid intact
+    // Full built-in leaves default grid intact and explicitly disables adaptive repetitions
     const auto fullCfg = *getBuiltInSamplingProfile ("full");
     Articulation copyForFull = fullArt;
     applySamplingProfileConfig (copyForFull, fullCfg);
+    EXPECT_EQ (copyForFull.adaptiveRepetitions, false);
+    copyForFull.adaptiveRepetitions.reset();
     EXPECT_EQ (copyForFull, fullArt);
 
     // Balanced built-in: 5 notes across span 36 -> step 9, 3 velocities, max 4 reps, 2 legato intervals
@@ -859,6 +861,55 @@ TEST (CliSuggest, ParseAndApplySafe)
     const auto updatedArt = vstdelayest::io::YamlIO::load (artFile).as<Articulation>();
     ASSERT_TRUE (updatedArt.repetitionsOverride.has_value());
     EXPECT_EQ (*updatedArt.repetitionsOverride, 1);
+}
+
+TEST (AdaptiveRepetitionsConfig, BuiltInProfilesAndYamlRoundTrip)
+{
+    const auto fullProf = getBuiltInSamplingProfile ("full");
+    const auto balProf  = getBuiltInSamplingProfile ("balanced");
+    const auto surProf  = getBuiltInSamplingProfile ("survey");
+    ASSERT_TRUE (fullProf.has_value() && balProf.has_value() && surProf.has_value());
+    ASSERT_TRUE (fullProf->adaptiveRepetitions.has_value());
+    ASSERT_TRUE (balProf->adaptiveRepetitions.has_value());
+    ASSERT_TRUE (surProf->adaptiveRepetitions.has_value());
+    EXPECT_FALSE (*fullProf->adaptiveRepetitions);
+    EXPECT_TRUE  (*balProf->adaptiveRepetitions);
+    EXPECT_TRUE  (*surProf->adaptiveRepetitions);
+
+    Articulation art;
+    art.name = "Legato";
+    art.type = ArticulationType::Legato;
+    applySamplingProfileConfig (art, *balProf);
+    ASSERT_TRUE (art.adaptiveRepetitions.has_value());
+    EXPECT_TRUE (*art.adaptiveRepetitions);
+
+    // Articulation explicit override is preserved by applySamplingProfileConfig
+    art.adaptiveRepetitions = false;
+    applySamplingProfileConfig (art, *balProf);
+    EXPECT_FALSE (*art.adaptiveRepetitions);
+
+    // resetArticulationToProfile resets it to the profile value
+    BatchInstrument inst;
+    resetArticulationToProfile (art, *balProf, inst);
+    ASSERT_TRUE (art.adaptiveRepetitions.has_value());
+    EXPECT_TRUE (*art.adaptiveRepetitions);
+
+    // YAML round-trip for Articulation, Project, and SamplingProfileConfig
+    const auto artNode = YAML::Node (art);
+    EXPECT_TRUE (artNode["adaptive_repetitions"].as<bool>());
+    EXPECT_EQ (artNode.as<Articulation>(), art);
+
+    Project proj;
+    proj.measurementDefaults.adaptiveRepetitions = true;
+    const auto projNode = YAML::Node (proj);
+    EXPECT_TRUE (projNode["measurement_defaults"]["adaptive_repetitions"].as<bool>());
+    EXPECT_EQ (projNode.as<Project>(), proj);
+
+    BatchPlan plan;
+    plan.profiles["custom_adapt"] = *balProf;
+    const auto decodedPlan = batchPlanFromYaml (batchPlanToYaml (plan));
+    ASSERT_EQ (decodedPlan.profiles.count ("custom_adapt"), 1u);
+    EXPECT_EQ (decodedPlan.profiles.at ("custom_adapt").adaptiveRepetitions, true);
 }
 
 }  // namespace

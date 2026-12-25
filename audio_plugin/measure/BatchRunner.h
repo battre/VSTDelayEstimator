@@ -68,6 +68,7 @@ struct BatchProjectResult
     int                                  totalCells   { 0 };
     int                                  failedCells  { 0 };
     int                                  skippedCells { 0 };
+    int                                  prunedCells  { 0 };
     std::string                          errorMessage;
     std::vector<BatchArticulationResult> articulations;
 };

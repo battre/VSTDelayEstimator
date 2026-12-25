@@ -27,6 +27,7 @@ const char* toString (CellStatus s) noexcept
         case CellStatus::Done:    return "done";
         case CellStatus::Failed:  return "failed";
         case CellStatus::Skipped: return "skipped";
+        case CellStatus::Pruned:  return "pruned";
     }
     return "pending";
 }
@@ -36,6 +37,7 @@ CellStatus cellStatusFromString (const std::string& s) noexcept
     if (s == "done")    return CellStatus::Done;
     if (s == "failed")  return CellStatus::Failed;
     if (s == "skipped") return CellStatus::Skipped;
+    if (s == "pruned")  return CellStatus::Pruned;
     return CellStatus::Pending;
 }
 

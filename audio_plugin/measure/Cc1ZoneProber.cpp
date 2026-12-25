@@ -15,6 +15,7 @@
  *  along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "Cc1ZoneProber.h"
+#include "MetricsRead.h"
 
 #include <algorithm>
 #include <chrono>
@@ -74,25 +75,6 @@ juce::AudioBuffer<float> sliceMainStereoBus (const juce::AudioBuffer<float>& ful
         if (count > 0)
             out.copyFrom (ch, 0, full, ch, startSample, count);
     return out;
-}
-
-analysis::CellMetricsRead toMetricsRead (const CellMetrics& m)
-{
-    analysis::CellMetricsRead r;
-    r.threshold                 = m.timeToThresholdMs;
-    r.peak                      = m.timeToPeakMs;
-    r.ninetyPct                 = m.timeToNinetyPctSustainMs;
-    r.pitch                     = m.timeToPitchArrivalMs;
-    r.onsetByDetector           = m.onsetMsByDetector;
-    r.legatoOnsetByDetector     = m.legatoOnsetMsByDetector;
-    r.sustainOnsetByDetector    = m.sustainOnsetMsByDetector;
-    if (m.sustainLevelDbfs.has_value())
-        r.sustainLevelDbfs = static_cast<double> (*m.sustainLevelDbfs);
-    if (m.peakDbfs.has_value())
-        r.peakDbfs = static_cast<double> (*m.peakDbfs);
-    r.timeToSilenceMs           = m.timeToSilenceMs;
-    r.postAttackPitchConfidence = m.postAttackPitchConfidence;
-    return r;
 }
 
 std::vector<int> pickSpacedPitches (const schemas::Articulation& art,
@@ -391,7 +373,7 @@ AdaptiveCc1ProbeResult probeAdaptive (
             const int sliceLen        = fullAudio.getNumSamples() - measureStart;
             const auto stereoAudio    = cc1_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
             const auto metrics        = strategy->extract (stereoAudio, strategyOut, extractCfg);
-            const auto metricsRead    = cc1_zone_detail::toMetricsRead (metrics);
+            const auto metricsRead    = toMetricsRead (metrics);
 
             if (! analysis::isSilentCell (metricsRead))
             {

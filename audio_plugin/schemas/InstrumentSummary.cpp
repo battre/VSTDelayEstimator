@@ -235,6 +235,22 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
         }
         node["suggestions"] = seq;
     }
+    if (rhs.adaptiveRepetitions.has_value()
+        && ! rhs.adaptiveRepetitions->decision.empty()
+        && rhs.adaptiveRepetitions->decision != "disabled")
+    {
+        const auto& ar = *rhs.adaptiveRepetitions;
+        Node m (NodeType::Map);
+        m["decision"]            = ar.decision;
+        m["pilot_bursts"]        = ar.pilotBursts;
+        m["pilot_identical"]     = ar.pilotIdentical;
+        m["spot_checks"]         = ar.spotChecks;
+        m["spot_check_failures"] = ar.spotCheckFailures;
+        m["pruned_cells"]        = ar.prunedCells;
+        if (ar.attackSpreadMedianMs.has_value())
+            m["attack_spread_median_ms"] = *ar.attackSpreadMedianMs;
+        node["adaptive_repetitions"] = m;
+    }
     return node;
 }
 
@@ -384,6 +400,20 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
             }
             rhs.suggestions.push_back (std::move (sg));
         }
+    }
+    if (const auto ar = present ("adaptive_repetitions"))
+    {
+        if (! ar.IsMap())
+            return false;
+        vstdelayest::schemas::AdaptiveRepetitionsSummary s;
+        if (auto n = ar["decision"];               n && ! n.IsNull()) s.decision           = n.as<std::string>();
+        if (auto n = ar["pilot_bursts"];           n && ! n.IsNull()) s.pilotBursts        = n.as<int>();
+        if (auto n = ar["pilot_identical"];        n && ! n.IsNull()) s.pilotIdentical     = n.as<int>();
+        if (auto n = ar["spot_checks"];            n && ! n.IsNull()) s.spotChecks         = n.as<int>();
+        if (auto n = ar["spot_check_failures"];    n && ! n.IsNull()) s.spotCheckFailures  = n.as<int>();
+        if (auto n = ar["pruned_cells"];           n && ! n.IsNull()) s.prunedCells        = n.as<int>();
+        if (auto n = ar["attack_spread_median_ms"]; n && ! n.IsNull()) s.attackSpreadMedianMs = n.as<double>();
+        rhs.adaptiveRepetitions = std::move (s);
     }
 
     return true;

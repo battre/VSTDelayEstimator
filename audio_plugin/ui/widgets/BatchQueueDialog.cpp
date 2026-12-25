@@ -257,7 +257,7 @@ BatchQueueDialog::BatchQueueDialog (hosting::HostedPluginManager&  m,
         if (! res.projectName.empty())
             row.name = juce::String (res.projectName);
         row.status     = res.status;
-        row.doneCells  = res.doneCells + res.failedCells + res.skippedCells;
+        row.doneCells  = res.doneCells + res.failedCells + res.skippedCells + res.prunedCells;
         row.totalCells = res.totalCells;
         row.artCount   = static_cast<int> (res.articulations.size());
         row.error      = juce::String (res.errorMessage);

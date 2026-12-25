@@ -37,8 +37,9 @@ struct MeasurementDefaults
     std::vector<int> cc1Values          { 80 };
     /** CC11 (expression) values — same multiplicative behaviour. */
     std::vector<int> cc11Values         { 127 };
-    int              repetitions        { 6 };
-    int              warmupRepetitions  { 1 };
+    int              repetitions         { 6 };
+    int              warmupRepetitions   { 1 };
+    bool             adaptiveRepetitions { false };
 
     friend bool operator== (const MeasurementDefaults&, const MeasurementDefaults&) = default;
 };

@@ -937,6 +937,7 @@ void BatchRunner::stepMeasureProject()
     item.doneCells    = p.doneCells;
     item.failedCells  = p.failedCells;
     item.skippedCells = p.skippedCells;
+    item.prunedCells  = p.prunedCells;
     item.totalCells   = p.totalCells;
     notifyProject (currentIndex);
 
@@ -967,6 +968,7 @@ void BatchRunner::stepMeasureProject()
 
         emitLog ("  Measurement finished: " + juce::String (p.doneCells) + " done, "
                  + juce::String (p.skippedCells) + " skipped, "
+                 + (p.prunedCells > 0 ? (juce::String (p.prunedCells) + " pruned, ") : juce::String())
                  + juce::String (p.failedCells) + " failed.");
         phase = Phase::AnalyzingProject;
     }

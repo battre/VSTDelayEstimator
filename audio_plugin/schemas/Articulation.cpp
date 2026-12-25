@@ -502,6 +502,8 @@ Node convert<Articulation>::encode (const Articulation& rhs)
         node["repetitions"] = *rhs.repetitionsOverride;
     if (rhs.warmupRepetitionsOverride.has_value())
         node["warmup_repetitions"] = *rhs.warmupRepetitionsOverride;
+    if (rhs.adaptiveRepetitions.has_value())
+        node["adaptive_repetitions"] = *rhs.adaptiveRepetitions;
 
     if (rhs.roundRobin.has_value())
         node["round_robin"] = *rhs.roundRobin;
@@ -597,6 +599,8 @@ bool convert<Articulation>::decode (const Node& node, Articulation& rhs)
         rhs.repetitionsOverride = node["repetitions"].as<int>();
     if (node["warmup_repetitions"])
         rhs.warmupRepetitionsOverride = node["warmup_repetitions"].as<int>();
+    if (node["adaptive_repetitions"])
+        rhs.adaptiveRepetitions = node["adaptive_repetitions"].as<bool>();
 
     if (node["round_robin"]) rhs.roundRobin = node["round_robin"].as<RoundRobinReport>();
     if (node["sounding_offset_semitones"])

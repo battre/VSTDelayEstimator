@@ -29,7 +29,8 @@ enum class CellStatus
     Pending,
     Done,
     Failed,
-    Skipped
+    Skipped,
+    Pruned
 };
 
 const char* toString (CellStatus s) noexcept;

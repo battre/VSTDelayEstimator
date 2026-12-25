@@ -242,8 +242,12 @@ TEST (ManifestSchema, RoundTripWithCells)
                        "features/sus_n60_v80_r0.csv", CellStatus::Done, "" },
         ManifestCell { "sus__n60__v80__r1", "audio/sus_n60_v80_r1.wav",
                        "features/sus_n60_v80_r1.csv", CellStatus::Failed,
-                       "render_fault" }
+                       "render_fault" },
+        ManifestCell { "sus__n60__v80__r2", "", "", CellStatus::Pruned,
+                       "adaptive_repetitions" }
     };
+    EXPECT_EQ (cellStatusFromString ("pruned"), CellStatus::Pruned);
+    EXPECT_STREQ (toString (CellStatus::Pruned), "pruned");
     EXPECT_EQ (roundTrip (m), m);
 }
 
@@ -352,6 +356,16 @@ TEST (InstrumentSummarySchema, RoundTripWithWpAFields)
                            "perflegato__n55from57_down__v83__c1_80__c11_127__r0" };
     leg.suggestions = { sg1, sg2 };
 
+    AdaptiveRepetitionsSummary ar;
+    ar.decision             = "reduced";
+    ar.pilotBursts          = 8;
+    ar.pilotIdentical       = 8;
+    ar.spotChecks           = 20;
+    ar.spotCheckFailures    = 0;
+    ar.prunedCells          = 624;
+    ar.attackSpreadMedianMs = 5.6;
+    leg.adaptiveRepetitions = ar;
+
     sum.articulations.push_back (leg);
 
     const auto yaml = instrumentSummaryToYaml (sum);
@@ -363,6 +377,9 @@ TEST (InstrumentSummarySchema, RoundTripWithWpAFields)
     EXPECT_NE (yaml.find ("id: reduce_repetitions"), std::string::npos);
     EXPECT_NE (yaml.find ("auto_applicable: true"), std::string::npos);
     EXPECT_NE (yaml.find ("id: review_cells"), std::string::npos);
+    EXPECT_NE (yaml.find ("adaptive_repetitions:"), std::string::npos);
+    EXPECT_NE (yaml.find ("decision: reduced"), std::string::npos);
+    EXPECT_NE (yaml.find ("pruned_cells: 624"), std::string::npos);
 
     const auto decoded = instrumentSummaryFromYaml (yaml);
     EXPECT_EQ (decoded, sum);

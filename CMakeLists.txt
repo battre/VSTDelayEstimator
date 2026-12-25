@@ -189,6 +189,8 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/measure/SustainOnsetDetector.cpp
   audio_plugin/measure/Strategies.cpp
   audio_plugin/measure/PlanExpansion.cpp
+  audio_plugin/measure/MetricsRead.cpp
+  audio_plugin/measure/AdaptiveRepetitions.cpp
   audio_plugin/measure/Pipeline.cpp
   audio_plugin/measure/BatchRunner.cpp
   audio_plugin/measure/RangeProber.cpp
