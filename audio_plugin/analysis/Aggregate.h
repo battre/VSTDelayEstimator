@@ -81,10 +81,53 @@ struct VelocityBucket
     [[nodiscard]] double ci95WidthMs() const noexcept { return ci95HighMs - ci95LowMs; }
 };
 
+/** Robust summary for one stratification cell (e.g. velocity × |interval|). */
+struct StratumStats
+{
+    std::string        label;          ///< e.g. "v29 · 7 st" or "v83 · CC1=64" or "v40"
+    int                velocity { 0 };
+    std::optional<int> absInterval;    ///< legato only
+    std::optional<int> cc1;            ///< non-legato only
+    int                n            { 0 };
+    int                inlierCount  { 0 };
+    int                outlierCount { 0 };
+    double             medianMs     { 0.0 };
+    double             madnMs       { 0.0 };
+    double             ci95LowMs    { 0.0 };
+    double             ci95HighMs   { 0.0 };
+};
+
+enum class ZoneDistinctness { None, Differs, Distinct };
+
+[[nodiscard]] const char* toString (ZoneDistinctness d) noexcept;
+
+/** Comparison of one velocity bucket against the primary velocity zone. */
+struct VelocityZoneComparison
+{
+    int              velocity       { 0 };
+    int              minVelocity    { 0 }; ///< zone bounds if known, else == velocity
+    int              maxVelocity    { 0 };
+    double           medianMs       { 0.0 };
+    double           madnMs         { 0.0 };
+    double           ci95LowMs      { 0.0 };
+    double           ci95HighMs     { 0.0 };
+    int              uniqueN        { 0 };
+    int              distinctNotes  { 0 };
+    double           gapToPrimaryMs { 0.0 };
+    ZoneDistinctness distinctness   { ZoneDistinctness::None };
+    bool             isPrimary      { false };
+};
+
+struct VelocityZoneBound
+{
+    int minVelocity { 1 };
+    int maxVelocity { 127 };
+};
+
 /** Aggregate over all cells of one articulation.
  *
- *  Overall summary statistics are computed from the pooled inliers.
- *  `totalN` is the total valid sample count (`overallInlierCount + overallOutlierCount`). */
+ *  Overall summary statistics are computed from the union of stratum inliers.
+ *  `totalN` is the total valid sample count before repetition deduplication. */
 struct ArticulationAggregate
 {
     /** One entry per distinct velocity, sorted ascending. */
@@ -94,6 +137,7 @@ struct ArticulationAggregate
     int                 overallInlierCount     { 0 };
     int                 overallOutlierCount    { 0 };
     std::vector<double> overallOutlierValues;
+    std::vector<std::string> outlierCellIds;
     double              overallMedianMs        { 0.0 };
     double              overallQ1Ms            { 0.0 };
     double              overallQ3Ms            { 0.0 };
@@ -101,6 +145,27 @@ struct ArticulationAggregate
     double              overallCi95HighMs      { 0.0 };
     bool                lowSampleCount         { false };
     bool                wideConfidenceInterval { false };
+
+    // Repetition structure
+    int                 repetitionGroupCount      { 0 };     ///< groups with >= 2 valid reps
+    int                 identicalRepetitionGroups { 0 };     ///< of those, all reps identical (< 0.5 ms)
+    bool                repetitionsDeduplicated   { false }; ///< stats computed on 1 sample per group
+    int                 uniqueN                   { 0 };     ///< samples after dedup (== totalN when not deduped)
+
+    // Stratified outlier filtering
+    std::vector<StratumStats> strata;
+    std::string               stratificationLabel;           ///< "velocity × interval" | "velocity × CC1" | "velocity" | "pooled"
+    int                       pooledOutlierCountForReference { 0 };
+
+    // Velocity zones
+    std::vector<VelocityZoneComparison> zoneComparisons;     ///< empty when < 2 eligible buckets
+    std::optional<int>                  primaryVelocity;
+    bool                                hasDistinctZone        { false };
+    bool                                hasDifferingZone       { false };
+    double                              primaryZoneMedianMs    { 0.0 };
+    double                              primaryZoneCi95LowMs   { 0.0 };
+    double                              primaryZoneCi95HighMs  { 0.0 };
+    double                              pooledMedianMs         { 0.0 };
 
     /** Warnings for non-velocity axes whose group medians differ by more than
      *  the axis spread threshold (default 10 ms). */
@@ -150,6 +215,7 @@ struct ArticulationAggregate
  *  axis's group medians differ by more than @a axisSpreadThresholdMs. */
 [[nodiscard]] ArticulationAggregate aggregateArticulationSamples (
     const std::vector<ArticulationSample>& samples,
-    double                                 axisSpreadThresholdMs = 10.0);
+    double                                 axisSpreadThresholdMs = 10.0,
+    const std::vector<VelocityZoneBound>&  zoneBounds = {});
 
 }  // namespace vstdelayest::analysis

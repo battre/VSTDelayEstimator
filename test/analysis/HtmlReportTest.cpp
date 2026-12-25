@@ -614,3 +614,77 @@ TEST (HtmlReport, EmitsBothVelocityAndCc1SubRowsForLegatoWithCc1Zones)
     EXPECT_TRUE (html.contains ("data-vel-pane=\"40\" data-cc1-pane=\"any\""));
     EXPECT_TRUE (html.contains ("data-vel-pane=\"any\" data-cc1-pane=\"26\""));
 }
+
+TEST (HtmlReport, RendersVelocityZonesCardAndPrimaryZoneBadge)
+{
+    TempReportProject tmp;
+
+    schemas::Articulation leg;
+    leg.name  = "Perf Legato";
+    leg.type  = schemas::ArticulationType::Legato;
+    leg.range = schemas::PlayableRange { 55, 79, 3 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/perf_legato.yaml"), YAML::Node (leg));
+
+    schemas::Project ps;
+    ps.name          = "Sinphonica Vln1";
+    ps.articulations = { "articulations/perf_legato.yaml" };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "Kontakt";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    const auto legKey = measure::sanitiseArticulationKey (leg.name);
+    auto addCell = [&] (int note, int startNote, int vel, int rep, double transMs)
+    {
+        const std::string id = legKey + "__n" + std::to_string (note) + "from"
+                             + std::to_string (startNote) + "_up__v" + std::to_string (vel)
+                             + "__c1_64__c11_127__r" + std::to_string (rep);
+        schemas::ManifestCell mc;
+        mc.cellId       = id;
+        mc.featuresPath = "cells/" + id + ".yaml";
+        mc.status       = schemas::CellStatus::Done;
+        manifest.cells.push_back (mc);
+
+        YAML::Node root;
+        root["metrics"]["sustain_onset_ms"]["perceptual_attack_time"] = 50.0 + rep * 3.0;
+        root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"]  = transMs;
+        root["metrics"]["peak_dbfs"]                                  = -14.0;
+        tmp.writeFeatures (mc.featuresPath, root);
+    };
+
+    // 10 notes x 2 reps (identical) in v2 (portamento ~440 ms) and v83 (main ~68 ms)
+    for (int i = 0; i < 10; ++i)
+    {
+        const int note = 57 + i * 2;
+        for (int r = 0; r < 2; ++r)
+        {
+            addCell (note, note - 2, 2,  r, 430.0 + (i % 4) * 5.0);
+            addCell (note, note - 2, 83, r,  66.0 + (i % 4) * 2.0);
+        }
+    }
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    measure::VelocityZoneProfile vz;
+    vz.articulationKey  = legKey;
+    vz.articulationName = leg.name;
+    vz.startNote        = 60;
+    vz.probeNote        = 62;
+    vz.zones = {
+        {  1,   4, 435.0, 2 },
+        { 40, 127,  68.0, 4 },
+    };
+    measure::saveVelocityZonesFile (tmp.runDir.getChildFile ("velocity_zones.yaml"), { vz });
+
+    const auto outFile = tmp.root.getChildFile ("report_zones.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+    EXPECT_TRUE (html.contains ("<h3>Velocity zones</h3>"));
+    EXPECT_TRUE (html.contains ("zone v40&#8211;127"));
+    EXPECT_TRUE (html.contains ("zone-distinct"));
+    EXPECT_TRUE (html.contains ("N=20 unique (40 renders)"));
+    EXPECT_TRUE (html.contains ("Stratum median"));
+}

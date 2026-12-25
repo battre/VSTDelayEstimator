@@ -26,6 +26,7 @@
 #include <audio_plugin/schemas/Plugin.h>
 #include <audio_plugin/schemas/Patch.h>
 #include <audio_plugin/schemas/Articulation.h>
+#include <audio_plugin/schemas/InstrumentSummary.h>
 #include <audio_plugin/schemas/Manifest.h>
 #include <audio_plugin/schemas/Project.h>
 
@@ -280,4 +281,64 @@ TEST (ProjectSchema, EmptyOptionalFieldsOmitted)
     EXPECT_FALSE (n["patch_yaml"]);
 
     EXPECT_EQ (roundTrip (p), p);
+}
+
+// ── InstrumentSummary (WP A fields) ──────────────────────────────────────────
+
+TEST (InstrumentSummarySchema, RoundTripWithWpAFields)
+{
+    using namespace vstdelayest::schemas;
+    InstrumentSummary sum;
+    sum.id         = "sinph_vln1";
+    sum.library    = "Sinphonica";
+    sum.instrument = "Violins I - Main";
+    sum.status     = BatchItemStatus::Done;
+
+    ArticulationSummary leg;
+    leg.name                           = "Perf. Legato";
+    leg.type                           = ArticulationType::Legato;
+    leg.typeLabel                      = "Legato Transition";
+    leg.detector                       = "targeted_spectral_flux";
+    leg.medianMs                       = 68.0;
+    leg.recommendedTrackDelayMs        = -68;
+    leg.ciLowMs                        = 63.0;
+    leg.ciHighMs                       = 73.0;
+    leg.iqrMs                          = 20.0;
+    leg.velocityTiered                 = true;
+    leg.withinVelocityIqrMs            = 35.0;
+    leg.pooledMedianMs                 = 121.0;
+    leg.pooledTrackDelayMs             = -121;
+    leg.headlineBasis                  = "velocity_zone";
+    leg.headlineZoneMin                = 40;
+    leg.headlineZoneMax                = 127;
+    leg.uniqueN                        = 216;
+    leg.repetitionGroups               = 216;
+    leg.identicalRepetitionGroups      = 216;
+    leg.stratification                 = "velocity \xc3\x97 interval";
+    leg.pooledOutlierCountForReference = 15;
+    leg.nValid                         = 864;
+    leg.nTotal                         = 864;
+
+    VelocityLayerSummary vl1;
+    vl1.velocity = 2; vl1.minVelocity = 1; vl1.maxVelocity = 4;
+    vl1.recommendedTrackDelayMs = -439; vl1.medianMs = 439.0;
+    vl1.ciLowMs = 399.0; vl1.ciHighMs = 484.0; vl1.iqrMs = 90.0; vl1.nValid = 54;
+    vl1.distinctness = "distinct"; vl1.isPrimary = false;
+    VelocityLayerSummary vl2;
+    vl2.velocity = 83; vl2.minVelocity = 40; vl2.maxVelocity = 127;
+    vl2.recommendedTrackDelayMs = -68; vl2.medianMs = 68.0;
+    vl2.ciLowMs = 63.0; vl2.ciHighMs = 73.0; vl2.iqrMs = 20.0; vl2.nValid = 54;
+    vl2.distinctness = "none"; vl2.isPrimary = true;
+    leg.velocityLayers = { vl1, vl2 };
+    sum.articulations.push_back (leg);
+
+    const auto yaml = instrumentSummaryToYaml (sum);
+    EXPECT_NE (yaml.find ("headline_basis: velocity_zone"), std::string::npos);
+    EXPECT_NE (yaml.find ("headline_zone: [40, 127]"), std::string::npos);
+    EXPECT_NE (yaml.find ("unique_n: 216"), std::string::npos);
+    EXPECT_NE (yaml.find ("distinctness: distinct"), std::string::npos);
+    EXPECT_NE (yaml.find ("primary: true"), std::string::npos);
+
+    const auto decoded = instrumentSummaryFromYaml (yaml);
+    EXPECT_EQ (decoded, sum);
 }

@@ -1073,13 +1073,54 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       vl.ciHighMs = vb.ci95HighMs;
       vl.iqrMs = vb.iqrMs();
       vl.nValid = vb.n;
+      for (const auto &zc : agg.zoneComparisons) {
+        if (zc.velocity == vb.velocity) {
+          vl.distinctness = analysis::toString(zc.distinctness);
+          vl.isPrimary = zc.isPrimary;
+          break;
+        }
+      }
       layers.push_back(vl);
     }
     return layers;
   };
 
+  auto zoneBoundsForKey =
+      [&](const std::string &artKey) -> std::vector<analysis::VelocityZoneBound> {
+    std::vector<analysis::VelocityZoneBound> bounds;
+    if (const auto zIt = zonesByKey.find(artKey); zIt != zonesByKey.end()) {
+      bounds.reserve(zIt->second.size());
+      for (const auto &band : zIt->second)
+        bounds.push_back({band.minVelocity, band.maxVelocity});
+    }
+    return bounds;
+  };
+
+  auto populateWpASummaryFields =
+      [](schemas::ArticulationSummary &dst,
+         const analysis::ArticulationAggregate &agg,
+         const analysis::Recommendation &rec) {
+        dst.pooledMedianMs = agg.pooledMedianMs;
+        dst.pooledTrackDelayMs = rec.pooledTrackDelayMs;
+        dst.headlineBasis =
+            (rec.headlineBasis == analysis::HeadlineBasis::PrimaryVelocityZone)
+                ? "velocity_zone"
+                : "pooled";
+        if (rec.headlineZoneMinVelocity.has_value() &&
+            rec.headlineZoneMaxVelocity.has_value()) {
+          dst.headlineZoneMin = *rec.headlineZoneMinVelocity;
+          dst.headlineZoneMax = *rec.headlineZoneMaxVelocity;
+        }
+        dst.uniqueN = agg.uniqueN;
+        dst.repetitionGroups = agg.repetitionGroupCount;
+        dst.identicalRepetitionGroups = agg.identicalRepetitionGroups;
+        dst.stratification = agg.stratificationLabel;
+        dst.pooledOutlierCountForReference = agg.pooledOutlierCountForReference;
+      };
+
   for (const auto &key : orderedKeys) {
     const auto &entry = byKey.at(key);
+    const auto zBounds = zoneBoundsForKey(key);
 
     // For Legato articulations, emit a dedicated "Legato Attack" (phrase start)
     // row ahead of "Legato Transition" (connected notes) so master_report.html
@@ -1100,11 +1141,15 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
           atkSum.rrCount = entry.art.roundRobin->count;
 
         const auto atkAgg =
-            analysis::aggregateArticulationSamples(atkIt->second);
+            analysis::aggregateArticulationSamples(atkIt->second, 10.0, zBounds);
         const auto atkRec = analysis::computeRecommendation(
             atkAgg, {}, schemas::ArticulationType::Sustain, atkSum.detector);
 
-        atkSum.medianMs = atkAgg.overallMedianMs;
+        atkSum.medianMs =
+            (atkRec.headlineBasis ==
+             analysis::HeadlineBasis::PrimaryVelocityZone)
+                ? atkAgg.primaryZoneMedianMs
+                : atkAgg.overallMedianMs;
         atkSum.recommendedTrackDelayMs = atkRec.recommendedTrackDelayMs;
         atkSum.ciLowMs = atkRec.ci95LowMs;
         atkSum.ciHighMs = atkRec.ci95HighMs;
@@ -1117,6 +1162,7 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         atkSum.cc1Layers = buildCc1Layers(key, atkIt->second, atkAgg);
         atkSum.nValid = atkAgg.totalN;
         atkSum.warnings = atkRec.warnings;
+        populateWpASummaryFields(atkSum, atkAgg, atkRec);
 
         summary.articulations.push_back(std::move(atkSum));
       }
@@ -1142,11 +1188,15 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
 
     const auto it = samplesByKey.find(key);
     if (it != samplesByKey.end() && !it->second.empty()) {
-      const auto agg = analysis::aggregateArticulationSamples(it->second);
+      const auto agg =
+          analysis::aggregateArticulationSamples(it->second, 10.0, zBounds);
       const auto rec =
           analysis::computeRecommendation(agg, {}, entry.art.type, as.detector);
 
-      as.medianMs = agg.overallMedianMs;
+      as.medianMs =
+          (rec.headlineBasis == analysis::HeadlineBasis::PrimaryVelocityZone)
+              ? agg.primaryZoneMedianMs
+              : agg.overallMedianMs;
       as.recommendedTrackDelayMs = rec.recommendedTrackDelayMs;
       as.ciLowMs = rec.ci95LowMs;
       as.ciHighMs = rec.ci95HighMs;
@@ -1160,6 +1210,7 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       as.cc1Layers = buildCc1Layers(key, it->second, agg);
       as.nValid = agg.totalN;
       as.warnings = rec.warnings;
+      populateWpASummaryFields(as, agg, rec);
 
       for (const auto &w : agg.axisSpreadWarnings) {
         if (w.axis == "legato_direction") {

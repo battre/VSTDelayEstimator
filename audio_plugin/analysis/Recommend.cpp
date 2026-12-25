@@ -78,7 +78,60 @@ Recommendation computeRecommendation (const ArticulationAggregate&             a
     if (agg.totalN == 0)
         return rec;
 
-    rec.recommendedTrackDelayMs = negateAndRoundToMs (agg.overallMedianMs);
+    const double pooledMed = (agg.pooledMedianMs != 0.0 || agg.overallMedianMs == 0.0)
+                                 ? agg.pooledMedianMs
+                                 : agg.overallMedianMs;
+    rec.pooledTrackDelayMs = negateAndRoundToMs (pooledMed);
+
+    if (agg.hasDistinctZone && agg.primaryVelocity.has_value())
+    {
+        rec.recommendedTrackDelayMs = negateAndRoundToMs (agg.primaryZoneMedianMs);
+        rec.headlineBasis           = HeadlineBasis::PrimaryVelocityZone;
+        rec.ci95LowMs               = agg.primaryZoneCi95LowMs;
+        rec.ci95HighMs              = agg.primaryZoneCi95HighMs;
+
+        int pMin = *agg.primaryVelocity;
+        int pMax = *agg.primaryVelocity;
+        std::vector<std::string> excludedDescs;
+        for (const auto& zc : agg.zoneComparisons)
+        {
+            if (zc.isPrimary)
+            {
+                pMin = zc.minVelocity;
+                pMax = zc.maxVelocity;
+            }
+            if (zc.distinctness == ZoneDistinctness::Distinct)
+            {
+                rec.excludedDistinctVelocities.push_back (zc.velocity);
+                if (zc.minVelocity > 0 && zc.maxVelocity > zc.minVelocity)
+                    excludedDescs.push_back ("v" + std::to_string (zc.minVelocity)
+                                             + "\xe2\x80\x93" + std::to_string (zc.maxVelocity));
+                else
+                    excludedDescs.push_back ("v" + std::to_string (zc.velocity));
+            }
+        }
+        rec.headlineZoneMinVelocity = pMin;
+        rec.headlineZoneMaxVelocity = pMax;
+
+        std::string excludedList;
+        for (std::size_t idx = 0; idx < excludedDescs.size(); ++idx)
+        {
+            if (idx > 0) excludedList += ", ";
+            excludedList += excludedDescs[idx];
+        }
+        rec.warnings.push_back (
+            "Headline uses velocity zone " + std::to_string (pMin) + "\xe2\x80\x93"
+            + std::to_string (pMax) + " (v" + std::to_string (*agg.primaryVelocity)
+            + "); zone(s) " + excludedList
+            + " behave like a different transition type and are excluded");
+    }
+    else
+    {
+        rec.recommendedTrackDelayMs = negateAndRoundToMs (agg.overallMedianMs);
+        rec.headlineBasis           = HeadlineBasis::Pooled;
+        rec.ci95LowMs               = agg.overallCi95LowMs;
+        rec.ci95HighMs              = agg.overallCi95HighMs;
+    }
 
     if (agg.velocitySpreadMs() > t.velocitySpreadThresholdMs)
     {
@@ -87,11 +140,9 @@ Recommendation computeRecommendation (const ArticulationAggregate&             a
                 b.velocity, negateAndRoundToMs (b.medianMs));
     }
 
-    rec.ci95LowMs                = agg.overallCi95LowMs;
-    rec.ci95HighMs               = agg.overallCi95HighMs;
     rec.outlierCount             = agg.overallOutlierCount;
     rec.lowSampleCount           = agg.lowSampleCount;
-    rec.wideConfidenceInterval   = agg.wideConfidenceInterval;
+    rec.wideConfidenceInterval   = (rec.ci95HighMs - rec.ci95LowMs) > 15.0;
     rec.medianPitchConfidence    = agg.medianPitchConfidence;
     rec.lowPitchConfidence       = agg.lowPitchConfidence;
     rec.medianTimeToSilenceMs    = agg.medianTimeToSilenceMs;
@@ -103,17 +154,33 @@ Recommendation computeRecommendation (const ArticulationAggregate&             a
     if (agg.lowSampleCount)
         rec.warnings.push_back ("low n (" + std::to_string (agg.overallInlierCount) + ")");
 
-    if (agg.wideConfidenceInterval)
+    if (rec.wideConfidenceInterval)
     {
-        const long halfWidth = std::lround (agg.overallCi95WidthMs() * 0.5);
+        const long halfWidth = std::lround (rec.ci95WidthMs() * 0.5);
         rec.warnings.push_back ("wide CI (\xc2\xb1" + std::to_string (halfWidth) + " ms)");
     }
 
     if (agg.overallOutlierCount > 0)
     {
+        std::string outMsg = std::to_string (agg.overallOutlierCount)
+            + (agg.overallOutlierCount == 1 ? " outlier filtered" : " outliers filtered");
+        if (agg.overallOutlierCount != agg.pooledOutlierCountForReference
+            && ! agg.stratificationLabel.empty())
+        {
+            outMsg += " (stratified by " + agg.stratificationLabel
+                    + "; pooled filter would flag "
+                    + std::to_string (agg.pooledOutlierCountForReference) + ")";
+        }
+        rec.warnings.push_back (std::move (outMsg));
+    }
+
+    if (agg.repetitionsDeduplicated)
+    {
         rec.warnings.push_back (
-            std::to_string (agg.overallOutlierCount)
-            + (agg.overallOutlierCount == 1 ? " outlier filtered" : " outliers filtered"));
+            "Repetitions identical in " + std::to_string (agg.identicalRepetitionGroups)
+            + "/" + std::to_string (agg.repetitionGroupCount)
+            + " groups \xe2\x80\x94 statistics use " + std::to_string (agg.uniqueN)
+            + " unique cells");
     }
 
     if (agg.lowPitchConfidence && agg.medianPitchConfidence.has_value()

@@ -18,8 +18,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
+#include <set>
 #include <sstream>
+#include <tuple>
 
 namespace vstdelayest::analysis
 {
@@ -52,6 +55,25 @@ constexpr double kOctaveMedianDivergenceMs       = 25.0;
 constexpr double kOctaveIqrDivergenceMinMs       = 30.0;
 constexpr double kOctaveIqrDivergenceFactor      = 2.0;
 
+// WP A constants
+constexpr double kIdenticalRepToleranceMs        = 0.5;
+constexpr double kDedupIdenticalShare            = 0.9;
+constexpr int    kMinDedupGroups                 = 3;
+constexpr int    kMinStratumN                    = 6;
+constexpr int    kMinZoneUniqueN                 = 6;
+constexpr double kZoneGapMinMs                   = 30.0;
+constexpr double kZoneGapSpreadFactor            = 2.0;
+constexpr double kMadnScale                      = 1.4826;
+
+std::optional<int> resolveAbsInterval (const ArticulationSample& s) noexcept
+{
+    if (s.legatoInterval.has_value())
+        return std::abs (*s.legatoInterval);
+    if (s.midiNote.has_value() && s.startMidiNote.has_value())
+        return std::abs (*s.midiNote - *s.startMidiNote);
+    return std::nullopt;
+}
+
 /** Linear-interpolated percentile of @a sorted at quantile @a q in [0, 1].
  *  Returns 0 for an empty input. */
 double percentile (const std::vector<double>& sorted, double q)
@@ -65,6 +87,19 @@ double percentile (const std::vector<double>& sorted, double q)
     const auto   hi  = static_cast<std::size_t> (std::ceil  (pos));
     const double fr  = pos - static_cast<double> (lo);
     return sorted[lo] + fr * (sorted[hi] - sorted[lo]);
+}
+
+double computeMadn (const std::vector<double>& sortedInliers)
+{
+    if (sortedInliers.size() < 2)
+        return 0.0;
+    const double med = percentile (sortedInliers, 0.5);
+    std::vector<double> absDevs;
+    absDevs.reserve (sortedInliers.size());
+    for (const double v : sortedInliers)
+        absDevs.push_back (std::abs (v - med));
+    std::sort (absDevs.begin(), absDevs.end());
+    return kMadnScale * percentile (absDevs, 0.5);
 }
 
 /** Distribution-free 95% binomial order-statistic confidence interval for the
@@ -370,6 +405,17 @@ void detectMultiAxisSpread (const std::vector<ArticulationSample>& samples,
 }  // namespace aggregate_detail
 }  // namespace
 
+const char* toString (ZoneDistinctness d) noexcept
+{
+    switch (d)
+    {
+        case ZoneDistinctness::None:     return "none";
+        case ZoneDistinctness::Differs:  return "differs";
+        case ZoneDistinctness::Distinct: return "distinct";
+    }
+    return "none";
+}
+
 double ArticulationAggregate::velocitySpreadMs() const noexcept
 {
     if (perVelocity.size() < 2)
@@ -401,60 +447,457 @@ ArticulationAggregate aggregateArticulation (
 
 ArticulationAggregate aggregateArticulationSamples (
     const std::vector<ArticulationSample>& samples,
-    double                                 axisSpreadThresholdMs)
+    double                                 axisSpreadThresholdMs,
+    const std::vector<VelocityZoneBound>&  zoneBounds)
 {
     ArticulationAggregate out;
     if (samples.empty())
         return out;
 
-    // Bucket by velocity.  std::map keeps velocities in ascending order.
-    std::map<int, std::vector<double>> byVel;
-    std::vector<double> all;
     std::vector<ArticulationSample> finiteSamples;
-    all.reserve (samples.size());
     finiteSamples.reserve (samples.size());
     for (const auto& s : samples)
-    {
-        if (! std::isfinite (s.ms))
-            continue;
-        byVel[s.velocity].push_back (s.ms);
-        all.push_back (s.ms);
-        finiteSamples.push_back (s);
-    }
-    if (all.empty())
+        if (std::isfinite (s.ms))
+            finiteSamples.push_back (s);
+
+    if (finiteSamples.empty())
         return out;
 
-    for (auto& [vel, velSamples] : byVel)
+    out.totalN = static_cast<int> (finiteSamples.size());
+
+    // ── Step 1: Repetition deduplication ──────────────────────────────────────
+    using GroupKey = std::tuple<int, int, int, int, int>;
+    std::map<GroupKey, std::vector<std::size_t>> repGroups;
+    bool hasNoteIdentity = false;
+    for (const auto& s : finiteSamples)
     {
-        const auto stats = aggregate_detail::computeRobustStats (std::move (velSamples));
+        if (s.midiNote.has_value() || s.startMidiNote.has_value())
+        {
+            hasNoteIdentity = true;
+            break;
+        }
+    }
+
+    if (hasNoteIdentity)
+    {
+        for (std::size_t idx = 0; idx < finiteSamples.size(); ++idx)
+        {
+            const auto& s = finiteSamples[idx];
+            const GroupKey gk {
+                s.midiNote.value_or (-1),
+                s.startMidiNote.value_or (-1),
+                s.velocity,
+                s.cc1.value_or (-1),
+                s.cc11.value_or (-1)
+            };
+            repGroups[gk].push_back (idx);
+        }
+
+        for (const auto& [gk, idxs] : repGroups)
+        {
+            if (idxs.size() < 2)
+                continue;
+            ++out.repetitionGroupCount;
+            double lo = finiteSamples[idxs.front()].ms;
+            double hi = lo;
+            for (const std::size_t i : idxs)
+            {
+                lo = std::min (lo, finiteSamples[i].ms);
+                hi = std::max (hi, finiteSamples[i].ms);
+            }
+            if ((hi - lo) < aggregate_detail::kIdenticalRepToleranceMs)
+                ++out.identicalRepetitionGroups;
+        }
+    }
+
+    std::vector<ArticulationSample> workingSamples;
+    if (out.repetitionGroupCount >= aggregate_detail::kMinDedupGroups
+        && static_cast<double> (out.identicalRepetitionGroups)
+               >= aggregate_detail::kDedupIdenticalShare * static_cast<double> (out.repetitionGroupCount))
+    {
+        out.repetitionsDeduplicated = true;
+        workingSamples.reserve (repGroups.size());
+        for (const auto& [gk, idxs] : repGroups)
+        {
+            std::size_t bestIdx = idxs.front();
+            for (const std::size_t i : idxs)
+            {
+                const auto& cur  = finiteSamples[i];
+                const auto& best = finiteSamples[bestIdx];
+                if (cur.repetition.has_value())
+                {
+                    if (! best.repetition.has_value() || *cur.repetition < *best.repetition)
+                        bestIdx = i;
+                }
+            }
+            workingSamples.push_back (finiteSamples[bestIdx]);
+        }
+    }
+    else
+    {
+        workingSamples = finiteSamples;
+    }
+
+    out.uniqueN = static_cast<int> (workingSamples.size());
+
+    // ── Step 2: Stratification for outlier filtering ──────────────────────────
+    bool isLegatoTransition = false;
+    std::set<int> distinctVels;
+    std::set<int> distinctCc1s;
+    for (const auto& s : workingSamples)
+    {
+        distinctVels.insert (s.velocity);
+        if (s.startMidiNote.has_value() || s.legatoInterval.has_value())
+            isLegatoTransition = true;
+        if (s.cc1.has_value() && *s.cc1 >= 0)
+            distinctCc1s.insert (*s.cc1);
+    }
+
+    const bool useIntervalAxis = isLegatoTransition;
+    const bool useCc1Axis      = ! useIntervalAxis && distinctCc1s.size() >= 2;
+
+    // Key: (velocity, hasSecondAxis ? secondVal : -1)
+    // Merge any stratum with < kMinStratumN samples into (velocity, -1).
+    struct StratumKey
+    {
+        int                velocity { 0 };
+        std::optional<int> absInterval;
+        std::optional<int> cc1;
+
+        bool operator< (const StratumKey& o) const noexcept
+        {
+            return std::tie (velocity, absInterval, cc1)
+                   < std::tie (o.velocity, o.absInterval, o.cc1);
+        }
+    };
+
+    std::map<StratumKey, std::vector<std::size_t>> rawStrata;
+    for (std::size_t idx = 0; idx < workingSamples.size(); ++idx)
+    {
+        const auto& s = workingSamples[idx];
+        StratumKey sk;
+        sk.velocity = s.velocity;
+        if (useIntervalAxis)
+            sk.absInterval = aggregate_detail::resolveAbsInterval (s);
+        else if (useCc1Axis && s.cc1.has_value() && *s.cc1 >= 0)
+            sk.cc1 = *s.cc1;
+        rawStrata[sk].push_back (idx);
+    }
+
+    std::map<StratumKey, std::vector<std::size_t>> mergedStrata;
+    for (auto& [sk, idxs] : rawStrata)
+    {
+        if ((sk.absInterval.has_value() || sk.cc1.has_value())
+            && static_cast<int> (idxs.size()) < aggregate_detail::kMinStratumN)
+        {
+            StratumKey velOnly { sk.velocity, std::nullopt, std::nullopt };
+            auto& dst = mergedStrata[velOnly];
+            dst.insert (dst.end(), idxs.begin(), idxs.end());
+        }
+        else
+        {
+            auto& dst = mergedStrata[sk];
+            dst.insert (dst.end(), idxs.begin(), idxs.end());
+        }
+    }
+
+    bool anyIntervalStratum = false;
+    bool anyCc1Stratum      = false;
+    for (const auto& [sk, _] : mergedStrata)
+    {
+        if (sk.absInterval.has_value()) anyIntervalStratum = true;
+        if (sk.cc1.has_value())         anyCc1Stratum      = true;
+    }
+    if (anyIntervalStratum)
+        out.stratificationLabel = "velocity \xc3\x97 interval";
+    else if (anyCc1Stratum)
+        out.stratificationLabel = "velocity \xc3\x97 CC1";
+    else if (distinctVels.size() >= 2)
+        out.stratificationLabel = "velocity";
+    else
+        out.stratificationLabel = "pooled";
+
+    // ── Step 3: Robust statistics per stratum ─────────────────────────────────
+    std::vector<bool> sampleIsOutlier (workingSamples.size(), false);
+    std::map<int, std::vector<double>> velInliers;
+    std::map<int, std::vector<double>> velOutliers;
+    std::map<int, std::vector<double>> velStratumMadns;
+    std::vector<double> overallInliers;
+    overallInliers.reserve (workingSamples.size());
+
+    for (const auto& [sk, idxs] : mergedStrata)
+    {
+        std::vector<double> vals;
+        vals.reserve (idxs.size());
+        for (const std::size_t i : idxs)
+            vals.push_back (workingSamples[i].ms);
+
+        const auto st = aggregate_detail::computeRobustStats (vals);
+
+        // Identify exact outlier indices within this stratum
+        std::vector<double> remOutliers = st.outlierValues;
+        std::vector<double> stratumInliers;
+        stratumInliers.reserve (static_cast<std::size_t> (st.inlierCount));
+        for (const std::size_t i : idxs)
+        {
+            const double v = workingSamples[i].ms;
+            auto it = std::find_if (remOutliers.begin(), remOutliers.end(),
+                                    [v] (double ov) { return std::abs (ov - v) < 1e-9; });
+            if (it != remOutliers.end())
+            {
+                sampleIsOutlier[i] = true;
+                remOutliers.erase (it);
+                velOutliers[sk.velocity].push_back (v);
+                out.overallOutlierValues.push_back (v);
+                if (! workingSamples[i].cellId.empty())
+                    out.outlierCellIds.push_back (workingSamples[i].cellId);
+            }
+            else
+            {
+                stratumInliers.push_back (v);
+                velInliers[sk.velocity].push_back (v);
+                overallInliers.push_back (v);
+            }
+        }
+        std::sort (stratumInliers.begin(), stratumInliers.end());
+
+        StratumStats ss;
+        ss.velocity     = sk.velocity;
+        ss.absInterval  = sk.absInterval;
+        ss.cc1          = sk.cc1;
+        ss.n            = st.totalN;
+        ss.inlierCount  = st.inlierCount;
+        ss.outlierCount = st.outlierCount;
+        ss.medianMs     = st.medianMs;
+        ss.madnMs       = aggregate_detail::computeMadn (stratumInliers);
+        ss.ci95LowMs    = st.ci95LowMs;
+        ss.ci95HighMs   = st.ci95HighMs;
+
+        if (sk.absInterval.has_value())
+            ss.label = "v" + std::to_string (sk.velocity) + " \xc2\xb7 " + std::to_string (*sk.absInterval) + " st";
+        else if (sk.cc1.has_value())
+            ss.label = "v" + std::to_string (sk.velocity) + " \xc2\xb7 CC1=" + std::to_string (*sk.cc1);
+        else
+            ss.label = "v" + std::to_string (sk.velocity);
+
+        if (st.inlierCount >= 2)
+            velStratumMadns[sk.velocity].push_back (ss.madnMs);
+        out.strata.push_back (std::move (ss));
+    }
+
+    // Reference pooled outlier count on working (deduped) set
+    {
+        std::vector<double> allWorking;
+        allWorking.reserve (workingSamples.size());
+        for (const auto& s : workingSamples)
+            allWorking.push_back (s.ms);
+        const auto pooledRef = aggregate_detail::computeRobustStats (std::move (allWorking));
+        out.pooledOutlierCountForReference = pooledRef.outlierCount;
+    }
+
+    // ── Step 4: Velocity buckets and overall stats from stratum inliers ───────
+    for (const int vel : distinctVels)
+    {
+        auto& inl = velInliers[vel];
+        auto& outl = velOutliers[vel];
+        std::sort (inl.begin(), inl.end());
+
         VelocityBucket b;
-        b.velocity               = vel;
-        b.n                      = stats.totalN;
-        b.inlierCount            = stats.inlierCount;
-        b.outlierCount           = stats.outlierCount;
-        b.outlierValues          = stats.outlierValues;
-        b.medianMs               = stats.medianMs;
-        b.q1Ms                   = stats.q1Ms;
-        b.q3Ms                   = stats.q3Ms;
-        b.ci95LowMs              = stats.ci95LowMs;
-        b.ci95HighMs             = stats.ci95HighMs;
-        b.lowSampleCount         = stats.lowSampleCount;
-        b.wideConfidenceInterval = stats.wideConfidenceInterval;
+        b.velocity      = vel;
+        b.inlierCount   = static_cast<int> (inl.size());
+        b.outlierCount  = static_cast<int> (outl.size());
+        b.n             = b.inlierCount + b.outlierCount;
+        b.outlierValues = outl;
+        if (! inl.empty())
+        {
+            b.medianMs = aggregate_detail::percentile (inl, 0.5);
+            b.q1Ms     = aggregate_detail::percentile (inl, 0.25);
+            b.q3Ms     = aggregate_detail::percentile (inl, 0.75);
+            const auto [ciLo, ciHi] = aggregate_detail::medianCi95 (inl);
+            b.ci95LowMs  = ciLo;
+            b.ci95HighMs = ciHi;
+            b.lowSampleCount         = (b.inlierCount < aggregate_detail::kLowSampleCountThreshold);
+            b.wideConfidenceInterval = ((b.ci95HighMs - b.ci95LowMs) > aggregate_detail::kWideCiThresholdMs);
+        }
         out.perVelocity.push_back (std::move (b));
     }
 
-    const auto overall = aggregate_detail::computeRobustStats (std::move (all));
-    out.totalN                 = overall.totalN;
-    out.overallInlierCount     = overall.inlierCount;
-    out.overallOutlierCount    = overall.outlierCount;
-    out.overallOutlierValues   = overall.outlierValues;
-    out.overallMedianMs        = overall.medianMs;
-    out.overallQ1Ms            = overall.q1Ms;
-    out.overallQ3Ms            = overall.q3Ms;
-    out.overallCi95LowMs       = overall.ci95LowMs;
-    out.overallCi95HighMs      = overall.ci95HighMs;
-    out.lowSampleCount         = overall.lowSampleCount;
-    out.wideConfidenceInterval = overall.wideConfidenceInterval;
+    std::sort (overallInliers.begin(), overallInliers.end());
+    out.overallInlierCount  = static_cast<int> (overallInliers.size());
+    out.overallOutlierCount = static_cast<int> (out.overallOutlierValues.size());
+    if (! overallInliers.empty())
+    {
+        out.overallMedianMs = aggregate_detail::percentile (overallInliers, 0.5);
+        out.overallQ1Ms     = aggregate_detail::percentile (overallInliers, 0.25);
+        out.overallQ3Ms     = aggregate_detail::percentile (overallInliers, 0.75);
+        const auto [ciLo, ciHi] = aggregate_detail::medianCi95 (overallInliers);
+        out.overallCi95LowMs  = ciLo;
+        out.overallCi95HighMs = ciHi;
+        out.lowSampleCount         = (out.overallInlierCount < aggregate_detail::kLowSampleCountThreshold);
+        out.wideConfidenceInterval = ((out.overallCi95HighMs - out.overallCi95LowMs) > aggregate_detail::kWideCiThresholdMs);
+    }
+    out.pooledMedianMs = out.overallMedianMs;
+
+    // ── Step 5: Velocity-zone comparison ──────────────────────────────────────
+    {
+        std::vector<VelocityZoneComparison> eligible;
+        for (const auto& b : out.perVelocity)
+        {
+            std::set<GroupKey> velGroups;
+            std::set<std::pair<int, int>> velNotes;
+            bool velHasNote = false;
+            int  velSampleCnt = 0;
+            for (const auto& s : workingSamples)
+            {
+                if (s.velocity != b.velocity)
+                    continue;
+                ++velSampleCnt;
+                if (s.midiNote.has_value() || s.startMidiNote.has_value())
+                {
+                    velHasNote = true;
+                    velGroups.insert ({
+                        s.midiNote.value_or (-1),
+                        s.startMidiNote.value_or (-1),
+                        s.velocity,
+                        s.cc1.value_or (-1),
+                        s.cc11.value_or (-1)
+                    });
+                    velNotes.insert ({ s.midiNote.value_or (-1), s.startMidiNote.value_or (-1) });
+                }
+            }
+            const int bucketUniqueN = velHasNote ? static_cast<int> (velGroups.size()) : velSampleCnt;
+            const int bucketNotes   = velHasNote ? static_cast<int> (velNotes.size())  : bucketUniqueN;
+            if (bucketUniqueN < aggregate_detail::kMinZoneUniqueN)
+                continue;
+
+            VelocityZoneComparison zc;
+            zc.velocity      = b.velocity;
+            zc.minVelocity   = b.velocity;
+            zc.maxVelocity   = b.velocity;
+            for (const auto& zb : zoneBounds)
+            {
+                if (b.velocity >= zb.minVelocity && b.velocity <= zb.maxVelocity)
+                {
+                    zc.minVelocity = zb.minVelocity;
+                    zc.maxVelocity = zb.maxVelocity;
+                    break;
+                }
+            }
+            zc.medianMs      = b.medianMs;
+            zc.ci95LowMs     = b.ci95LowMs;
+            zc.ci95HighMs    = b.ci95HighMs;
+            zc.uniqueN       = bucketUniqueN;
+            zc.distinctNotes = bucketNotes;
+
+            auto madIt = velStratumMadns.find (b.velocity);
+            if (madIt != velStratumMadns.end() && ! madIt->second.empty())
+            {
+                auto madns = madIt->second;
+                std::sort (madns.begin(), madns.end());
+                zc.madnMs = aggregate_detail::percentile (madns, 0.5);
+            }
+            else
+            {
+                zc.madnMs = aggregate_detail::computeMadn (velInliers[b.velocity]);
+            }
+            eligible.push_back (zc);
+        }
+
+        if (eligible.size() >= 2)
+        {
+            const bool boundsKnown = std::any_of (eligible.begin(), eligible.end(),
+                                                  [] (const VelocityZoneComparison& z)
+                                                  { return z.maxVelocity > z.minVelocity; });
+            const bool anyMultiNote = std::any_of (eligible.begin(), eligible.end(),
+                                                   [] (const VelocityZoneComparison& z)
+                                                   { return z.distinctNotes >= 2; });
+
+            std::size_t primaryIdx = 0;
+            bool hasBest = false;
+            for (std::size_t i = 0; i < eligible.size(); ++i)
+            {
+                if (anyMultiNote && eligible[i].distinctNotes < 2)
+                    continue;
+                if (! hasBest)
+                {
+                    primaryIdx = i;
+                    hasBest    = true;
+                    continue;
+                }
+                const auto& cur  = eligible[i];
+                const auto& best = eligible[primaryIdx];
+                bool better = false;
+                if (boundsKnown)
+                {
+                    const int curSpan  = cur.maxVelocity - cur.minVelocity;
+                    const int bestSpan = best.maxVelocity - best.minVelocity;
+                    if (curSpan != bestSpan)
+                        better = (curSpan > bestSpan);
+                    else if (cur.uniqueN != best.uniqueN)
+                        better = (cur.uniqueN > best.uniqueN);
+                    else
+                        better = (cur.velocity > best.velocity);
+                }
+                else
+                {
+                    if (cur.uniqueN != best.uniqueN)
+                        better = (cur.uniqueN > best.uniqueN);
+                    else
+                    {
+                        const int curDist  = std::abs (cur.velocity - 80);
+                        const int bestDist = std::abs (best.velocity - 80);
+                        if (curDist != bestDist)
+                            better = (curDist < bestDist);
+                        else
+                            better = (cur.velocity > best.velocity);
+                    }
+                }
+                if (better)
+                    primaryIdx = i;
+            }
+
+            eligible[primaryIdx].isPrimary = true;
+            const auto& p = eligible[primaryIdx];
+            out.primaryVelocity       = p.velocity;
+            out.primaryZoneMedianMs   = p.medianMs;
+            out.primaryZoneCi95LowMs  = p.ci95LowMs;
+            out.primaryZoneCi95HighMs = p.ci95HighMs;
+
+            for (std::size_t i = 0; i < eligible.size(); ++i)
+            {
+                if (i == primaryIdx)
+                    continue;
+                auto& b = eligible[i];
+                const double gap = std::abs (b.medianMs - p.medianMs);
+                b.gapToPrimaryMs = gap;
+                const bool ciDisjoint = (b.ci95HighMs < p.ci95LowMs)
+                                     || (p.ci95HighMs < b.ci95LowMs);
+                const double spreadScale = std::max (b.madnMs, p.madnMs);
+                const double distinctThresh = std::max (
+                    aggregate_detail::kZoneGapMinMs,
+                    aggregate_detail::kZoneGapSpreadFactor * spreadScale);
+                if (ciDisjoint && gap > distinctThresh && b.distinctNotes >= 2)
+                {
+                    b.distinctness      = ZoneDistinctness::Distinct;
+                    out.hasDistinctZone = true;
+                }
+                else if (ciDisjoint && gap > aggregate_detail::kZoneGapMinMs)
+                {
+                    b.distinctness       = ZoneDistinctness::Differs;
+                    out.hasDifferingZone = true;
+                }
+                else
+                {
+                    b.distinctness = ZoneDistinctness::None;
+                }
+            }
+            out.zoneComparisons = std::move (eligible);
+        }
+    }
+
+    // Existing multi-axis, velocity-tiered, octave-divergence, pitch confidence,
+    // and release-time diagnostics run on the deduplicated finite samples.
+    finiteSamples = std::move (workingSamples);
 
     aggregate_detail::detectMultiAxisSpread (finiteSamples, axisSpreadThresholdMs, out.axisSpreadWarnings);
 

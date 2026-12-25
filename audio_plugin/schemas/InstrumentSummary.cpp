@@ -126,6 +126,10 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
             item["ci_high_ms"]                 = vl.ciHighMs;
             item["iqr_ms"]                     = vl.iqrMs;
             item["n_valid"]                    = vl.nValid;
+            if (! vl.distinctness.empty())
+                item["distinctness"]           = vl.distinctness;
+            if (vl.isPrimary)
+                item["primary"]                = true;
             seq.push_back (item);
         }
         node["velocity_layers"] = seq;
@@ -167,6 +171,30 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
             seq.push_back (w);
         node["warnings"] = seq;
     }
+    if (rhs.pooledMedianMs != 0.0)
+        node["pooled_median_ms"]       = rhs.pooledMedianMs;
+    if (rhs.pooledTrackDelayMs != 0)
+        node["pooled_track_delay_ms"]  = rhs.pooledTrackDelayMs;
+    if (! rhs.headlineBasis.empty())
+        node["headline_basis"]         = rhs.headlineBasis;
+    if (rhs.headlineZoneMin > 0 && rhs.headlineZoneMax >= rhs.headlineZoneMin)
+    {
+        Node z (NodeType::Sequence);
+        z.SetStyle (YAML::EmitterStyle::Flow);
+        z.push_back (rhs.headlineZoneMin);
+        z.push_back (rhs.headlineZoneMax);
+        node["headline_zone"] = z;
+    }
+    if (rhs.uniqueN > 0)
+        node["unique_n"]               = rhs.uniqueN;
+    if (rhs.repetitionGroups > 0)
+        node["repetition_groups"]      = rhs.repetitionGroups;
+    if (rhs.identicalRepetitionGroups > 0)
+        node["identical_repetition_groups"] = rhs.identicalRepetitionGroups;
+    if (! rhs.stratification.empty())
+        node["stratification"]         = rhs.stratification;
+    if (rhs.pooledOutlierCountForReference > 0)
+        node["pooled_outliers_reference"] = rhs.pooledOutlierCountForReference;
     return node;
 }
 
@@ -226,6 +254,8 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
             if (auto n = item["ci_high_ms"];                 n && ! n.IsNull()) vl.ciHighMs                = n.as<double>();
             if (auto n = item["iqr_ms"];                     n && ! n.IsNull()) vl.iqrMs                   = n.as<double>();
             if (auto n = item["n_valid"];                    n && ! n.IsNull()) vl.nValid                  = n.as<int>();
+            if (auto n = item["distinctness"];               n && ! n.IsNull()) vl.distinctness            = n.as<std::string>();
+            if (auto n = item["primary"];                    n && ! n.IsNull()) vl.isPrimary               = n.as<bool>();
             rhs.velocityLayers.push_back (vl);
         }
     }
@@ -265,6 +295,21 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
         for (const auto& w : warns)
             rhs.warnings.push_back (w.as<std::string>());
     }
+    if (const auto n = present ("pooled_median_ms"))            rhs.pooledMedianMs                 = n.as<double>();
+    if (const auto n = present ("pooled_track_delay_ms"))       rhs.pooledTrackDelayMs             = n.as<int>();
+    if (const auto n = present ("headline_basis"))              rhs.headlineBasis                  = n.as<std::string>();
+    if (const auto z = present ("headline_zone"))
+    {
+        if (! z.IsSequence() || z.size() != 2)
+            return false;
+        rhs.headlineZoneMin = z[0].as<int>();
+        rhs.headlineZoneMax = z[1].as<int>();
+    }
+    if (const auto n = present ("unique_n"))                    rhs.uniqueN                        = n.as<int>();
+    if (const auto n = present ("repetition_groups"))           rhs.repetitionGroups               = n.as<int>();
+    if (const auto n = present ("identical_repetition_groups")) rhs.identicalRepetitionGroups      = n.as<int>();
+    if (const auto n = present ("stratification"))              rhs.stratification                 = n.as<std::string>();
+    if (const auto n = present ("pooled_outliers_reference"))   rhs.pooledOutlierCountForReference = n.as<int>();
 
     return true;
 }

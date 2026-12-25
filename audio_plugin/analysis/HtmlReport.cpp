@@ -394,7 +394,8 @@ std::optional<double> pickMetric (const schemas::Articulation& art,
                               opts.sustainDetectorOverride);
 }
 
-void finalizeRow (ArticulationReportRow& row)
+void finalizeRow (ArticulationReportRow&              row,
+                  const std::vector<VelocityZoneBound>& zoneBounds = {})
 {
     std::vector<ArticulationSample> samples;
     samples.reserve (row.observations.size());
@@ -426,33 +427,71 @@ void finalizeRow (ArticulationReportRow& row)
     if (row.manualAnchorCount > 0)
         row.manualAnchorMeanMs = manualSum / static_cast<double> (row.manualAnchorCount);
 
-    row.aggregate      = aggregateArticulationSamples (samples);
+    row.aggregate      = aggregateArticulationSamples (samples, 10.0, zoneBounds);
     row.recommendation = computeRecommendation (row.aggregate, Thresholds {}, row.type, row.detectorLabel);
 
-    // Mark observations whose ms matches an outlier value from aggregate.
-    std::vector<double> remainingOutliers = row.aggregate.overallOutlierValues;
+    // Mark observations flagged as outliers by stratified aggregation.
+    using CellGroupKey = std::tuple<int, int, int, int, int>;
+    auto groupKeyOf = [] (const CellObservation& o) -> CellGroupKey
+    {
+        return { o.note, o.startNote.value_or (-1), o.velocity,
+                 o.cc1.value_or (-1), o.cc11.value_or (-1) };
+    };
+
+    if (! row.aggregate.outlierCellIds.empty())
+    {
+        std::set<std::string> outIds (row.aggregate.outlierCellIds.begin(),
+                                      row.aggregate.outlierCellIds.end());
+        std::set<CellGroupKey> outGroups;
+        for (const auto& obs : row.observations)
+            if (outIds.count (obs.cellId) > 0)
+                outGroups.insert (groupKeyOf (obs));
+        for (auto& obs : row.observations)
+        {
+            if (outIds.count (obs.cellId) > 0
+                || (row.aggregate.repetitionsDeduplicated && outGroups.count (groupKeyOf (obs)) > 0))
+                obs.isOutlier = true;
+        }
+    }
+    else
+    {
+        std::vector<double> remainingOutliers = row.aggregate.overallOutlierValues;
+        for (auto& obs : row.observations)
+        {
+            auto it = std::find_if (remainingOutliers.begin(), remainingOutliers.end(),
+                                    [&] (double v) { return std::abs (v - obs.ms) < 1e-6; });
+            if (it != remainingOutliers.end())
+            {
+                obs.isOutlier = true;
+                remainingOutliers.erase (it);
+            }
+        }
+    }
+
     std::vector<double> inlierValues;
     inlierValues.reserve (row.observations.size());
-    for (auto& obs : row.observations)
+    if (row.aggregate.repetitionsDeduplicated)
     {
-        auto it = std::find_if (remainingOutliers.begin(), remainingOutliers.end(),
-                                [&] (double v) { return std::abs (v - obs.ms) < 1e-6; });
-        if (it != remainingOutliers.end())
+        std::set<CellGroupKey> seenGroups;
+        for (const auto& obs : row.observations)
         {
-            obs.isOutlier = true;
-            remainingOutliers.erase (it);
+            if (obs.isOutlier)
+                continue;
+            if (seenGroups.insert (groupKeyOf (obs)).second)
+                inlierValues.push_back (obs.ms);
         }
-        else
-        {
-            inlierValues.push_back (obs.ms);
-        }
+    }
+    else
+    {
+        for (const auto& obs : row.observations)
+            if (! obs.isOutlier)
+                inlierValues.push_back (obs.ms);
     }
     row.stats = computeBasicStats (inlierValues.empty()
                                        ? std::vector<double> {}
                                        : inlierValues);
 
     // Compute within-cell round-robin jitter (same note/startNote/vel/cc1/cc11).
-    using CellGroupKey = std::tuple<int, int, int, int, int>;
     std::map<CellGroupKey, std::vector<double>> rrGroups;
     for (const auto& obs : row.observations)
     {
@@ -1174,6 +1213,11 @@ a:hover { text-decoration: underline; }
 .badge-wide  { background: rgba(232, 93, 93, 0.20);  color: #f48b8b; }
 .badge-type  { background: rgba(90, 169, 255, 0.16); color: #8ec5ff; }
 .badge-out   { background: rgba(232, 93, 93, 0.16);  color: #f48b8b; margin-left: 4px; }
+.badge-zone  { background: rgba(90, 169, 255, 0.18); color: var(--accent); margin-left: 4px; }
+.pooled-ref  { font-size: 12px; color: var(--text-dim); font-weight: 400; margin-left: 4px; }
+tr.zone-distinct { background: rgba(240, 173, 78, 0.12); }
+.zone-card   { margin: 10px 0 12px; padding: 10px 12px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 6px; }
+.zone-card h3 { margin: 0 0 8px; }
 details.drilldown {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -2319,7 +2363,14 @@ juce::String buildReportHtml (const project::Project&  project,
     int auditionedCnt = 0;
     for (auto& r : rows)
     {
-        finalizeRow (r);
+        std::vector<VelocityZoneBound> zBounds;
+        if (const auto* vz = findVelocityZoneProfile (r); vz != nullptr && vz->zones.size() >= 2)
+        {
+            zBounds.reserve (vz->zones.size());
+            for (const auto& band : vz->zones)
+                zBounds.push_back ({ band.minVelocity, band.maxVelocity });
+        }
+        finalizeRow (r, zBounds);
         if (r.stats.n > 0)
             ++rowsWithData;
         if (r.chosenDelayMs.has_value())
@@ -2533,7 +2584,8 @@ juce::String buildReportHtml (const project::Project&  project,
     auto rowIsFlagged = [] (const ArticulationReportRow& r) -> bool
     {
         const bool wideNonTiered = (! r.recommendation.velocityTiered && r.stats.n > 0 && r.stats.iqr() > 35.0);
-        return wideNonTiered || r.recommendation.octaveDivergenceDetected || ! r.recommendation.warnings.empty();
+        return wideNonTiered || r.recommendation.octaveDivergenceDetected
+               || r.aggregate.hasDistinctZone || ! r.recommendation.warnings.empty();
     };
 
     // Executive overview table + interactive filter bar
@@ -2786,12 +2838,27 @@ juce::String buildReportHtml (const project::Project&  project,
         {
             html << "<span class=\"delay-val\">"
                  << escapeHtml (fmtDelay (r.recommendation.recommendedTrackDelayMs)) << "</span>";
+            if (r.recommendation.headlineBasis == HeadlineBasis::PrimaryVelocityZone
+                && r.recommendation.headlineZoneMinVelocity.has_value()
+                && r.recommendation.headlineZoneMaxVelocity.has_value())
+            {
+                html << "<span class=\"badge badge-zone\">zone v"
+                     << *r.recommendation.headlineZoneMinVelocity << "&#8211;"
+                     << *r.recommendation.headlineZoneMaxVelocity << "</span>"
+                     << "<span class=\"pooled-ref\">(pooled "
+                     << escapeHtml (fmtDelay (r.recommendation.pooledTrackDelayMs)) << ")</span>";
+            }
             if (r.chosenDelayMs.has_value())
                 html << "<span class=\"delay-chosen\">(chosen "
                      << escapeHtml (fmtDelay (*r.chosenDelayMs)) << ")</span>";
             html << "<span class=\"summary-spacer\">IQR " << fmt1 (r.stats.iqr())
                  << " ms &#8226; SD &#177;" << fmt1 (r.stats.sd)
-                 << " ms &#8226; N=" << r.stats.n << "</span>";
+                 << " ms &#8226; ";
+            if (r.aggregate.repetitionsDeduplicated)
+                html << "N=" << r.aggregate.uniqueN << " unique (" << r.aggregate.totalN << " renders)";
+            else
+                html << "N=" << r.stats.n;
+            html << "</span>";
         }
         else
         {
@@ -2851,6 +2918,18 @@ juce::String buildReportHtml (const project::Project&  project,
                  << juce::String::formatted ("%.2f", *r.aggregate.medianPitchConfidence)
                  << "</strong></span>\n";
         }
+        if (! r.aggregate.stratificationLabel.empty())
+        {
+            html << "  <span>Stratification: <strong>"
+                 << escapeHtmlStd (r.aggregate.stratificationLabel)
+                 << "</strong></span>\n";
+        }
+        if (r.aggregate.overallOutlierCount > 0 || r.aggregate.pooledOutlierCountForReference > 0)
+        {
+            html << "  <span>Outliers: <strong>" << r.aggregate.overallOutlierCount
+                 << "</strong> (stratified; pooled filter: "
+                 << r.aggregate.pooledOutlierCountForReference << ")</span>\n";
+        }
         html << "</div>\n";
 
         if (! r.recommendation.warnings.empty())
@@ -2859,6 +2938,44 @@ juce::String buildReportHtml (const project::Project&  project,
             for (const auto& w : r.recommendation.warnings)
                 html << "  <li>" << escapeHtmlStd (w) << "</li>\n";
             html << "</ul>\n";
+        }
+
+        if (r.aggregate.zoneComparisons.size() >= 2)
+        {
+            html << "<div class=\"zone-card\">\n<h3>Velocity zones</h3>\n"
+                 << "<table><thead><tr>"
+                 << "<th>Zone</th><th class=\"num\">Velocity</th>"
+                 << "<th class=\"num\">Median</th><th class=\"num\">95% CI</th>"
+                 << "<th class=\"num\" title=\"Median within-stratum MADn (1.4826 x MAD) in milliseconds.\">Within-stratum MADn</th>"
+                 << "<th class=\"num\">Gap to primary</th><th>Status</th>"
+                 << "</tr></thead><tbody>\n";
+            for (const auto& zc : r.aggregate.zoneComparisons)
+            {
+                const bool isDist = (zc.distinctness == ZoneDistinctness::Distinct);
+                html << "<tr" << (isDist ? " class=\"zone-distinct\"" : "") << "><td>";
+                if (zc.minVelocity > 0 && zc.maxVelocity > zc.minVelocity)
+                    html << "v" << zc.minVelocity << "&#8211;" << zc.maxVelocity;
+                else
+                    html << "v" << zc.velocity;
+                html << "</td><td class=\"num\">v" << zc.velocity << "</td>"
+                     << "<td class=\"num\">" << fmt1 (zc.medianMs) << " ms</td>"
+                     << "<td class=\"num\">" << fmt1 (zc.ci95LowMs) << "&#8211;" << fmt1 (zc.ci95HighMs) << " ms</td>"
+                     << "<td class=\"num\">" << fmt1 (zc.madnMs) << " ms</td>"
+                     << "<td class=\"num\">"
+                     << (zc.isPrimary ? juce::String ("&#8212;") : (fmt1 (zc.gapToPrimaryMs) + " ms"))
+                     << "</td><td>";
+                if (zc.isPrimary)
+                    html << "<span class=\"badge badge-zone\">primary</span>";
+                else if (isDist)
+                    html << "<span class=\"badge badge-out\">distinct</span> "
+                         << "<span class=\"sub\" style=\"display:inline\">behaves like a different transition type (e.g. portamento); excluded from the headline</span>";
+                else if (zc.distinctness == ZoneDistinctness::Differs)
+                    html << "<span class=\"badge badge-type\">differs</span>";
+                else
+                    html << "&#8212;";
+                html << "</td></tr>\n";
+            }
+            html << "</tbody></table>\n</div>\n";
         }
 
         std::map<int, std::vector<double>> byVel;
@@ -3293,36 +3410,100 @@ juce::String buildReportHtml (const project::Project&  project,
             }
         }
 
-        // 4. Largest deviations / Outliers (top 5 cells furthest from median)
-        std::vector<const CellObservation*> ranked;
+        // 4. Largest deviations / Outliers (top 5 cells furthest from their stratum median)
+        auto findStratumForObs = [&] (const CellObservation& obs) -> const StratumStats*
+        {
+            const std::optional<int> absInt = obs.startNote.has_value()
+                                                  ? std::optional<int> (std::abs (obs.note - *obs.startNote))
+                                                  : std::nullopt;
+            const StratumStats* velFallback = nullptr;
+            for (const auto& st : r.aggregate.strata)
+            {
+                if (st.velocity != obs.velocity)
+                    continue;
+                if (st.absInterval.has_value() && absInt.has_value() && *st.absInterval == *absInt)
+                    return &st;
+                if (st.cc1.has_value() && obs.cc1.has_value() && *st.cc1 == *obs.cc1)
+                    return &st;
+                if (! st.absInterval.has_value() && ! st.cc1.has_value())
+                    velFallback = &st;
+            }
+            return velFallback;
+        };
+
+        struct RankedObs
+        {
+            const CellObservation* obs { nullptr };
+            std::string            stratumLabel;
+            double                 stratumMedian { 0.0 };
+            double                 absDelta      { 0.0 };
+        };
+        std::vector<RankedObs> ranked;
         ranked.reserve (r.observations.size());
-        for (const auto& obs : r.observations)
-            ranked.push_back (&obs);
+        {
+            using DevGroupKey = std::tuple<int, int, int, int, int>;
+            std::map<DevGroupKey, const CellObservation*> bestPerGroup;
+            if (r.aggregate.repetitionsDeduplicated)
+            {
+                for (const auto& obs : r.observations)
+                {
+                    const DevGroupKey gk { obs.note, obs.startNote.value_or (-1), obs.velocity,
+                                           obs.cc1.value_or (-1), obs.cc11.value_or (-1) };
+                    auto it = bestPerGroup.find (gk);
+                    if (it == bestPerGroup.end()
+                        || (obs.repetition.has_value()
+                            && (! it->second->repetition.has_value()
+                                || *obs.repetition < *it->second->repetition)))
+                    {
+                        bestPerGroup[gk] = &obs;
+                    }
+                }
+            }
+            auto addCandidate = [&] (const CellObservation* obs)
+            {
+                const auto* st = findStratumForObs (*obs);
+                const double sMed = (st != nullptr) ? st->medianMs : r.stats.median;
+                const std::string sLbl = (st != nullptr) ? st->label : ("v" + std::to_string (obs->velocity));
+                ranked.push_back ({ obs, sLbl, sMed, std::abs (obs->ms - sMed) });
+            };
+            if (r.aggregate.repetitionsDeduplicated)
+            {
+                for (const auto& [gk, obs] : bestPerGroup)
+                    addCandidate (obs);
+            }
+            else
+            {
+                for (const auto& obs : r.observations)
+                    addCandidate (&obs);
+            }
+        }
         std::sort (ranked.begin(), ranked.end(),
-                   [med = r.stats.median] (const CellObservation* a, const CellObservation* b)
+                   [] (const RankedObs& a, const RankedObs& b)
                    {
-                       return std::abs (a->ms - med) > std::abs (b->ms - med);
+                       return a.absDelta > b.absDelta;
                    });
         const std::size_t showN = std::min<std::size_t> (5, ranked.size());
         if (showN > 0)
         {
             html << "<div>\n<h3>Largest Deviations from Median</h3>\n"
-                 << "<table><thead><tr><th>Cell</th><th>Note</th>"
-                 << "<th class=\"num\" title=\"MIDI velocity used for this cell.\">Vel</th>"
+                 << "<table><thead><tr><th>Cell</th><th>Note</th><th>Stratum</th>"
+                 << "<th class=\"num\" title=\"Inlier median of the cell's stratum in milliseconds.\">Stratum median</th>"
                  << "<th class=\"num\" title=\"Detected onset delay in milliseconds for this individual cell.\">Measured</th>"
-                 << "<th class=\"num\" title=\"Signed difference between this cell's measured onset and the articulation median.\">Delta</th>"
+                 << "<th class=\"num\" title=\"Signed difference between this cell's measured onset and its stratum median.\">Delta</th>"
                  << "</tr></thead><tbody>\n";
             for (std::size_t k = 0; k < showN; ++k)
             {
-                const auto* obs = ranked[k];
-                const double delta = obs->ms - r.stats.median;
+                const auto& item = ranked[k];
+                const auto* obs  = item.obs;
+                const double delta = obs->ms - item.stratumMedian;
                 juce::String nStr = noteName (obs->note);
                 if (obs->startNote.has_value())
                     nStr = noteName (*obs->startNote) + "&#8594;" + nStr;
                 html << "<tr><td>" << escapeHtmlStd (obs->cellId)
                      << (obs->isOutlier ? "<span class=\"badge badge-out\">outlier</span>" : "")
                      << "</td><td>" << nStr << "</td>"
-                     << "<td class=\"num\">" << obs->velocity << "</td>"
+                     << "<td>" << escapeHtmlStd (item.stratumLabel) << "</td>"
+                     << "<td class=\"num\">" << fmt1 (item.stratumMedian) << " ms</td>"
                      << "<td class=\"num\">" << fmt1 (obs->ms) << " ms</td>"
                      << "<td class=\"num\">" << (delta >= 0.0 ? "+" : "") << fmt1 (delta)
                      << " ms</td></tr>\n";

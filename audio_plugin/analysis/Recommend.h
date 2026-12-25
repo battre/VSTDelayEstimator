@@ -37,12 +37,20 @@ namespace vstdelayest::analysis
  *  enough to matter, and diagnostic quality flags / warnings.
  *  Always integer-millisecond — that's the resolution at which DAWs let
  *  users dial track delays. */
+enum class HeadlineBasis { Pooled, PrimaryVelocityZone };
+
 struct Recommendation
 {
     int                recommendedTrackDelayMs { 0 };
     std::map<int, int> recommendedTrackDelayMsByVelocity;
 
-    /** Distribution-free 95% confidence interval for the overall median (ms). */
+    HeadlineBasis      headlineBasis { HeadlineBasis::Pooled };
+    std::optional<int> headlineZoneMinVelocity;
+    std::optional<int> headlineZoneMaxVelocity;
+    int                pooledTrackDelayMs { 0 };
+    std::vector<int>   excludedDistinctVelocities;
+
+    /** Distribution-free 95% confidence interval for the headline median (ms). */
     double                   ci95LowMs              { 0.0 };
     double                   ci95HighMs             { 0.0 };
     int                      outlierCount           { 0 };

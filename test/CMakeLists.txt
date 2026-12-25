@@ -27,6 +27,7 @@ add_executable(VSTDelayEstimatorTest
   measure/Cc1ZoneProberTest.cpp
   analysis/PitchTest.cpp
   analysis/RecommendTest.cpp
+  analysis/AggregateStratificationTest.cpp
   analysis/HtmlReportTest.cpp
   analysis/CellAnalysisAndSessionTest.cpp
   check/SanityChecksTest.cpp

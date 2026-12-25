@@ -40,8 +40,10 @@ struct VelocityLayerSummary
     double medianMs                { 0.0 };
     double ciLowMs                 { 0.0 };
     double ciHighMs                { 0.0 };
-    double iqrMs                   { 0.0 };
-    int    nValid                  { 0 };
+    double      iqrMs                   { 0.0 };
+    int         nValid                  { 0 };
+    std::string distinctness;           ///< "" | "none" | "differs" | "distinct"
+    bool        isPrimary               { false };
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"
@@ -59,8 +61,10 @@ struct Cc1LayerSummary
     double medianMs                { 0.0 };
     double ciLowMs                 { 0.0 };
     double ciHighMs                { 0.0 };
-    double iqrMs                   { 0.0 };
-    int    nValid                  { 0 };
+    double      iqrMs                   { 0.0 };
+    int         nValid                  { 0 };
+    std::string distinctness;           ///< "" | "none" | "differs" | "distinct"
+    bool        isPrimary               { false };
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"
@@ -92,6 +96,18 @@ struct ArticulationSummary
     std::optional<double>             meanYinConfidence;
     int                               rrCount                 { 0 };
     std::vector<std::string>          warnings;
+
+    // WP A: stratified statistics, dedup, and primary-zone headline metadata
+    double                            pooledMedianMs                 { 0.0 };
+    int                               pooledTrackDelayMs             { 0 };
+    std::string                       headlineBasis;  ///< "" | "pooled" | "velocity_zone"
+    int                               headlineZoneMin                { 0 };
+    int                               headlineZoneMax                { 0 };
+    int                               uniqueN                        { 0 };
+    int                               repetitionGroups               { 0 };
+    int                               identicalRepetitionGroups      { 0 };
+    std::string                       stratification;
+    int                               pooledOutlierCountForReference { 0 };
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

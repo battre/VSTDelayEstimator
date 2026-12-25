@@ -25,6 +25,7 @@
 #include <juce_events/juce_events.h>
 
 #include "Cell.h"
+#include "VelocityZoneProber.h"
 #include "../analysis/Aggregate.h"
 #include "../analysis/Recommend.h"
 #include "../io/YamlIO.h"
@@ -579,10 +580,31 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
         }
     }
 
+    std::unordered_map<std::string, std::vector<analysis::VelocityZoneBound>> zoneBoundsByKey;
+    {
+        auto vzFile = runDir.getChildFile ("velocity_zones.yaml");
+        if (! vzFile.existsAsFile())
+            vzFile = project.root().getChildFile ("velocity_zones.yaml");
+        if (vzFile.existsAsFile())
+        {
+            for (const auto& prof : loadVelocityZonesFile (vzFile))
+            {
+                if (prof.zones.size() >= 2)
+                {
+                    auto& dst = zoneBoundsByKey[prof.articulationKey];
+                    for (const auto& band : prof.zones)
+                        dst.push_back ({ band.minVelocity, band.maxVelocity });
+                }
+            }
+        }
+    }
+
     for (const auto& key : orderedKeys)
     {
         const auto& entry = byKey.at (key);
         const auto  it    = samplesByKey.find (key);
+        const std::vector<analysis::VelocityZoneBound> emptyBounds;
+        const auto& zBounds = zoneBoundsByKey.count (key) ? zoneBoundsByKey.at (key) : emptyBounds;
 
         BatchArticulationResult ar;
         ar.name = entry.art.name;
@@ -590,7 +612,7 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
 
         if (it != samplesByKey.end() && ! it->second.empty())
         {
-            const auto agg = analysis::aggregateArticulationSamples (it->second);
+            const auto agg = analysis::aggregateArticulationSamples (it->second, 10.0, zBounds);
             const auto rec = analysis::computeRecommendation (agg, {}, entry.art.type);
             ar.nCells                = agg.totalN;
             ar.recommendedDelayMs    = rec.recommendedTrackDelayMs;

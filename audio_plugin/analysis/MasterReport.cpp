@@ -1557,6 +1557,13 @@ void evaluateMasterReport (MasterReportData&       data,
                     return "warning";
                 }
 
+                // 4. WP A informational notes (primary-zone headline, identical rep dedup).
+                if (w.rfind ("Headline uses velocity zone", 0) == 0
+                    || w.rfind ("Repetitions identical", 0) == 0)
+                {
+                    return "info";
+                }
+
                 return "warning";
             };
 

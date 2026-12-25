@@ -39,6 +39,7 @@
 #include "../../io/YamlIO.h"
 #include "../../analysis/YinPitchDetector.h"
 #include "../../measure/Cell.h"
+#include "../../measure/VelocityZoneProber.h"
 #include "../../measure/LegatoOnsetDetector.h"
 #include "../../measure/OnsetDetector.h"
 #include "../../measure/Strategies.h"
@@ -1594,26 +1595,54 @@ public:
             }
         }
 
+        // Load velocity_zones.yaml (runDir first, fallback to project root)
+        // for WP A primary-zone classification.
+        std::unordered_map<std::string, std::vector<analysis::VelocityZoneBound>> zoneBoundsByKey;
+        {
+            auto vzFile = input.runDir.getChildFile ("velocity_zones.yaml");
+            if (! vzFile.existsAsFile() && input.runDir.getParentDirectory().getParentDirectory().isDirectory())
+                vzFile = input.runDir.getParentDirectory().getParentDirectory().getChildFile ("velocity_zones.yaml");
+            if (vzFile.existsAsFile())
+            {
+                for (const auto& prof : measure::loadVelocityZonesFile (vzFile))
+                {
+                    if (prof.zones.size() >= 2)
+                    {
+                        auto& dst = zoneBoundsByKey[prof.articulationKey];
+                        for (const auto& band : prof.zones)
+                            dst.push_back ({ band.minVelocity, band.maxVelocity });
+                    }
+                }
+            }
+        }
+        const std::vector<analysis::VelocityZoneBound> emptyZoneBounds;
+        auto boundsFor = [&] (const std::string& k) -> const std::vector<analysis::VelocityZoneBound>&
+        {
+            const auto zit = zoneBoundsByKey.find (k);
+            return (zit != zoneBoundsByKey.end()) ? zit->second : emptyZoneBounds;
+        };
+
         // Build perArticulation (page-override view → drives the
         // table) AND perArticulationArticle (article-config view →
         // gets logged + written back to disk).  Same set of articles
         // in the same order so writeRecommendations can pair them.
         for (const auto& [key, entry] : bySanitised)
         {
+            const auto& zb = boundsFor (key);
             ArticulationResult ar;
             ar.file        = entry.file;
             ar.displayName = juce::String (entry.art.name);
             const auto it = samplesPerArt.find (key);
             if (it != samplesPerArt.end() && ! it->second.empty())
             {
-                const auto agg = analysis::aggregateArticulationSamples (it->second);
+                const auto agg = analysis::aggregateArticulationSamples (it->second, 10.0, zb);
                 ar.totalN = agg.totalN;
                 ar.rec    = analysis::computeRecommendation (agg, {}, entry.art.type);
             }
             if (const auto itAtk = attackSamplesPerArt.find (key);
                 itAtk != attackSamplesPerArt.end() && ! itAtk->second.empty())
             {
-                const auto agg = analysis::aggregateArticulationSamples (itAtk->second);
+                const auto agg = analysis::aggregateArticulationSamples (itAtk->second, 10.0, zb);
                 ar.attackTotalN = agg.totalN;
                 ar.attackRec    = analysis::computeRecommendation (
                     agg, {}, schemas::ArticulationType::Sustain);
@@ -1626,14 +1655,14 @@ public:
             const auto itA = samplesPerArtArticle.find (key);
             if (itA != samplesPerArtArticle.end() && ! itA->second.empty())
             {
-                const auto agg = analysis::aggregateArticulationSamples (itA->second);
+                const auto agg = analysis::aggregateArticulationSamples (itA->second, 10.0, zb);
                 arArt.totalN = agg.totalN;
                 arArt.rec    = analysis::computeRecommendation (agg, {}, entry.art.type);
             }
             if (const auto itAtkA = attackSamplesPerArtArticle.find (key);
                 itAtkA != attackSamplesPerArtArticle.end() && ! itAtkA->second.empty())
             {
-                const auto agg = analysis::aggregateArticulationSamples (itAtkA->second);
+                const auto agg = analysis::aggregateArticulationSamples (itAtkA->second, 10.0, zb);
                 arArt.attackTotalN = agg.totalN;
                 arArt.attackRec    = analysis::computeRecommendation (
                     agg, {}, schemas::ArticulationType::Sustain);
@@ -1665,7 +1694,7 @@ public:
             r.noteStart        = g.noteStart;
             r.direction        = g.direction;
 
-            const auto agg = analysis::aggregateArticulationSamples (g.samples);
+            const auto agg = analysis::aggregateArticulationSamples (g.samples, 10.0, boundsFor (artKey));
             const auto recType = g.isLegatoAttack ? schemas::ArticulationType::Sustain
                                                   : entry.art.type;
             const auto rec = analysis::computeRecommendation (agg, {}, recType);
