@@ -62,7 +62,6 @@ constexpr int    kMinDedupGroups                 = 3;
 constexpr int    kMinStratumN                    = 6;
 constexpr int    kMinZoneUniqueN                 = 6;
 constexpr double kZoneGapMinMs                   = 30.0;
-constexpr double kZoneGapSpreadFactor            = 2.0;
 constexpr double kMadnScale                      = 1.4826;
 
 std::optional<int> resolveAbsInterval (const ArticulationSample& s) noexcept
@@ -872,10 +871,12 @@ ArticulationAggregate aggregateArticulationSamples (
                 b.gapToPrimaryMs = gap;
                 const bool ciDisjoint = (b.ci95HighMs < p.ci95LowMs)
                                      || (p.ci95HighMs < b.ci95LowMs);
-                const double spreadScale = std::max (b.madnMs, p.madnMs);
+                // Distinct iff typical ranges [median - madn, median + madn]
+                // do not overlap (gap > madn_b + madn_p, i.e. 2 * avg spread)
+                // and exceed the 30 ms minimum gap floor.
                 const double distinctThresh = std::max (
                     aggregate_detail::kZoneGapMinMs,
-                    aggregate_detail::kZoneGapSpreadFactor * spreadScale);
+                    b.madnMs + p.madnMs);
                 if (ciDisjoint && gap > distinctThresh && b.distinctNotes >= 2)
                 {
                     b.distinctness      = ZoneDistinctness::Distinct;

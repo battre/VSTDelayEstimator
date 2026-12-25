@@ -170,7 +170,7 @@ TEST (Suggestions, S2AndS3VelocityZoneClassification)
         samples.insert (samples.end(), v.begin(), v.end());
     };
     append (makeNormalZoneSamples (2,  54, 439.0, 88.0, 101));
-    append (makeNormalZoneSamples (12, 54, 164.0, 67.0, 102));
+    append (makeNormalZoneSamples (12, 54, 130.0, 67.0, 102));
     append (makeNormalZoneSamples (29, 54,  79.0, 38.0, 103));
     append (makeNormalZoneSamples (83, 54,  68.0, 20.0, 104));
 

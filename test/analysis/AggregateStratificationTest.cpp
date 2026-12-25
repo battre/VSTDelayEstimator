@@ -41,7 +41,7 @@ std::vector<ArticulationSample> buildSinphonicaLikeSamples()
     struct VelSpec { int vel; double med2; double med7; double sd; };
     const std::vector<VelSpec> specs = {
         {  2, 396.0, 521.0, 60.0 },
-        { 12, 143.0, 241.0, 67.0 },
+        { 12, 110.0, 150.0, 67.0 },
         { 29,  63.0, 100.0, 35.0 },
         { 83,  68.0,  65.0, 16.0 },
     };
@@ -227,6 +227,58 @@ TEST (AggregateStratification, DistinctZoneClassification)
     EXPECT_EQ (findZone (2).distinctness,  ZoneDistinctness::Distinct);
     EXPECT_EQ (findZone (12).distinctness, ZoneDistinctness::Differs);
     EXPECT_EQ (findZone (29).distinctness, ZoneDistinctness::None);
+}
+
+TEST (AggregateStratification, AsymmetricSpreadPortamentoIsDistinct)
+{
+    // Models Areia Performance Legato: tight primary zone (median ~137 ms,
+    // spread ~24 ms) vs wide portamento zone (median ~276 ms, spread ~74 ms).
+    // Gap (~139 ms) > madn_p + madn_b (~98 ms), so typical ranges don't overlap
+    // and the portamento zone is classified Distinct (while an overlapping
+    // noisy zone stays Differs).
+    std::vector<ArticulationSample> samples;
+    const std::vector<double> tightOffsets = { -30, -22, -16, -10, -4, 0, 4, 10, 16, 22, 30, 0 };
+    const std::vector<double> wideOffsets  = { -90, -70, -55, -35, -15, 0, 15, 35, 55, 70, 90, 0 };
+
+    for (std::size_t i = 0; i < tightOffsets.size(); ++i)
+    {
+        ArticulationSample primary;
+        primary.velocity = 32; primary.midiNote = 60 + static_cast<int> (i);
+        primary.ms = 137.0 + tightOffsets[i];
+        samples.push_back (primary);
+
+        ArticulationSample portamento;
+        portamento.velocity = 121; portamento.midiNote = 60 + static_cast<int> (i);
+        portamento.ms = 276.0 + wideOffsets[i];
+        samples.push_back (portamento);
+
+        ArticulationSample overlapping;
+        overlapping.velocity = 90; overlapping.midiNote = 60 + static_cast<int> (i);
+        overlapping.ms = 210.0 + wideOffsets[i];  // gap 73 ms < madn_p + madn_b (~98 ms)
+        samples.push_back (overlapping);
+    }
+
+    const std::vector<VelocityZoneBound> bounds = {
+        {   1,  64 },
+        {  65, 115 },
+        { 116, 127 },
+    };
+
+    const auto agg = aggregateArticulationSamples (samples, 10.0, bounds);
+    ASSERT_TRUE (agg.primaryVelocity.has_value());
+    EXPECT_EQ (*agg.primaryVelocity, 32);
+
+    auto findZone = [&] (int v) -> const VelocityZoneComparison&
+    {
+        for (const auto& z : agg.zoneComparisons)
+            if (z.velocity == v)
+                return z;
+        ADD_FAILURE() << "Missing zone for v" << v;
+        return agg.zoneComparisons.front();
+    };
+
+    EXPECT_EQ (findZone (121).distinctness, ZoneDistinctness::Distinct);
+    EXPECT_EQ (findZone (90).distinctness,  ZoneDistinctness::Differs);
 }
 
 TEST (AggregateStratification, PrimaryZoneWithoutBounds)
