@@ -654,6 +654,8 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
                 }
 
                 int headlineChangeMs = 0;
+                std::string perZoneMediansClause;
+                std::map<std::string, std::string> perZoneEvidence;
                 if (! candSamples.empty())
                 {
                     const auto candAgg = aggregateArticulationSamples (candSamples, 10.0, zoneBounds);
@@ -670,6 +672,51 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
                             : -static_cast<int> (std::lround (
                                   agg.hasDistinctZone ? agg.primaryZoneMedianMs : agg.overallMedianMs));
                     headlineChangeMs = candRec.recommendedTrackDelayMs - currentHeadline;
+
+                    if (agg.perVelocity.size() >= 2 && candAgg.perVelocity.size() >= 2)
+                    {
+                        std::map<int, double> candMedByVel;
+                        for (const auto& cvb : candAgg.perVelocity)
+                            if (cvb.n > 0)
+                                candMedByVel[cvb.velocity] = cvb.medianMs;
+
+                        auto zoneLabelForVel = [&] (int vel) -> std::string
+                        {
+                            for (const auto& zc : agg.zoneComparisons)
+                                if (zc.velocity == vel)
+                                    return "v" + zoneRangeStr (zc.minVelocity, zc.maxVelocity, vel);
+                            for (const auto& zb : zoneBounds)
+                                if (vel >= zb.minVelocity && vel <= zb.maxVelocity)
+                                    return "v" + zoneRangeStr (zb.minVelocity, zb.maxVelocity, vel);
+                            return "v" + std::to_string (vel);
+                        };
+
+                        std::vector<std::string> parts;
+                        for (const auto& vb : agg.perVelocity)
+                        {
+                            if (vb.n <= 0)
+                                continue;
+                            const auto cIt = candMedByVel.find (vb.velocity);
+                            if (cIt == candMedByVel.end())
+                                continue;
+                            const std::string lbl = zoneLabelForVel (vb.velocity);
+                            parts.push_back (lbl + " " + fmt0 (vb.medianMs)
+                                             + " \xe2\x86\x92 " + fmt0 (cIt->second) + " ms");
+                            perZoneEvidence["median_" + lbl + "_ms"] =
+                                fmt1 (vb.medianMs) + " -> " + fmt1 (cIt->second);
+                        }
+                        if (parts.size() >= 2)
+                        {
+                            perZoneMediansClause = " Per-zone medians: ";
+                            for (std::size_t pi = 0; pi < parts.size(); ++pi)
+                            {
+                                if (pi > 0)
+                                    perZoneMediansClause += ", ";
+                                perZoneMediansClause += parts[pi];
+                            }
+                            perZoneMediansClause += ".";
+                        }
+                    }
                 }
 
                 Suggestion s;
@@ -684,7 +731,8 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
                                    + fmt1 (bestConsD) + " ms vs " + fmt1 (consA) + " ms for "
                                    + in.activeDetector + ". Switching would move the delay by "
                                    + signedInt (headlineChangeMs)
-                                   + " ms. Consistency is not correctness \xe2\x80\x94 listen to "
+                                   + " ms." + perZoneMediansClause
+                                   + " Consistency is not correctness \xe2\x80\x94 listen to "
                                      "the cells listed under 'Review these cells' before switching "
                                      "(Analyze tab \xe2\x86\x92 " + familyName + " onset).";
 
@@ -695,6 +743,8 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
                 if (yinConf.has_value())
                     s.evidence["yin_confidence"]       = fmt2 (*yinConf);
                 s.evidence["headline_change_ms"]       = std::to_string (headlineChangeMs);
+                for (auto& [k, v] : perZoneEvidence)
+                    s.evidence[k] = std::move (v);
                 s.action["set." + familyName + "_onset.kind"] = s4BestCandidate;
                 out.push_back (std::move (s));
             }
