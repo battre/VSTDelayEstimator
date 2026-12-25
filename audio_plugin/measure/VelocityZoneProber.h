@@ -75,6 +75,8 @@ struct VelocityZoneProfile
     int                            startNote { 58 };
     std::vector<VelocityZonePoint> points;
     std::vector<VelocityZoneBand>  zones;
+    std::vector<VelocityZonePoint> attackPoints;  ///< Optional Note-1 attack points (Legato only)
+    std::vector<VelocityZoneBand>  attackZones;   ///< Optional Note-1 attack zones (Legato only)
 
     friend bool operator== (const VelocityZoneProfile&, const VelocityZoneProfile&) = default;
 };
@@ -125,7 +127,8 @@ struct Options
     std::vector<int> velocities { 3, 10, 20, 30, 45, 60, 65, 75, 85, 95, 101, 115, 127 };
     int              fixedCc1   { 80 };
     int              fixedCc11  { 127 };
-    double           stepThresholdMs { 30.0 };
+    double           stepThresholdMs       { 30.0 };
+    double           attackStepThresholdMs { 15.0 };  ///< Step threshold for Legato Note-1 attack zones
     /** Number of hits rendered per velocity (median taken) to average out
      *  cyclic round-robin onset differences (e.g. 2 for RR=2, up to 3). */
     int              repetitionsPerVelocity { 1 };
@@ -177,6 +180,17 @@ struct AdaptiveVelocityModelResult
 [[nodiscard]] AdaptiveVelocityModelResult classifyVelocityCurve (
     const std::vector<VelocityZonePoint>& points,
     double                                minStepMs = 15.0);
+
+/** When @c classifyVelocityCurve initially picks @c LinearRamp on a coarse sweep,
+ *  binary-search the steepest adjacent velocity interval (up to 4 extra probes)
+ *  and re-classify.  A genuine step cliff produces adjacent points on opposite
+ *  plateaus (so @c Zones wins BIC), while a genuine continuous ramp produces
+ *  points along the diagonal (so @c LinearRamp stays the winner). */
+[[nodiscard]] AdaptiveVelocityModelResult disambiguateRampVsZones (
+    std::vector<VelocityZonePoint>&                   points,
+    const std::function<VelocityZonePoint (int vel)>& probeFn,
+    double                                            minStepMs  = 15.0,
+    std::atomic<bool>*                                cancelFlag = nullptr);
 
 struct AdaptiveVelocityProbeResult
 {

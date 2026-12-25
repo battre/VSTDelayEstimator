@@ -1003,6 +1003,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
   // and suggestions can inspect probe profiles (S6).
   std::unordered_map<std::string, std::vector<measure::VelocityZoneBand>>
       zonesByKey;
+  std::unordered_map<std::string, std::vector<measure::VelocityZoneBand>>
+      attackZonesByKey;
   std::unordered_map<std::string, measure::VelocityZoneProfile>
       velocityProfileByKey;
   {
@@ -1013,6 +1015,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       for (const auto &prof : measure::loadVelocityZonesFile(vzFile)) {
         if (prof.zones.size() >= 2)
           zonesByKey[prof.articulationKey] = prof.zones;
+        if (prof.attackZones.size() >= 2)
+          attackZonesByKey[prof.articulationKey] = prof.attackZones;
         if (!prof.articulationKey.empty())
           velocityProfileByKey[prof.articulationKey] = prof;
       }
@@ -1090,20 +1094,25 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
 
   auto buildVelocityLayers = [&](const std::string &artKey,
                                  const analysis::ArticulationAggregate &agg,
-                                 const analysis::Recommendation &rec)
+                                 const analysis::Recommendation &rec,
+                                 bool isLegatoAttack = false)
       -> std::vector<schemas::VelocityLayerSummary> {
     std::vector<schemas::VelocityLayerSummary> layers;
     if (agg.perVelocity.size() < 2)
       return layers;
 
-    const auto zIt = zonesByKey.find(artKey);
+    const auto &zMap =
+        (isLegatoAttack && attackZonesByKey.count(artKey) > 0)
+            ? attackZonesByKey
+            : zonesByKey;
+    const auto zIt = zMap.find(artKey);
     layers.reserve(agg.perVelocity.size());
     for (const auto &vb : agg.perVelocity) {
       if (vb.n <= 0)
         continue;
       schemas::VelocityLayerSummary vl;
       vl.velocity = vb.velocity;
-      if (zIt != zonesByKey.end()) {
+      if (zIt != zMap.end()) {
         for (const auto &band : zIt->second) {
           if (vb.velocity >= band.minVelocity &&
               vb.velocity <= band.maxVelocity) {
@@ -1136,9 +1145,14 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
   };
 
   auto zoneBoundsForKey =
-      [&](const std::string &artKey) -> std::vector<analysis::VelocityZoneBound> {
+      [&](const std::string &artKey, bool isLegatoAttack = false)
+      -> std::vector<analysis::VelocityZoneBound> {
     std::vector<analysis::VelocityZoneBound> bounds;
-    if (const auto zIt = zonesByKey.find(artKey); zIt != zonesByKey.end()) {
+    const auto &zMap =
+        (isLegatoAttack && attackZonesByKey.count(artKey) > 0)
+            ? attackZonesByKey
+            : zonesByKey;
+    if (const auto zIt = zMap.find(artKey); zIt != zMap.end()) {
       bounds.reserve(zIt->second.size());
       for (const auto &band : zIt->second)
         bounds.push_back({band.minVelocity, band.maxVelocity});
@@ -1236,8 +1250,9 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         if (entry.art.roundRobin.has_value())
           atkSum.rrCount = entry.art.roundRobin->count;
 
+        const auto atkBounds = zoneBoundsForKey(key, /*isLegatoAttack*/ true);
         const auto atkAgg =
-            analysis::aggregateArticulationSamples(atkIt->second, 10.0, zBounds);
+            analysis::aggregateArticulationSamples(atkIt->second, 10.0, atkBounds);
         const auto atkRec = analysis::computeRecommendation(
             atkAgg, {}, schemas::ArticulationType::Sustain, atkSum.detector);
 
@@ -1260,7 +1275,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         atkSum.withinVelocityIqrMs = atkAgg.withinVelocityIqrMs;
         atkSum.velocityTrackDelaysMs = atkRec.recommendedTrackDelayMsByVelocity;
         if (atkAgg.velocityTiered)
-          atkSum.velocityLayers = buildVelocityLayers(key, atkAgg, atkRec);
+          atkSum.velocityLayers =
+              buildVelocityLayers(key, atkAgg, atkRec, /*isLegatoAttack*/ true);
         atkSum.cc1Layers = buildCc1Layers(key, atkIt->second, atkAgg);
         atkSum.nValid = atkAgg.totalN;
         atkSum.warnings = atkRec.warnings;
@@ -2388,6 +2404,18 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
             }
             out << "\n";
 
+            if (vzProfile.attackZones.size() >= 2) {
+              out << "  attack velocity zones: ";
+              for (std::size_t zi = 0; zi < vzProfile.attackZones.size(); ++zi) {
+                const auto &z = vzProfile.attackZones[zi];
+                if (zi > 0)
+                  out << ", ";
+                out << z.minVelocity << "-" << z.maxVelocity << " (~"
+                    << static_cast<int>(std::lround(z.medianDelayMs)) << " ms)";
+              }
+              out << "\n";
+            }
+
             // Adapt measurement velocities to 1 representative midpoint per
             // detected zone (only when the profile/project has > 1 velocity,
             // so 1-velocity survey profiles are never expanded).
@@ -2396,8 +2424,26 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                     ? *art.velocitiesOverride
                     : proj->data().measurementDefaults.velocities;
             if (effVels.size() > 1) {
-              const auto repVels =
+              auto repVels =
                   measure::representativeVelocitiesForZones(vzProfile.zones);
+              // Ensure every detected Legato Attack zone has at least one
+              // sampled velocity inside its [min, max] range.
+              if (vzProfile.attackZones.size() >= 2) {
+                for (const auto &az : vzProfile.attackZones) {
+                  const bool covered = std::any_of(
+                      repVels.begin(), repVels.end(), [&](int v) {
+                        return v >= az.minVelocity && v <= az.maxVelocity;
+                      });
+                  if (!covered) {
+                    const int mid =
+                        std::clamp((az.minVelocity + az.maxVelocity) / 2, 1, 127);
+                    repVels.push_back(mid);
+                  }
+                }
+                std::sort(repVels.begin(), repVels.end());
+                repVels.erase(std::unique(repVels.begin(), repVels.end()),
+                              repVels.end());
+              }
               if (!repVels.empty()) {
                 art.velocitiesOverride = repVels;
                 modified = true;

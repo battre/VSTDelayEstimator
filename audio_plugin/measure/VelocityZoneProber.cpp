@@ -665,13 +665,27 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
     profile.points.reserve (velocities.size());
 
     const int repsPerVel = std::clamp (opts.repetitionsPerVelocity, 1, 5);
+    const bool isLegato  = (art.type == schemas::ArticulationType::Legato);
 
-    auto probeSingleVelocity = [&] (int rawVel) -> VelocityZonePoint
+    struct DualProbeResult
+    {
+        VelocityZonePoint primary;
+        VelocityZonePoint attack;
+    };
+    std::map<int, DualProbeResult> probeCache;
+
+    auto probeBothAtVelocity = [&] (int rawVel) -> DualProbeResult
     {
         const int vel = std::clamp (rawVel, 1, 127);
-        const bool multiPair = (art.type == schemas::ArticulationType::Legato && probePairs.size() >= 2);
+        if (const auto it = probeCache.find (vel); it != probeCache.end())
+            return it->second;
+
+        const bool multiPair = (isLegato && probePairs.size() >= 2);
         std::vector<double> pairMedians;
+        std::vector<double> attackPairMedians;
         pairMedians.reserve (probePairs.size());
+        if (isLegato)
+            attackPairMedians.reserve (probePairs.size());
 
         for (const auto& [pairStartNote, pairProbeNote] : probePairs)
         {
@@ -679,7 +693,10 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
                 break;
 
             std::vector<double> repDelays;
+            std::vector<double> repAttackDelays;
             repDelays.reserve (static_cast<std::size_t> (repsPerVel));
+            if (isLegato)
+                repAttackDelays.reserve (static_cast<std::size_t> (repsPerVel));
 
             for (int rep = 0; rep < repsPerVel; ++rep)
             {
@@ -692,7 +709,7 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
                 cell.velocity         = vel;
                 cell.cc1              = effectiveCc1;
                 cell.cc11             = effectiveCc11;
-                if (art.type == schemas::ArticulationType::Legato)
+                if (isLegato)
                 {
                     cell.previousNote = pairStartNote;
                     cell.direction    = (pairProbeNote >= pairStartNote)
@@ -777,23 +794,48 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
                     {
                         repDelays.push_back (*delayMs);
                     }
+                    if (isLegato)
+                    {
+                        if (const auto atkMs = analysis::pickLegatoAttackMetric (art, metricsRead);
+                            atkMs.has_value() && std::isfinite (*atkMs))
+                        {
+                            repAttackDelays.push_back (*atkMs);
+                        }
+                    }
                 }
             }
 
             if (! repDelays.empty())
                 pairMedians.push_back (velocity_zone_detail::computeMedian (repDelays));
+            if (! repAttackDelays.empty())
+                attackPairMedians.push_back (velocity_zone_detail::computeMedian (repAttackDelays));
         }
 
-        VelocityZonePoint pt;
-        pt.velocity = vel;
+        DualProbeResult res;
+        res.primary.velocity = vel;
         if (! pairMedians.empty())
         {
-            pt.delayMs = velocity_zone_detail::computeMedian (pairMedians);
-            pt.valid   = true;
+            res.primary.delayMs = velocity_zone_detail::computeMedian (pairMedians);
+            res.primary.valid   = true;
             if (multiPair)
-                pt.pairDelaysMs = std::move (pairMedians);
+                res.primary.pairDelaysMs = std::move (pairMedians);
         }
-        return pt;
+        res.attack.velocity = vel;
+        if (! attackPairMedians.empty())
+        {
+            res.attack.delayMs = velocity_zone_detail::computeMedian (attackPairMedians);
+            res.attack.valid   = true;
+            if (multiPair)
+                res.attack.pairDelaysMs = std::move (attackPairMedians);
+        }
+
+        probeCache[vel] = res;
+        return res;
+    };
+
+    auto probeSingleVelocity = [&] (int rawVel) -> VelocityZonePoint
+    {
+        return probeBothAtVelocity (rawVel).primary;
     };
 
     for (const int rawVel : velocities)
@@ -801,7 +843,8 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
         if (isCancelled())
             break;
 
-        profile.points.push_back (probeSingleVelocity (rawVel));
+        const auto both = probeBothAtVelocity (rawVel);
+        profile.points.push_back (both.primary);
     }
 
     if (opts.refineBoundaries && ! isCancelled())
@@ -812,6 +855,35 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
     else
     {
         profile.zones = detectVelocityZones (profile.points, opts.stepThresholdMs);
+    }
+
+    // For Legato articulations, also build Note-1 attack velocity zones from the
+    // cached probe points (0 extra renders for coarse points & shared boundaries;
+    // only attack-only boundaries issue extra binary-search renders).
+    if (isLegato && ! isCancelled())
+    {
+        profile.attackPoints.reserve (probeCache.size());
+        for (const auto& [vel, both] : probeCache)
+        {
+            (void) vel;
+            profile.attackPoints.push_back (both.attack);
+        }
+
+        auto probeAttackVelocity = [&] (int rawVel) -> VelocityZonePoint
+        {
+            return probeBothAtVelocity (rawVel).attack;
+        };
+
+        const double atkStepMs = std::max (1.0, opts.attackStepThresholdMs);
+        if (opts.refineBoundaries && ! isCancelled())
+        {
+            profile.attackZones = refineVelocityZoneBoundaries (
+                profile.attackPoints, probeAttackVelocity, atkStepMs, opts.cancelFlag);
+        }
+        else
+        {
+            profile.attackZones = detectVelocityZones (profile.attackPoints, atkStepMs);
+        }
     }
     return profile;
 }
@@ -1128,6 +1200,99 @@ AdaptiveVelocityModelResult classifyVelocityCurve (
     }
 
     return res;
+}
+
+AdaptiveVelocityModelResult disambiguateRampVsZones (
+    std::vector<VelocityZonePoint>&                   points,
+    const std::function<VelocityZonePoint (int vel)>& probeFn,
+    double                                            minStepMs,
+    std::atomic<bool>*                                cancelFlag)
+{
+    auto res = classifyVelocityCurve (points, minStepMs);
+    if (res.kind != VelocityModelKind::LinearRamp || ! probeFn)
+        return res;
+
+    auto isCancelled = [&] () noexcept -> bool
+    {
+        return cancelFlag != nullptr && cancelFlag->load (std::memory_order_relaxed);
+    };
+
+    std::vector<VelocityZonePoint> valid;
+    std::set<int> existingVels;
+    for (const auto& p : points)
+    {
+        if (p.valid && std::isfinite (p.delayMs) && p.velocity >= 1 && p.velocity <= 127)
+        {
+            valid.push_back (p);
+            existingVels.insert (p.velocity);
+        }
+    }
+    if (valid.size() < 4)
+        return res;
+
+    std::sort (valid.begin(), valid.end(), [] (const VelocityZonePoint& a, const VelocityZonePoint& b)
+    {
+        return a.velocity < b.velocity;
+    });
+
+    // Find the steepest adjacent coarse interval with room to bisect.
+    std::size_t bestIdx   = 0;
+    double      bestJump  = -1.0;
+    for (std::size_t i = 0; i + 1 < valid.size(); ++i)
+    {
+        if (valid[i + 1].velocity - valid[i].velocity <= 1)
+            continue;
+        const double jump = std::abs (valid[i + 1].delayMs - valid[i].delayMs);
+        if (jump > bestJump)
+        {
+            bestJump = jump;
+            bestIdx  = i;
+        }
+    }
+    if (bestJump < 0.0)
+        return res;
+
+    // Guide the 4-step binary search using plateau medians left/right of the steepest jump.
+    std::vector<double> leftVals, rightVals;
+    for (std::size_t i = 0; i <= bestIdx; ++i)
+        leftVals.push_back (valid[i].delayMs);
+    for (std::size_t i = bestIdx + 1; i < valid.size(); ++i)
+        rightVals.push_back (valid[i].delayMs);
+    const double leftLevel  = velocity_zone_detail::computeMedian (leftVals);
+    const double rightLevel = velocity_zone_detail::computeMedian (rightVals);
+
+    int loV = valid[bestIdx].velocity;
+    int hiV = valid[bestIdx + 1].velocity;
+    bool addedAny = false;
+
+    for (int iter = 0; iter < 4 && (hiV - loV) > 1 && ! isCancelled(); ++iter)
+    {
+        const int midV = (loV + hiV) / 2;
+        if (existingVels.count (midV) > 0)
+            break;
+        const auto pt = probeFn (midV);
+        existingVels.insert (midV);
+        points.push_back (pt);
+        addedAny = true;
+        if (! pt.valid || ! std::isfinite (pt.delayMs))
+            break;
+
+        const bool belongsLeft = (std::abs (pt.delayMs - leftLevel)
+                                  <= std::abs (pt.delayMs - rightLevel));
+        if (belongsLeft)
+            loV = midV;
+        else
+            hiV = midV;
+    }
+
+    if (! addedAny)
+        return res;
+
+    std::sort (points.begin(), points.end(), [] (const VelocityZonePoint& a, const VelocityZonePoint& b)
+    {
+        return a.velocity < b.velocity;
+    });
+    return classifyVelocityCurve (points, minStepMs);
 }
 
 AdaptiveVelocityProbeResult probeAdaptive (
@@ -1479,30 +1644,34 @@ AdaptiveVelocityProbeResult probeAdaptive (
     }
 
     // ── Stage 2: Model Selection (Flat vs LinearRamp vs 2/3-Zone Steps) ─────
-    out.model = classifyVelocityCurve (out.sweepPoints, opts.minStepMs);
+    auto probeAlignedVel = [&] (int rawVel) -> VelocityZonePoint
+    {
+        std::vector<double> aligned;
+        for (std::size_t pi = 0; pi < P; ++pi)
+        {
+            const auto hr = probeNoteAtVel (sweepPitches[pi], rawVel, reps);
+            if (hr.valid && hr.peakDbfs >= opts.minPeakDbfs)
+                aligned.push_back (hr.delayMs - pitchMedians[pi] + grandMed);
+        }
+        VelocityZonePoint pt;
+        pt.velocity = std::clamp (rawVel, 1, 127);
+        if (! aligned.empty())
+        {
+            pt.delayMs = velocity_zone_detail::computeMedian (aligned);
+            pt.valid   = true;
+        }
+        return pt;
+    };
+
+    if (opts.refineBoundaries && ! isCancelled())
+        out.model = disambiguateRampVsZones (out.sweepPoints, probeAlignedVel, opts.minStepMs, opts.cancelFlag);
+    else
+        out.model = classifyVelocityCurve (out.sweepPoints, opts.minStepMs);
 
     // ── Stage 3: Binary-search boundary refinement if Zones won ─────────────
     if (opts.refineBoundaries && out.model.kind == VelocityModelKind::Zones
         && out.model.zones.size() >= 2 && ! isCancelled())
     {
-        auto probeAlignedVel = [&] (int rawVel) -> VelocityZonePoint
-        {
-            std::vector<double> aligned;
-            for (std::size_t pi = 0; pi < P; ++pi)
-            {
-                const auto hr = probeNoteAtVel (sweepPitches[pi], rawVel, reps);
-                if (hr.valid && hr.peakDbfs >= opts.minPeakDbfs)
-                    aligned.push_back (hr.delayMs - pitchMedians[pi] + grandMed);
-            }
-            VelocityZonePoint pt;
-            pt.velocity = std::clamp (rawVel, 1, 127);
-            if (! aligned.empty())
-            {
-                pt.delayMs = velocity_zone_detail::computeMedian (aligned);
-                pt.valid   = true;
-            }
-            return pt;
-        };
 
         // Refine each zone boundary via 4-step binary search between adjacent coarse points.
         for (std::size_t zi = 0; zi + 1 < out.model.zones.size(); ++zi)
@@ -1638,6 +1807,22 @@ Node convert<VelocityZoneProfile>::encode (const VelocityZoneProfile& rhs)
         zs.push_back (z);
     node["zones"] = zs;
 
+    if (! rhs.attackPoints.empty())
+    {
+        Node apts (NodeType::Sequence);
+        for (const auto& p : rhs.attackPoints)
+            apts.push_back (p);
+        node["attack_points"] = apts;
+    }
+
+    if (! rhs.attackZones.empty())
+    {
+        Node azs (NodeType::Sequence);
+        for (const auto& z : rhs.attackZones)
+            azs.push_back (z);
+        node["attack_zones"] = azs;
+    }
+
     return node;
 }
 
@@ -1661,6 +1846,18 @@ bool convert<VelocityZoneProfile>::decode (const Node& node, VelocityZoneProfile
         rhs.zones.reserve (node["zones"].size());
         for (const auto& item : node["zones"])
             rhs.zones.push_back (item.as<VelocityZoneBand>());
+    }
+    if (node["attack_points"] && node["attack_points"].IsSequence())
+    {
+        rhs.attackPoints.reserve (node["attack_points"].size());
+        for (const auto& item : node["attack_points"])
+            rhs.attackPoints.push_back (item.as<VelocityZonePoint>());
+    }
+    if (node["attack_zones"] && node["attack_zones"].IsSequence())
+    {
+        rhs.attackZones.reserve (node["attack_zones"].size());
+        for (const auto& item : node["attack_zones"])
+            rhs.attackZones.push_back (item.as<VelocityZoneBand>());
     }
     return true;
 }

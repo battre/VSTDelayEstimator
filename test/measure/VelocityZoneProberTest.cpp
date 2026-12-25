@@ -492,3 +492,98 @@ TEST (VelocityZoneProber, PairDelaysMsYamlRoundTrip)
 
     tmpDir.deleteRecursively();
 }
+
+TEST (VelocityZoneProber, AttackZonesYamlRoundTrip)
+{
+    const auto tmpDir = juce::File::createTempFile ("vstdelayest_vz_attackzones");
+    tmpDir.deleteFile();
+    ASSERT_TRUE (tmpDir.createDirectory().wasOk());
+    const auto yamlFile = tmpDir.getChildFile ("velocity_zones.yaml");
+
+    VelocityZoneProfile prof;
+    prof.articulationKey  = "legato_espressivo";
+    prof.articulationName = "Legato Espressivo";
+    prof.startNote        = 74;
+    prof.probeNote        = 76;
+    prof.points = {
+        { 3, 233.0, true }, { 10, 233.0, true }, { 11, 324.0, true },
+        { 64, 324.0, true }, { 65, 249.0, true }, { 100, 249.0, true },
+        { 101, 159.0, true }, { 127, 159.0, true }
+    };
+    prof.zones = detectVelocityZones (prof.points, 30.0);
+    prof.attackPoints = {
+        { 3, 93.0, true }, { 37, 93.0, true }, { 64, 93.0, true },
+        { 65, 62.0, true }, { 100, 62.0, true }, { 127, 57.0, true }
+    };
+    prof.attackZones = detectVelocityZones (prof.attackPoints, 15.0);
+
+    ASSERT_EQ (prof.attackZones.size(), 2u);
+    EXPECT_EQ (prof.attackZones[0].minVelocity, 1);
+    EXPECT_EQ (prof.attackZones[0].maxVelocity, 64);
+    EXPECT_EQ (prof.attackZones[1].minVelocity, 65);
+    EXPECT_EQ (prof.attackZones[1].maxVelocity, 127);
+
+    saveVelocityZonesFile (yamlFile, { prof });
+    const auto raw = yamlFile.loadFileAsString().toStdString();
+    EXPECT_NE (raw.find ("attack_points"), std::string::npos);
+    EXPECT_NE (raw.find ("attack_zones"), std::string::npos);
+
+    const auto loaded = loadVelocityZonesFile (yamlFile);
+    ASSERT_EQ (loaded.size(), 1u);
+    EXPECT_EQ (loaded[0], prof);
+
+    tmpDir.deleteRecursively();
+}
+
+TEST (VelocityZoneProber, DisambiguateRampVsZonesSeparatesStepFromTrueRamp)
+{
+    using vstdelayest::measure::VelocityZoneProber::VelocityModelKind;
+    using vstdelayest::measure::VelocityZoneProber::classifyVelocityCurve;
+    using vstdelayest::measure::VelocityZoneProber::disambiguateRampVsZones;
+
+    // 1. Stepped CSS Long-like patch (1-64: ~106 ms, 65-100: ~66 ms, 101-127: ~57 ms)
+    //    with slight noise so coarse 11-point BIC initially picks LinearRamp.
+    {
+        auto trueStep = [] (int v) -> VelocityZonePoint
+        {
+            const double d = (v <= 64) ? 106.0 : ((v <= 100) ? 66.0 : 57.0);
+            return VelocityZonePoint { v, d, true };
+        };
+
+        std::vector<VelocityZonePoint> pts {
+            { 3, 114.0, true }, { 10, 109.0, true }, { 22, 104.0, true }, { 35, 98.0, true },
+            { 48, 93.0, true }, { 60, 88.0, true },  { 72, 70.0, true },  { 85, 66.0, true },
+            { 98, 62.0, true }, { 110, 57.0, true }, { 122, 53.0, true },
+        };
+        const auto coarse = classifyVelocityCurve (pts, 15.0);
+        EXPECT_EQ (coarse.kind, VelocityModelKind::LinearRamp);
+
+        int probeCalls = 0;
+        const auto refined = disambiguateRampVsZones (
+            pts,
+            [&] (int v) { ++probeCalls; return trueStep (v); },
+            15.0);
+
+        EXPECT_GT (probeCalls, 0);
+        EXPECT_LE (probeCalls, 4);
+        EXPECT_EQ (refined.kind, VelocityModelKind::Zones);
+        ASSERT_GE (refined.zones.size(), 2u);
+        EXPECT_EQ (refined.zones[0].minVelocity, 1);
+        EXPECT_EQ (refined.zones[0].maxVelocity, 64);
+    }
+
+    // 2. True continuous linear ramp stays LinearRamp after disambiguation.
+    {
+        auto trueRamp = [] (int v) -> VelocityZonePoint
+        {
+            return VelocityZonePoint { v, 110.0 - 0.4 * static_cast<double> (v), true };
+        };
+
+        std::vector<VelocityZonePoint> pts;
+        for (const int v : { 3, 10, 22, 35, 48, 60, 72, 85, 98, 110, 122 })
+            pts.push_back (trueRamp (v));
+
+        const auto refined = disambiguateRampVsZones (pts, trueRamp, 15.0);
+        EXPECT_EQ (refined.kind, VelocityModelKind::LinearRamp);
+    }
+}

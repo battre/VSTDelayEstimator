@@ -542,30 +542,45 @@ struct OverviewVelLayer
     int         recDelayMs { 0 };
 };
 
+/** Format a velocity label as `v<min>–<max>` when @a zones contains a
+ *  multi-velocity band covering @a vel, otherwise `v<vel>`. */
+std::string formatVelocityLabel (
+    int                                         vel,
+    const std::vector<measure::VelocityZoneBand>* zones)
+{
+    if (zones != nullptr && zones->size() >= 2)
+    {
+        for (const auto& z : *zones)
+        {
+            if (vel >= z.minVelocity && vel <= z.maxVelocity && z.maxVelocity > z.minVelocity)
+                return "v" + std::to_string (z.minVelocity) + "\xe2\x80\x93" + std::to_string (z.maxVelocity);
+        }
+    }
+    return "v" + std::to_string (vel);
+}
+
 /** Collect per-velocity-layer stats for any Legato Transition or velocity-tiered
- *  articulation row (2+ layers), labeling each layer as e.g. `v46 (1–91)` when
+ *  articulation row (2+ layers), labeling each layer as e.g. `v1–64` when
  *  detected velocity-zone bounds are available. */
 std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
-    const ArticulationReportRow&        r,
-    const measure::VelocityZoneProfile* vzProf)
+    const ArticulationReportRow&                  r,
+    const std::vector<measure::VelocityZoneBand>* zones)
 {
     std::vector<OverviewVelLayer> layers;
     const bool isLegatoTransition = (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack);
     if (r.stats.n <= 0 || (! isLegatoTransition && ! r.recommendation.velocityTiered))
         return layers;
 
-    if (vzProf != nullptr && vzProf->zones.size() >= 2)
+    if (zones != nullptr && zones->size() >= 2)
     {
-        for (const auto& z : vzProf->zones)
+        for (const auto& z : *zones)
         {
             std::vector<double> vals;
-            std::set<int>       zoneVels;
             int outCnt = 0;
             for (const auto& obs : r.observations)
             {
                 if (obs.velocity < z.minVelocity || obs.velocity > z.maxVelocity)
                     continue;
-                zoneVels.insert (obs.velocity);
                 if (obs.isOutlier)
                     ++outCnt;
                 else
@@ -577,9 +592,7 @@ std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
             std::string rangeStr = std::to_string (z.minVelocity);
             if (z.maxVelocity != z.minVelocity)
                 rangeStr += "\xe2\x80\x93" + std::to_string (z.maxVelocity);
-            std::string lbl = (zoneVels.size() == 1)
-                                  ? ("v" + std::to_string (*zoneVels.begin()) + " (" + rangeStr + ")")
-                                  : ("v" + rangeStr);
+            std::string lbl = "v" + rangeStr;
             layers.push_back ({ std::move (lbl), st, outCnt,
                                 -static_cast<int> (std::lround (st.median)) });
         }
@@ -1556,11 +1569,20 @@ std::vector<CheatsheetCluster> buildCheatsheetClusters (
                 {
                     delay = it->second;
                 }
+                std::string velLbl = "v" + std::to_string (b.velocity);
+                for (const auto& zc : r.aggregate.zoneComparisons)
+                {
+                    if (zc.velocity == b.velocity && zc.minVelocity > 0 && zc.maxVelocity > zc.minVelocity)
+                    {
+                        velLbl = "v" + std::to_string (zc.minVelocity) + "\xe2\x80\x93" + std::to_string (zc.maxVelocity);
+                        break;
+                    }
+                }
                 std::string lbl = r.name;
                 if (r.type == schemas::ArticulationType::Legato && r.isLegatoAttack)
-                    lbl += " (Attack, v" + std::to_string (b.velocity) + ")";
+                    lbl += " (Attack, " + velLbl + ")";
                 else
-                    lbl += " (v" + std::to_string (b.velocity) + ")";
+                    lbl += " (" + velLbl + ")";
                 entries.push_back (CheatsheetEntry { std::move (lbl), delay, i });
             }
         }
@@ -2176,17 +2198,40 @@ juce::String buildReportHtml (const project::Project&  project,
             vzByName[prof.articulationName] = &prof;
     }
 
-    auto findVelocityZoneProfile = [&] (const ArticulationReportRow& r)
+    auto findRawVelocityZoneProfile = [&] (const ArticulationReportRow& r)
         -> const measure::VelocityZoneProfile*
     {
-        if (r.isLegatoAttack)
-            return nullptr;
         const auto key = measure::sanitiseArticulationKey (r.name);
         if (const auto it = vzByKey.find (key); it != vzByKey.end())
             return it->second;
         if (const auto it = vzByName.find (r.name); it != vzByName.end())
             return it->second;
         return nullptr;
+    };
+
+    auto findVelocityZones = [&] (const ArticulationReportRow& r)
+        -> const std::vector<measure::VelocityZoneBand>*
+    {
+        const auto* prof = findRawVelocityZoneProfile (r);
+        if (prof == nullptr)
+            return nullptr;
+        if (r.isLegatoAttack)
+        {
+            if (prof->attackZones.size() >= 2)
+                return &prof->attackZones;
+            if (prof->zones.size() >= 2)
+                return &prof->zones;
+            return nullptr;
+        }
+        return prof->zones.empty() ? nullptr : &prof->zones;
+    };
+
+    auto findVelocityZoneProfile = [&] (const ArticulationReportRow& r)
+        -> const measure::VelocityZoneProfile*
+    {
+        if (r.isLegatoAttack)
+            return nullptr;
+        return findRawVelocityZoneProfile (r);
     };
 
     auto cc1ZoneProfiles = measure::loadCc1ZonesFile (
@@ -2432,10 +2477,10 @@ juce::String buildReportHtml (const project::Project&  project,
     for (auto& r : rows)
     {
         std::vector<VelocityZoneBound> zBounds;
-        if (const auto* vz = findVelocityZoneProfile (r); vz != nullptr && vz->zones.size() >= 2)
+        if (const auto* zones = findVelocityZones (r); zones != nullptr && zones->size() >= 2)
         {
-            zBounds.reserve (vz->zones.size());
-            for (const auto& band : vz->zones)
+            zBounds.reserve (zones->size());
+            for (const auto& band : *zones)
                 zBounds.push_back ({ band.minVelocity, band.maxVelocity });
         }
         finalizeRow (r, zBounds);
@@ -2669,7 +2714,7 @@ juce::String buildReportHtml (const project::Project&  project,
                 const int d = atk.chosenDelayMs.value_or (atk.recommendation.recommendedTrackDelayMs);
                 html << "<span class=\"" << (atk.chosenDelayMs.has_value() ? "delay-chosen" : "delay-val")
                      << "\">" << escapeHtml (fmtDelay (d)) << "</span>";
-                const auto atkLayers = collectLegatoVelocityLayers (atk, findVelocityZoneProfile (atk));
+                const auto atkLayers = collectLegatoVelocityLayers (atk, findVelocityZones (atk));
                 if (! atkLayers.empty())
                 {
                     html << renderVelocityLinesHtml (atkLayers);
@@ -2688,7 +2733,7 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "</td>\n  <td>";
             if (tr.stats.n > 0)
             {
-                const auto trLayers = collectLegatoVelocityLayers (tr, findVelocityZoneProfile (tr));
+                const auto trLayers = collectLegatoVelocityLayers (tr, findVelocityZones (tr));
                 if (! trLayers.empty())
                 {
                     html << "<span class=\"delay-val\">";
@@ -2802,7 +2847,7 @@ juce::String buildReportHtml (const project::Project&  project,
              << (rrStr.isNotEmpty() ? ("<span class=\"sub\">" + rrStr + "</span>") : juce::String())
              << "</td>\n";
 
-        const auto layers = collectLegatoVelocityLayers (r, findVelocityZoneProfile (r));
+        const auto layers = collectLegatoVelocityLayers (r, findVelocityZones (r));
 
         if (r.stats.n > 0)
         {
@@ -2900,7 +2945,7 @@ juce::String buildReportHtml (const project::Project&  project,
     {
         html << "<h2>Visual Comparison</h2>\n"
              << "<div class=\"panel\">\n"
-             << renderOverviewForestSvg (rows, findVelocityZoneProfile)
+             << renderOverviewForestSvg (rows, findVelocityZones)
              << "</div>\n";
     }
 
@@ -3250,6 +3295,7 @@ juce::String buildReportHtml (const project::Project&  project,
             for (const auto& [c, _] : byCc1)
                 cc1Choices.push_back (c);
 
+        const auto* rowZones = findVelocityZones (r);
         if (isVelStratified || isCc1Stratified)
         {
             html << "<div class=\"vel-filter-bar\" data-vel-drill=\"art-" << i << "\">\n";
@@ -3262,7 +3308,8 @@ juce::String buildReportHtml (const project::Project&  project,
                     const auto st = computeBasicStats (vals);
                     const int velRec = -static_cast<int> (std::lround (st.median));
                     html << "  <button type=\"button\" class=\"pill\" data-vel=\"" << v
-                         << "\">v" << v << " (" << escapeHtml (fmtDelay (velRec)) << ")</button>\n";
+                         << "\">" << escapeHtmlStd (formatVelocityLabel (v, rowZones))
+                         << " (" << escapeHtml (fmtDelay (velRec)) << ")</button>\n";
                 }
             }
             if (isVelStratified && isCc1Stratified)
@@ -3358,7 +3405,8 @@ juce::String buildReportHtml (const project::Project&  project,
                     return "<p class=\"sub\">No cells in this slice.</p>\n";
                 std::vector<std::pair<juce::String, BasicStats>> velGroups;
                 for (const auto& [v, vals] : m)
-                    velGroups.emplace_back ("v" + juce::String (v), computeBasicStats (vals));
+                    velGroups.emplace_back (juce::String::fromUTF8 (formatVelocityLabel (v, rowZones).c_str()),
+                                            computeBasicStats (vals));
                 juce::String out;
                 out << renderGroupedSvg (velGroups, "Delay by velocity")
                     << "<table><thead><tr><th>Velocity</th>"
@@ -3372,7 +3420,7 @@ juce::String buildReportHtml (const project::Project&  project,
                 {
                     const auto st = computeBasicStats (vals);
                     const int rec = -static_cast<int> (std::round (st.median));
-                    out << "<tr><td>" << v << "</td>"
+                    out << "<tr><td>" << escapeHtmlStd (formatVelocityLabel (v, rowZones)) << "</td>"
                         << "<td class=\"num\">" << st.n << "</td>"
                         << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
                         << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"
@@ -3475,8 +3523,27 @@ juce::String buildReportHtml (const project::Project&  project,
         }
 
         // 2b. Velocity-Zone Boundary Probe step-chart (when velocity_zones.yaml has a profile)
-        if (const auto* vzProf = findVelocityZoneProfile (r);
-            vzProf != nullptr && (! vzProf->zones.empty() || ! vzProf->points.empty()))
+        measure::VelocityZoneProfile attackVzScratch;
+        const measure::VelocityZoneProfile* vzProf = nullptr;
+        if (r.isLegatoAttack)
+        {
+            if (const auto* rawProf = findRawVelocityZoneProfile (r);
+                rawProf != nullptr && (! rawProf->attackZones.empty() || ! rawProf->attackPoints.empty()))
+            {
+                attackVzScratch.articulationKey  = rawProf->articulationKey;
+                attackVzScratch.articulationName = rawProf->articulationName;
+                attackVzScratch.probeNote        = rawProf->startNote;
+                attackVzScratch.startNote        = rawProf->startNote;
+                attackVzScratch.points           = rawProf->attackPoints;
+                attackVzScratch.zones            = rawProf->attackZones;
+                vzProf                           = &attackVzScratch;
+            }
+        }
+        else
+        {
+            vzProf = findVelocityZoneProfile (r);
+        }
+        if (vzProf != nullptr && (! vzProf->zones.empty() || ! vzProf->points.empty()))
         {
             const auto stepSvg = renderVelocityZoneStepSvg (*vzProf);
             if (stepSvg.isNotEmpty())

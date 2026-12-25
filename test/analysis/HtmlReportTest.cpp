@@ -529,8 +529,8 @@ TEST (HtmlReport, FallsBackToProjectRootVelocityZonesWhenRunDirHasNone)
     EXPECT_TRUE (html.contains ("Full-Scale Median"));
     EXPECT_TRUE (html.contains ("not representative of the full pitch/interval range"));
     // Legato Summary & Delay Overview show per-line velocity layers with exact velocity-zone bounds:
-    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("<span class=\"vel-line\">v40 (1\xe2\x80\x93" "65): -300 ms</span>")));
-    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("<span class=\"vel-line\">v110 (66\xe2\x80\x93" "127): -140 ms</span>")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("<span class=\"vel-line\">v1\xe2\x80\x93" "65: -300 ms</span>")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("<span class=\"vel-line\">v66\xe2\x80\x93" "127: -140 ms</span>")));
     EXPECT_TRUE (html.contains ("-300 ms"));
     EXPECT_TRUE (html.contains ("-140 ms"));
 }
