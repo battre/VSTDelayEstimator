@@ -520,20 +520,27 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
   <p>
     Click <strong>Export Report…</strong> to write a self-contained
     <code>report.html</code> (inline CSS + SVG charts, print-to-PDF
-    friendly) containing instrument metadata, a one-glance
+    friendly) containing instrument metadata, a header
+    <strong>Suggestions</strong> summary, a one-glance
     <strong>DAW Cheatsheet</strong>, a <strong>paired Legato Summary</strong>
     (Note-1 attack + Note-2 transition side-by-side), live
     <strong>Search / Type / Hide CS</strong> filters, the full delay table
     with <strong>IQR</strong> / within-velocity IQR and <strong>SD</strong>,
     a visual forest comparison chart, suggested track-delay groups, and
-    collapsible per-articulation drilldowns (velocity-stratified pitch,
-    direction, and interval breakdowns when velocity-tiered, indented per-CC1
-    overview sub-rows for CC1-dependent articulations, inline
-    <strong>Velocity-Zone</strong> and <strong>CC1-Zone Step Charts</strong>
-    loaded from <code>&lt;runDir&gt;/velocity_zones.yaml</code> /
-    <code>cc1_zones.yaml</code> or falling back to
-    <code>&lt;project&gt;/</code>, round-robin jitter,
-    and top outliers).
+    collapsible per-articulation drilldowns.  Analysis automatically
+    deduplicates identical repetition groups, filters outliers within
+    homogeneous strata (<code>velocity × interval</code>,
+    <code>velocity × CC1</code>, or <code>velocity</code>), compares velocity
+    zones against the primary zone (excluding distinct portamento zones from
+    the headline with a <code>zone v&lt;min&gt;–&lt;max&gt;</code> badge and
+    pooled reference), and emits per-articulation
+    <strong>Suggestions</strong> (redundant repetitions, distinct/differing
+    velocity zones, candidate detectors, cells to review, velocity-probe
+    mismatches, and interval scaling) alongside a <strong>Velocity zones</strong>
+    card, inline <strong>Velocity-Zone</strong> / <strong>CC1-Zone Step
+    Charts</strong>, velocity- &amp; CC1-stratified breakdowns, adaptive
+    repetition summaries, round-robin attack/transition badges, and
+    stratum-ranked deviations.
   </p>
   <p>
     Click <strong>View cells</strong> (or double-click any row) to open
@@ -610,7 +617,9 @@ vstdelayest-cli run-one &lt;project-dir&gt; [--plan &lt;batch_plan.yaml&gt; --id
 vstdelayest-cli run-batch &lt;batch_plan.yaml&gt; [--max-priority N] [--retry-failed] [--force] \
                           [--timeout-min M] [--only id1,id2] [--dry-run] \
                           [--no-probe] [--cli-bin &lt;path&gt;]
-vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;]</code></pre>
+vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;]
+vstdelayest-cli reanalyze &lt;batch_plan.yaml&gt; [--only id1,id2] [--force] [--out &lt;master_report.html&gt;]
+vstdelayest-cli suggest &lt;batch_plan.yaml&gt; [--only id1,id2] [--apply-safe]</code></pre>
 
   <h3>Declarative plan (<code>batch_plan.yaml</code>)</h3>
   <ul>
@@ -633,19 +642,26 @@ vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;
       <code>articulation_exclude</code> lists, plus
       <code>cc1_off_for_shorts</code> (defaults to <code>true</code>).
     </li>
-    <li><strong>Sampling profiles &amp; probing</strong> — choose a built-in
+    <li><strong>Sampling profiles, adaptive repetitions &amp; probing</strong> — choose a built-in
       profile — <code>sampling_profile: survey</code> (fast first pass: ~3
       notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato
-      intervals), <code>balanced</code> (~5 notes, 3 velocities, max 4 RR
-      repeats, 1 warmup, 2 legato intervals), or <code>full</code> (dense
-      grid with <code>{ 2, 5, 7 }</code> default legato intervals) — or
-      define named custom profiles in top-level <code>profiles:</code>,
+      intervals, adaptive repetitions on), <code>balanced</code> (~5 notes,
+      3 velocities, max 4 RR repeats, 1 warmup, 2 legato intervals, adaptive
+      repetitions on), or <code>full</code> (dense grid with
+      <code>{ 2, 5, 7 }</code> default legato intervals, adaptive repetitions
+      off) — or define named custom profiles in top-level <code>profiles:</code>,
       user-global <code>profiles.yaml</code>, or Capture Sprint's
-      <strong>Edit…</strong> Manage Profiles dialog.  Per-instrument
-      <code>probe_range</code>, <code>probe_round_robins</code>,
+      <strong>Edit…</strong> Manage Profiles dialog.  When
+      <code>adaptive_repetitions</code> is enabled, the pipeline runs an
+      8-burst pilot per articulation and prunes redundant repetitions when all
+      pilot bursts are identical (with automatic 2-rep spot checks every 10th
+      burst that revert on variation).  Per-instrument
+      <code>probe_range</code>, <code>probe_round_robins</code> (including
+      separate attack and overlapping-transition probes for Legato),
       <code>probe_dynamics</code>, and <code>probe_velocity_zones</code>
-      toggles control automatic probing, and <code>run-batch --force</code>
-      re-measures even already-<code>done</code> instruments.
+      (3-pair low/mid/high probing for Legato) toggles control automatic
+      probing, and <code>run-batch --force</code> re-measures even
+      already-<code>done</code> instruments.
     </li>
     <li><strong>Priorities &amp; statuses</strong> — assign
       <code>priority: 1..4</code> to batch by tier (e.g.
@@ -689,9 +705,14 @@ vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;
       direct links to per-instrument <code>report.html</code> files and
       copyable project paths.
     </li>
-    <li><strong>All Measurements</strong> — searchable, sortable table
-      across every library, instrument, plugin, and articulation, with
-      one-click <strong>Export CSV</strong>.
+    <li><strong>Measurement Details &amp; All Measurements</strong> —
+      searchable, sortable cards across every library, instrument, plugin, and
+      articulation, with one-click <strong>Export CSV</strong>.
+      <em>Measurement Details</em> adds full-precision decimals, detector
+      names, status pills, a sortable <strong>Suggestions</strong> count with
+      title tooltips, and triage flags.  <em>Needs Attention</em> also surfaces
+      <code>Warn</code> suggestions at WARN level and <code>Suggest</code>
+      suggestions at FYI level.
     </li>
   </ul>
 

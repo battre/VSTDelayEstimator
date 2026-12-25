@@ -460,3 +460,35 @@ TEST (VelocityZoneProber, AdaptiveClassifierDistinguishesFlatRampAndDiscreteZone
         ASSERT_EQ (m.zones.size(), 3u);
     }
 }
+
+TEST (VelocityZoneProber, PairDelaysMsYamlRoundTrip)
+{
+    const auto tmpDir = juce::File::createTempFile ("vstdelayest_vz_pairdelays");
+    tmpDir.deleteFile();
+    ASSERT_TRUE (tmpDir.createDirectory().wasOk());
+    const auto yamlFile = tmpDir.getChildFile ("velocity_zones.yaml");
+
+    VelocityZoneProfile prof;
+    prof.articulationKey  = "perf_legato";
+    prof.articulationName = "Perf. Legato";
+    prof.startNote        = 70;
+    prof.probeNote        = 72;
+    prof.points = {
+        VelocityZonePoint { 2,  410.0, true, { 395.0, 410.0, 425.0 } },
+        VelocityZonePoint { 83,  68.0, true, {  62.0,  68.0,  74.0 } },
+        VelocityZonePoint { 127, 65.0, true }  // empty pairDelaysMs omitted cleanly
+    };
+    prof.zones = detectVelocityZones (prof.points, 30.0);
+
+    saveVelocityZonesFile (yamlFile, { prof });
+    const auto raw = yamlFile.loadFileAsString().toStdString();
+    EXPECT_NE (raw.find ("pair_delays_ms"), std::string::npos);
+
+    const auto loaded = loadVelocityZonesFile (yamlFile);
+    ASSERT_EQ (loaded.size(), 1u);
+    EXPECT_EQ (loaded[0], prof);
+    EXPECT_EQ (loaded[0].points[0].pairDelaysMs, (std::vector<double> { 395.0, 410.0, 425.0 }));
+    EXPECT_TRUE (loaded[0].points[2].pairDelaysMs.empty());
+
+    tmpDir.deleteRecursively();
+}

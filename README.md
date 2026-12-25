@@ -66,6 +66,7 @@ GUI's **Capture Sprint**:
                             [--no-probe] [--cli-bin <path>]
   vstdelayest-cli report batch_plan.yaml [--out master_report.html]
   vstdelayest-cli reanalyze batch_plan.yaml [--only id1,id2] [--force] [--out master_report.html]
+  vstdelayest-cli suggest batch_plan.yaml [--only id1,id2] [--apply-safe]
   ```
 
 - **Expression map import & sampling profiles** — imports articulations,
@@ -79,17 +80,31 @@ GUI's **Capture Sprint**:
   *Import Expr. Map…* dialog).
 - **Velocity- & CC1-zone probing (`VelocityZoneProber`, `Cc1ZoneProber`)** —
   optionally sweeps 13 velocities (starting at `3` to catch ultra-low `1–5`
-  glissando/portamento zones) for Legato articulations (plus adaptive velocity
-  probing for Short/Sustain), saving `velocity_zones.yaml`. On `Legato` and
-  `Sustain` articulations (unless CC1 is disabled with `-1`) as well as any
-  multi-CC1 sweep, `vstdelayest-cli` also runs an RR-cycle-aligned 3-stage
-  adaptive **CC1-zone probe** (paired-pitch gate → 11-point sweep → BIC model
-  selection → binary-search boundary refinement): discrete zones set `cc1` to
-  the detected zone midpoints, a continuous linear ramp expands a single-CC1
-  default to `[32, 80, 120]`, and flat patches stay untouched (zero extra
-  cells). Detected profiles are saved to `cc1_zones.yaml` and `cc1_layers` in
+  glissando/portamento zones) across 3 pitch pairs (low, mid, and high thirds
+  of the playable range, recording `points[].pair_delays_ms`) for Legato
+  articulations (plus adaptive velocity probing for Short/Sustain), saving
+  `velocity_zones.yaml`. On `Legato` and `Sustain` articulations (unless CC1
+  is disabled with `-1`) as well as any multi-CC1 sweep, `vstdelayest-cli`
+  also runs an RR-cycle-aligned 3-stage adaptive **CC1-zone probe**
+  (paired-pitch gate → 11-point sweep → BIC model selection → binary-search
+  boundary refinement): discrete zones set `cc1` to the detected zone
+  midpoints, a continuous linear ramp expands a single-CC1 default to
+  `[32, 80, 120]`, and flat patches stay untouched (zero extra cells).
+  Detected profiles are saved to `cc1_zones.yaml` and `cc1_layers` in
   `summary.yaml` and rendered as per-CC1 overview sub-rows and inline SVG
   step-charts in `report.html` and `master_report.html`.
+- **Legato-transition round-robin probing & adaptive repetitions** — for
+  Legato articulations, `vstdelayest-cli` runs both the Note-1 attack RR probe
+  (`round_robin`) and a two-note overlapping transition RR probe
+  (`round_robin_transition`), sizing legato repetitions from the transition
+  probe. On `balanced` and `survey` profiles (or whenever
+  `adaptive_repetitions: true`), the measurement pipeline runs an 8-burst
+  pilot per articulation; if all pilot bursts produce identical onsets
+  (`< 0.5 ms` spread), later repetitions are pruned (`status: pruned` in
+  `manifest.yaml`) with automatic 2-rep spot checks every 10th burst that
+  revert to full repetitions if any variation appears. State persists in
+  `<runDir>/adaptive_repetitions.yaml` for crash-safe resumption and is
+  summarized in `summary.yaml` and `report.html`.
 - **Adaptive Legato note-2 hold (`hold_second_ms`)** — configurable on
   `legato.hold_second_ms` (default `2000 ms`, range `500–10000 ms`). During
   CLI probing, `vstdelayest-cli` renders one worst-case legato transition
@@ -97,11 +112,24 @@ GUI's **Capture Sprint**:
   `hold_second_ms = clamp(ceil_100(onset + 800 ms), 1000, 4500)` — cutting
   render time by ~15–25 % on fast/normal legatos while preventing truncation
   on slow portamentos and glissandos.
-- **Upgraded HTML reports (`report.html`)** — self-contained offline reports
-  featuring a one-glance **DAW Cheatsheet** (copyable track-delay table),
-  **paired Legato Summary** (Note-1 attack + Note-2 transition side-by-side),
-  **velocity-stratified drilldowns** for velocity-tiered articulations,
-  velocity-zone step-charts, and live **Search / Type / Hide CS** filters.
+- **Stratified analysis, distinct velocity zones & automated suggestions (`report.html`)** —
+  analysis deduplicates identical repetition groups (`≥ 90 %` identical,
+  `≥ 3` groups) so CIs and outlier lists reflect unique observations, filters
+  outliers within homogeneous strata (`velocity × interval` for Legato,
+  `velocity × CC1` for multi-CC1, or `velocity`), and compares velocity zones
+  against the primary (widest) zone. When a zone behaves like a distinct
+  transition type (e.g., portamento at v1–4), it is excluded from the headline
+  delay (shown with a `zone v<min>–<max>` badge and `(pooled ...)` reference).
+  An automated **Suggestions** engine (rules S1–S7: redundant repetitions,
+  distinct/differing velocity zones, more consistent candidate detectors,
+  disagreement/outlier cells to inspect, velocity-probe mismatches, and
+  interval-scaling portamentos) surfaces findings in `summary.yaml`, per-articulation
+  `report.html` drilldowns, `master_report.html`, and `vstdelayest-cli suggest`
+  (`--apply-safe` applies safe `repetitions: 1` reductions). Self-contained
+  offline `report.html` files also include the one-glance **DAW Cheatsheet**,
+  **paired Legato Summary**, **Velocity zones** table, **velocity- & CC1-stratified
+  drilldowns**, velocity/CC1 step-charts, and live **Search / Type / Hide CS**
+  filters.
 - **Patch loaders** — supports previously saved project patches
   (`saved_patch`, i.e. `plugin.yaml` + `patch.yaml`), Steinberg
   **`.vstpreset`** files (`vstpreset`), Kontakt patches
@@ -126,10 +154,11 @@ GUI's **Capture Sprint**:
   tabs: **All Measurements** (clean, rounded per-instrument delay cards with
   velocity/CC1 zone bounds like `v46 (1–91): -174 ms`, column-header hover
   tooltips, search/filters, and CSV export), **Measurement Details** (full
-  precision, detector names, status, and triage flags), and **Needs
-  Attention** (exception triage with a **Warning level** selector: `WARN &
-  ERROR` by default, `ERROR only`, or `All (incl. FYI)` to include benign
-  low-rate outliers, moderate CIs, and normal acoustic register spreads).
+  precision, detector names, status, sortable **Suggestions** count with title
+  tooltips, and triage flags), and **Needs Attention** (exception triage
+  including `Warn` suggestions at WARN and `Suggest` suggestions at FYI, with
+  a **Warning level** selector: `WARN & ERROR` by default, `ERROR only`, or
+  `All (incl. FYI)`).
 - **Exporting HTML-only reports for sharing (`scripts/export_html_reports.py`)** —
   copies only `master_report.html` and the per-instrument `report.html` files it
   links to from one or more batch directories into a clean output folder,

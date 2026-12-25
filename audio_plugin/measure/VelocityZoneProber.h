@@ -35,9 +35,15 @@ namespace vstdelayest::measure
 /** Single probed (velocity, onset delay) measurement point. */
 struct VelocityZonePoint
 {
-    int    velocity { 0 };
-    double delayMs  { 0.0 };
-    bool   valid    { false };
+    int                 velocity     { 0 };
+    double              delayMs      { 0.0 };
+    bool                valid        { false };
+    std::vector<double> pairDelaysMs;  ///< Optional per-pair delays (WP E 3-pair legato probe)
+
+    VelocityZonePoint() = default;
+    VelocityZonePoint (int v, double d, bool ok, std::vector<double> pd = {})
+        : velocity (v), delayMs (d), valid (ok), pairDelaysMs (std::move (pd))
+    {}
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

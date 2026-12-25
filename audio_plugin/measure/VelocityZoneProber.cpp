@@ -131,6 +131,57 @@ std::pair<int, int> pickProbeNotes (const schemas::Articulation& art,
     return { chosen, chosen };
 }
 
+/** Pick up to 3 (startNote, probeNote) pairs across the low, mid, and high
+ *  thirds of a legato articulation's playable range (WP E), each using a +2 st
+ *  upward step (`startNote = probeNote - 2`) and avoiding excluded keyswitches. */
+std::vector<std::pair<int, int>> pickLegatoProbePairs (
+    const schemas::Articulation& art,
+    const std::set<int>&         excluded)
+{
+    const int lo = std::clamp (std::min (art.range.low, art.range.high), 0, 127);
+    const int hi = std::clamp (std::max (art.range.low, art.range.high), 0, 127);
+    const int span = hi - lo;
+
+    // Targets at 1/6, 3/6 (mid), and 5/6 of the range (centers of low/mid/high thirds).
+    const int targets[3] = {
+        lo + static_cast<int> (std::lround (span * (1.0 / 6.0))),
+        lo + static_cast<int> (std::lround (span * (3.0 / 6.0))),
+        lo + static_cast<int> (std::lround (span * (5.0 / 6.0)))
+    };
+
+    std::vector<std::pair<int, int>> pairs;
+    std::set<int> usedProbes;
+    for (const int target : targets)
+    {
+        const int maxOff = std::max (hi - target, target - lo);
+        for (int off = 0; off <= maxOff; ++off)
+        {
+            const int cands[2] = { target + off, target - off };
+            bool found = false;
+            for (const int probeNote : cands)
+            {
+                const int startNote = probeNote - 2;
+                if (startNote >= lo && probeNote <= hi
+                    && excluded.count (probeNote) == 0
+                    && excluded.count (startNote) == 0
+                    && usedProbes.count (probeNote) == 0)
+                {
+                    pairs.emplace_back (startNote, probeNote);
+                    usedProbes.insert (probeNote);
+                    found = true;
+                    break;
+                }
+            }
+            if (found)
+                break;
+        }
+    }
+
+    if (pairs.empty())
+        pairs.push_back (pickProbeNotes (art, excluded));
+    return pairs;
+}
+
 }  // namespace velocity_zone_detail
 }  // namespace
 
@@ -567,9 +618,21 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
     if (inst == nullptr)
         return profile;
 
-    const auto [startNote, probeNote] = velocity_zone_detail::pickProbeNotes (art, opts.excludedNotes);
-    profile.startNote = startNote;
-    profile.probeNote = probeNote;
+    std::vector<std::pair<int, int>> probePairs;
+    if (art.type == schemas::ArticulationType::Legato)
+    {
+        probePairs = velocity_zone_detail::pickLegatoProbePairs (art, opts.excludedNotes);
+        const auto& midPair = probePairs[probePairs.size() / 2];
+        profile.startNote = midPair.first;
+        profile.probeNote = midPair.second;
+    }
+    else
+    {
+        const auto singlePair = velocity_zone_detail::pickProbeNotes (art, opts.excludedNotes);
+        probePairs.push_back (singlePair);
+        profile.startNote = singlePair.first;
+        profile.probeNote = singlePair.second;
+    }
 
     const int sampleRate = std::max (8'000, opts.sampleRate);
     const int blockSize  = std::max (32, opts.blockSize);
@@ -606,114 +669,129 @@ VelocityZoneProfile probe (hosting::HostedPluginManager& manager,
     auto probeSingleVelocity = [&] (int rawVel) -> VelocityZonePoint
     {
         const int vel = std::clamp (rawVel, 1, 127);
-        std::vector<double> repDelays;
-        repDelays.reserve (static_cast<std::size_t> (repsPerVel));
+        const bool multiPair = (art.type == schemas::ArticulationType::Legato && probePairs.size() >= 2);
+        std::vector<double> pairMedians;
+        pairMedians.reserve (probePairs.size());
 
-        for (int rep = 0; rep < repsPerVel; ++rep)
+        for (const auto& [pairStartNote, pairProbeNote] : probePairs)
         {
             if (isCancelled())
                 break;
 
-            Cell cell;
-            cell.articulationName = art.name;
-            cell.midiNote         = probeNote;
-            cell.velocity         = vel;
-            cell.cc1              = effectiveCc1;
-            cell.cc11             = effectiveCc11;
-            if (art.type == schemas::ArticulationType::Legato)
+            std::vector<double> repDelays;
+            repDelays.reserve (static_cast<std::size_t> (repsPerVel));
+
+            for (int rep = 0; rep < repsPerVel; ++rep)
             {
-                cell.previousNote = startNote;
-                cell.direction    = (probeNote >= startNote)
-                                        ? schemas::LegatoDirection::Up
-                                        : schemas::LegatoDirection::Down;
-            }
+                if (isCancelled())
+                    break;
 
-            StrategyConfig cfg;
-            cfg.articulation = art;
-            cfg.sampleRate   = sampleRate;
-            cfg.pdcSamples   = std::max (0, inst->getLatencySamples());
-
-            const auto strategyOut = strategy->prepare (cell, cfg);
-
-            const bool resetControllers = (cell.cc1 >= 0 && cell.cc11 >= 0);
-            juce::MidiBuffer fullMidi;
-            appendPanic (fullMidi, 0, resetControllers);
-
-            const int ccStart      = velocity_zone_detail::msToSamples (velocity_zone_detail::kPanicSettleMs, sampleRate);
-            appendCellCcs (fullMidi, cell, ccStart);
-
-            const int prefixStart  = ccStart + velocity_zone_detail::msToSamples (velocity_zone_detail::kCcSettleMs, sampleRate);
-            const int measureStart = appendPrefix (fullMidi, art, prefixStart, sampleRate);
-
-            for (const auto m : strategyOut.midi)
-                fullMidi.addEvent (m.getMessage(), m.samplePosition + measureStart);
-
-            const int totalSamples = measureStart + strategyOut.totalSamples;
-            const int lastMidiSample = std::max ({
-                measureStart + strategyOut.measurementNoteOnSample,
-                measureStart + strategyOut.measurementNoteOffSample,
-                fullMidi.isEmpty() ? 0 : fullMidi.getLastEventTime()
-            });
-
-            OfflineRenderer::Options renderOpts;
-            renderOpts.sampleRate             = static_cast<double> (sampleRate);
-            renderOpts.blockSize              = blockSize;
-            renderOpts.numChannels            = 2;
-            renderOpts.earlyStopMinSample     = lastMidiSample + std::max (0, cfg.pdcSamples)
-                                                + velocity_zone_detail::msToSamples (
-                                                      velocity_zone_detail::kEarlyStopMinTailMs, sampleRate);
-            renderOpts.earlyStopThresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
-            renderOpts.earlyStopHoldSamples   = velocity_zone_detail::msToSamples (
-                                                    velocity_zone_detail::kEarlyStopHoldMs, sampleRate);
-
-            const auto fullAudio = OfflineRenderer::render (manager, pluginId, fullMidi, totalSamples, renderOpts);
-
-            // Flush residual reverb tail if render did not early-stop on silence.
-            if (fullAudio.getNumSamples() >= totalSamples)
-            {
-                const int tailCheckSamples = std::min (
-                    fullAudio.getNumSamples(),
-                    velocity_zone_detail::msToSamples (static_cast<int> (velocity_zone_detail::kFlushHoldMs), sampleRate));
-                const int tailCheckStart = std::max (0, fullAudio.getNumSamples() - tailCheckSamples);
-                const float tailDbfs = features::linearToDbfs (
-                    features::rms (fullAudio, tailCheckStart, tailCheckSamples));
-                if (tailDbfs >= velocity_zone_detail::kEarlyStopThresholdDbfs)
+                Cell cell;
+                cell.articulationName = art.name;
+                cell.midiNote         = pairProbeNote;
+                cell.velocity         = vel;
+                cell.cc1              = effectiveCc1;
+                cell.cc11             = effectiveCc11;
+                if (art.type == schemas::ArticulationType::Legato)
                 {
-                    OfflineRenderer::FlushOptions flushOpts;
-                    flushOpts.sampleRate    = static_cast<double> (sampleRate);
-                    flushOpts.blockSize     = blockSize;
-                    flushOpts.numChannels   = 2;
-                    flushOpts.thresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
-                    flushOpts.holdMs        = velocity_zone_detail::kFlushHoldMs;
-                    flushOpts.maxFlushMs    = velocity_zone_detail::kFlushMaxMs;
-                    OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+                    cell.previousNote = pairStartNote;
+                    cell.direction    = (pairProbeNote >= pairStartNote)
+                                            ? schemas::LegatoDirection::Up
+                                            : schemas::LegatoDirection::Down;
+                }
+
+                StrategyConfig cfg;
+                cfg.articulation = art;
+                cfg.sampleRate   = sampleRate;
+                cfg.pdcSamples   = std::max (0, inst->getLatencySamples());
+
+                const auto strategyOut = strategy->prepare (cell, cfg);
+
+                const bool resetControllers = (cell.cc1 >= 0 && cell.cc11 >= 0);
+                juce::MidiBuffer fullMidi;
+                appendPanic (fullMidi, 0, resetControllers);
+
+                const int ccStart      = velocity_zone_detail::msToSamples (velocity_zone_detail::kPanicSettleMs, sampleRate);
+                appendCellCcs (fullMidi, cell, ccStart);
+
+                const int prefixStart  = ccStart + velocity_zone_detail::msToSamples (velocity_zone_detail::kCcSettleMs, sampleRate);
+                const int measureStart = appendPrefix (fullMidi, art, prefixStart, sampleRate);
+
+                for (const auto m : strategyOut.midi)
+                    fullMidi.addEvent (m.getMessage(), m.samplePosition + measureStart);
+
+                const int totalSamples = measureStart + strategyOut.totalSamples;
+                const int lastMidiSample = std::max ({
+                    measureStart + strategyOut.measurementNoteOnSample,
+                    measureStart + strategyOut.measurementNoteOffSample,
+                    fullMidi.isEmpty() ? 0 : fullMidi.getLastEventTime()
+                });
+
+                OfflineRenderer::Options renderOpts;
+                renderOpts.sampleRate             = static_cast<double> (sampleRate);
+                renderOpts.blockSize              = blockSize;
+                renderOpts.numChannels            = 2;
+                renderOpts.earlyStopMinSample     = lastMidiSample + std::max (0, cfg.pdcSamples)
+                                                    + velocity_zone_detail::msToSamples (
+                                                          velocity_zone_detail::kEarlyStopMinTailMs, sampleRate);
+                renderOpts.earlyStopThresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
+                renderOpts.earlyStopHoldSamples   = velocity_zone_detail::msToSamples (
+                                                        velocity_zone_detail::kEarlyStopHoldMs, sampleRate);
+
+                const auto fullAudio = OfflineRenderer::render (manager, pluginId, fullMidi, totalSamples, renderOpts);
+
+                // Flush residual reverb tail if render did not early-stop on silence.
+                if (fullAudio.getNumSamples() >= totalSamples)
+                {
+                    const int tailCheckSamples = std::min (
+                        fullAudio.getNumSamples(),
+                        velocity_zone_detail::msToSamples (static_cast<int> (velocity_zone_detail::kFlushHoldMs), sampleRate));
+                    const int tailCheckStart = std::max (0, fullAudio.getNumSamples() - tailCheckSamples);
+                    const float tailDbfs = features::linearToDbfs (
+                        features::rms (fullAudio, tailCheckStart, tailCheckSamples));
+                    if (tailDbfs >= velocity_zone_detail::kEarlyStopThresholdDbfs)
+                    {
+                        OfflineRenderer::FlushOptions flushOpts;
+                        flushOpts.sampleRate    = static_cast<double> (sampleRate);
+                        flushOpts.blockSize     = blockSize;
+                        flushOpts.numChannels   = 2;
+                        flushOpts.thresholdDbfs = velocity_zone_detail::kEarlyStopThresholdDbfs;
+                        flushOpts.holdMs        = velocity_zone_detail::kFlushHoldMs;
+                        flushOpts.maxFlushMs    = velocity_zone_detail::kFlushMaxMs;
+                        OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+                    }
+                }
+
+                StrategyConfig extractCfg = cfg;
+                extractCfg.pdcSamples     = std::max (0, inst->getLatencySamples());
+
+                const int sliceLen     = fullAudio.getNumSamples() - measureStart;
+                const auto stereoAudio = velocity_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
+                const auto metrics     = strategy->extract (stereoAudio, strategyOut, extractCfg);
+                const auto metricsRead = toMetricsRead (metrics);
+
+                if (! analysis::isSilentCell (metricsRead))
+                {
+                    if (const auto delayMs = analysis::pickPrimaryMetric (art, metricsRead);
+                        delayMs.has_value() && std::isfinite (*delayMs))
+                    {
+                        repDelays.push_back (*delayMs);
+                    }
                 }
             }
 
-            StrategyConfig extractCfg = cfg;
-            extractCfg.pdcSamples     = std::max (0, inst->getLatencySamples());
-
-            const int sliceLen     = fullAudio.getNumSamples() - measureStart;
-            const auto stereoAudio = velocity_zone_detail::sliceMainStereoBus (fullAudio, measureStart, sliceLen);
-            const auto metrics     = strategy->extract (stereoAudio, strategyOut, extractCfg);
-            const auto metricsRead = toMetricsRead (metrics);
-
-            if (! analysis::isSilentCell (metricsRead))
-            {
-                if (const auto delayMs = analysis::pickPrimaryMetric (art, metricsRead);
-                    delayMs.has_value() && std::isfinite (*delayMs))
-                {
-                    repDelays.push_back (*delayMs);
-                }
-            }
+            if (! repDelays.empty())
+                pairMedians.push_back (velocity_zone_detail::computeMedian (repDelays));
         }
 
         VelocityZonePoint pt;
         pt.velocity = vel;
-        if (! repDelays.empty())
+        if (! pairMedians.empty())
         {
-            pt.delayMs = velocity_zone_detail::computeMedian (repDelays);
+            pt.delayMs = velocity_zone_detail::computeMedian (pairMedians);
             pt.valid   = true;
+            if (multiPair)
+                pt.pairDelaysMs = std::move (pairMedians);
         }
         return pt;
     };
@@ -1491,6 +1569,14 @@ Node convert<VelocityZonePoint>::encode (const VelocityZonePoint& rhs)
     node["velocity"] = rhs.velocity;
     node["delay_ms"] = rhs.delayMs;
     node["valid"]    = rhs.valid;
+    if (! rhs.pairDelaysMs.empty())
+    {
+        Node seq (NodeType::Sequence);
+        seq.SetStyle (EmitterStyle::Flow);
+        for (const double d : rhs.pairDelaysMs)
+            seq.push_back (d);
+        node["pair_delays_ms"] = seq;
+    }
     return node;
 }
 
@@ -1502,6 +1588,12 @@ bool convert<VelocityZonePoint>::decode (const Node& node, VelocityZonePoint& rh
     if (node["velocity"]) rhs.velocity = node["velocity"].as<int>();
     if (node["delay_ms"]) rhs.delayMs  = node["delay_ms"].as<double>();
     if (node["valid"])    rhs.valid    = node["valid"].as<bool>();
+    if (const auto pd = node["pair_delays_ms"]; pd && pd.IsSequence())
+    {
+        rhs.pairDelaysMs.reserve (pd.size());
+        for (const auto& item : pd)
+            rhs.pairDelaysMs.push_back (item.as<double>());
+    }
     return true;
 }
 
