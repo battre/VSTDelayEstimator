@@ -1270,7 +1270,9 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
   margin-top: 8px;
 }
 .drill-grid > div { min-width: 0; overflow-x: auto; }
+.drill-grid > div.drill-full { grid-column: 1 / -1; }
 .drill-grid td:first-child { overflow-wrap: anywhere; }
+.drill-grid > div.drill-full td:first-child { overflow-wrap: normal; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .warn-list { margin: 8px 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
 .group-card {
   background: var(--surface-alt);
@@ -3729,7 +3731,7 @@ juce::String buildReportHtml (const project::Project&  project,
         const std::size_t showN = std::min<std::size_t> (5, ranked.size());
         if (showN > 0)
         {
-            html << "<div>\n<h3>Largest Deviations from Median</h3>\n"
+            html << "<div class=\"drill-full\">\n<h3>Largest Deviations from Median</h3>\n"
                  << "<table><thead><tr><th>Cell</th><th>Note</th>"
                  << "<th title=\"Comparable group of notes (same velocity and interval/CC1) that this note is compared against. (Statistical stratum.)\">Group</th>"
                  << "<th class=\"num\" title=\"Typical (median) onset delay of the other comparable notes in this group, excluding outliers. (Within-stratum inlier median.)\">Group median</th>"
