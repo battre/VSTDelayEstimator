@@ -688,7 +688,9 @@ TEST (HtmlReport, RendersVelocityZonesCardAndPrimaryZoneBadge)
     EXPECT_TRUE (html.contains ("zone v40&#8211;127"));
     EXPECT_TRUE (html.contains ("zone-distinct"));
     EXPECT_TRUE (html.contains ("N=20 unique (40 renders)"));
-    EXPECT_TRUE (html.contains ("Stratum median"));
+    EXPECT_TRUE (html.contains ("Typical spread"));
+    EXPECT_TRUE (html.contains ("Group median"));
+    EXPECT_TRUE (html.contains ("Grouped by:"));
     EXPECT_TRUE (html.contains ("<div class=\"suggestions\">"));
     EXPECT_TRUE (html.contains ("sugg-warn"));
     EXPECT_TRUE (html.contains ("sugg-suggest"));

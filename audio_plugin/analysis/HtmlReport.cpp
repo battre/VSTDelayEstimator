@@ -1440,6 +1440,7 @@ details.nested-table > table { border-top: 1px solid var(--border); }
 .vz-boundary { stroke: var(--text-dim); stroke-width: 1.25; stroke-dasharray: 4 3; }
 .vz-boundary-label { fill: var(--gold); font-size: 10px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .vz-point { fill: var(--accent); stroke: var(--surface); stroke-width: 1.2; }
+.stats-strip span[title] { text-decoration: underline dotted var(--text-dim); text-underline-offset: 3px; cursor: help; }
 .suggestions {
   margin: 12px 0;
   padding: 10px 14px;
@@ -3059,17 +3060,17 @@ juce::String buildReportHtml (const project::Project&  project,
         html << "  <span>Median: <strong>" << fmt1 (r.stats.median) << " ms</strong></span>\n"
              << "  <span>Mean: <strong>" << fmt1 (r.stats.mean) << " ms</strong></span>\n"
              << "  <span>SD: <strong>&#177;" << fmt1 (r.stats.sd) << " ms</strong></span>\n"
-             << "  <span>IQR: <strong>" << fmt1 (r.stats.iqr()) << " ms</strong> ("
+             << "  <span title=\"Interquartile range (middle 50% of notes, p25 to p75). Measures typical note-to-note spread while ignoring extreme outliers.\">IQR: <strong>" << fmt1 (r.stats.iqr()) << " ms</strong> ("
              << fmt1 (r.stats.q1) << "&#8211;" << fmt1 (r.stats.q3) << ")</span>\n"
              << "  <span>p10&#8211;p90: <strong>" << fmt1 (r.stats.p10) << "&#8211;"
              << fmt1 (r.stats.p90) << " ms</strong></span>\n"
              << "  <span>Min&#8211;Max: <strong>" << fmt1 (r.stats.minVal) << "&#8211;"
              << fmt1 (r.stats.maxVal) << " ms</strong></span>\n"
-             << "  <span>95% CI: <strong>" << fmt1 (r.aggregate.overallCi95LowMs) << "&#8211;"
+             << "  <span title=\"95% confidence interval for the median onset delay. Narrower means a more precise estimate.\">95% CI: <strong>" << fmt1 (r.aggregate.overallCi95LowMs) << "&#8211;"
              << fmt1 (r.aggregate.overallCi95HighMs) << " ms</strong></span>\n";
         if (r.rrMedianIqrMs.has_value())
         {
-            html << "  <span>RR Jitter (" << r.rrGroupCount << " groups): <strong>IQR "
+            html << "  <span title=\"Timing variation across repeated hits of the exact same note (round-robin variation).\">RR Jitter (" << r.rrGroupCount << " groups): <strong>IQR "
                  << fmt1 (*r.rrMedianIqrMs) << " ms, SD &#177;"
                  << fmt1 (r.rrMedianSdMs.value_or (0.0)) << " ms</strong></span>\n";
         }
@@ -3085,20 +3086,20 @@ juce::String buildReportHtml (const project::Project&  project,
         }
         if (r.aggregate.medianPitchConfidence.has_value())
         {
-            html << "  <span>YIN pitch conf.: <strong>"
+            html << "  <span title=\"How clearly a single pitch could be tracked after the attack (0 = noisy/ensemble, 1 = clean solo pitch). Used to judge pitch-based legato detectors (YIN pitch confidence).\">Pitch clarity (YIN): <strong>"
                  << juce::String::formatted ("%.2f", *r.aggregate.medianPitchConfidence)
                  << "</strong></span>\n";
         }
         if (! r.aggregate.stratificationLabel.empty())
         {
-            html << "  <span>Stratification: <strong>"
+            html << "  <span title=\"How notes are grouped into comparable sets (e.g. same velocity and interval) before checking for outliers, so slow portamentos or wide leaps are not falsely flagged. (Statistical stratification scheme.)\">Grouped by: <strong>"
                  << escapeHtmlStd (r.aggregate.stratificationLabel)
                  << "</strong></span>\n";
         }
         if (r.aggregate.overallOutlierCount > 0 || r.aggregate.pooledOutlierCountForReference > 0)
         {
-            html << "  <span>Outliers: <strong>" << r.aggregate.overallOutlierCount
-                 << "</strong> (stratified; pooled filter: "
+            html << "  <span title=\"Unusual notes excluded from the summary because they sit far from comparable notes in their group. The pooled count shows how many would be flagged if all velocities and intervals were lumped together.\">Outliers: <strong>" << r.aggregate.overallOutlierCount
+                 << "</strong> (within-group; pooled: "
                  << r.aggregate.pooledOutlierCountForReference << ")</span>\n";
         }
         if (! r.isLegatoAttack)
@@ -3186,9 +3187,11 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "<div class=\"zone-card\">\n<h3>Velocity zones</h3>\n"
                  << "<table><thead><tr>"
                  << "<th>Zone</th><th class=\"num\">Velocity</th>"
-                 << "<th class=\"num\">Median</th><th class=\"num\">95% CI</th>"
-                 << "<th class=\"num\" title=\"Median within-stratum MADn (1.4826 x MAD) in milliseconds.\">Within-stratum MADn</th>"
-                 << "<th class=\"num\">Gap to primary</th><th>Status</th>"
+                 << "<th class=\"num\">Median</th>"
+                 << "<th class=\"num\" title=\"95% confidence interval for this zone's median onset delay.\">95% CI</th>"
+                 << "<th class=\"num\" title=\"How much the timing varies from note to note when playing similar notes (same interval/CC1) in this velocity zone. Used to judge whether another zone is truly different or just noisy. (Outlier-resistant spread: median within-stratum MADn, 1.4826 x MAD.)\">Typical spread</th>"
+                 << "<th class=\"num\" title=\"Difference in median onset delay compared to the primary (main playing) velocity zone.\">Gap to primary</th>"
+                 << "<th title=\"Whether this zone behaves like the main zone, differs moderately, or behaves like a distinct articulation (e.g. portamento) and is excluded from the headline delay.\">Status</th>"
                  << "</tr></thead><tbody>\n";
             for (const auto& zc : r.aggregate.zoneComparisons)
             {
@@ -3727,10 +3730,11 @@ juce::String buildReportHtml (const project::Project&  project,
         if (showN > 0)
         {
             html << "<div>\n<h3>Largest Deviations from Median</h3>\n"
-                 << "<table><thead><tr><th>Cell</th><th>Note</th><th>Stratum</th>"
-                 << "<th class=\"num\" title=\"Inlier median of the cell's stratum in milliseconds.\">Stratum median</th>"
+                 << "<table><thead><tr><th>Cell</th><th>Note</th>"
+                 << "<th title=\"Comparable group of notes (same velocity and interval/CC1) that this note is compared against. (Statistical stratum.)\">Group</th>"
+                 << "<th class=\"num\" title=\"Typical (median) onset delay of the other comparable notes in this group, excluding outliers. (Within-stratum inlier median.)\">Group median</th>"
                  << "<th class=\"num\" title=\"Detected onset delay in milliseconds for this individual cell.\">Measured</th>"
-                 << "<th class=\"num\" title=\"Signed difference between this cell's measured onset and its stratum median.\">Delta</th>"
+                 << "<th class=\"num\" title=\"Signed difference between this cell's measured onset and its group median.\">Delta</th>"
                  << "</tr></thead><tbody>\n";
             for (std::size_t k = 0; k < showN; ++k)
             {
