@@ -910,6 +910,9 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         atkSample.cc11 = parsed->cc11;
         atkSample.postAttackPitchConfidence =
             metrics->postAttackPitchConfidence;
+        atkSample.repetition = parsed->repetition;
+        atkSample.cellId = cell.cellId;
+        atkSample.detectorMs = metrics->sustainOnsetByDetector;
         legatoAttackSamplesByKey[parsed->articulationKey].push_back(atkSample);
       }
     }
@@ -927,6 +930,21 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
     sample.cc11 = parsed->cc11;
     sample.postAttackPitchConfidence = metrics->postAttackPitchConfidence;
     sample.timeToSilenceMs = metrics->timeToSilenceMs;
+    sample.repetition = parsed->repetition;
+    sample.cellId = cell.cellId;
+    switch (artIt->second.art.type) {
+      case schemas::ArticulationType::Short:
+        sample.detectorMs = metrics->onsetByDetector;
+        break;
+      case schemas::ArticulationType::Legato:
+        sample.detectorMs = metrics->legatoOnsetByDetector;
+        break;
+      case schemas::ArticulationType::Sustain:
+      case schemas::ArticulationType::Trill:
+      case schemas::ArticulationType::FromPrefix:
+        sample.detectorMs = metrics->sustainOnsetByDetector;
+        break;
+    }
 
     if (metrics->postAttackPitchConfidence.has_value())
       yinConfByKey[parsed->articulationKey].push_back(

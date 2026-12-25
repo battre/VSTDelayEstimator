@@ -93,7 +93,8 @@ struct ParsedCellId
     std::optional<int>         cc1;
     std::optional<int>         cc11;
     std::optional<std::string> direction;        ///< "up" / "down" for legato cells
-    bool                       warmup   { false };
+    int                        repetition { 0 }; ///< parsed from "__r<digits>"
+    bool                       warmup     { false };
 };
 
 /** Parse a `cellId()` string into its structured fields, or std::nullopt if

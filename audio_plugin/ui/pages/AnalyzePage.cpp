@@ -916,6 +916,10 @@ public:
             std::optional<double> manualAnchorMs;
             std::optional<double> postAttackPitchConfidence;
             std::optional<double> timeToSilenceMs;
+            std::string           cellId;
+            std::optional<int>    cellRepetition;
+            std::map<std::string, double> detectorMs;
+            std::map<std::string, double> attackDetectorMs;
             std::string   articulationKey;
             int           velocity { 0 };
             int           cellNote { 0 };
@@ -1420,11 +1424,28 @@ public:
                 const int keyCc1   = parent.input.byCc1  ? parsed->cc1 .value_or (0)      : 0;
                 const int keyCc11  = parent.input.byCc11 ? parsed->cc11.value_or (0)      : 0;
                 result.articulationKey = parsed->articulationKey;
+                result.cellId          = task.cell.cellId;
+                result.cellRepetition  = parsed->repetition;
                 result.velocity        = parsed->velocity;
                 result.cellNote        = parsed->note;
                 result.cellStartNote   = parsed->startNote;
                 result.cellCc1         = parsed->cc1;
                 result.cellCc11        = parsed->cc11;
+                switch (artIt->second.art.type)
+                {
+                    case schemas::ArticulationType::Short:
+                        result.detectorMs = m->onsetByDetector;
+                        break;
+                    case schemas::ArticulationType::Legato:
+                        result.detectorMs = m->legatoOnsetByDetector;
+                        break;
+                    case schemas::ArticulationType::Sustain:
+                    case schemas::ArticulationType::Trill:
+                    case schemas::ArticulationType::FromPrefix:
+                        result.detectorMs = m->sustainOnsetByDetector;
+                        break;
+                }
+                result.attackDetectorMs = m->sustainOnsetByDetector;
                 if (parent.input.byVel)  result.groupVelocity = parsed->velocity;
                 if (parent.input.byCc1
                     && parsed->cc1.has_value())  result.groupCc1  = parsed->cc1;
@@ -1523,6 +1544,9 @@ public:
                 sample.cc11                      = r.cellCc11;
                 sample.postAttackPitchConfidence = r.postAttackPitchConfidence;
                 sample.timeToSilenceMs           = r.timeToSilenceMs;
+                sample.repetition                = r.cellRepetition;
+                sample.cellId                    = r.cellId;
+                sample.detectorMs                = r.detectorMs;
                 g.samples.push_back (sample);
                 if (r.manualAnchorMs.has_value())
                     g.manualAnchorMs.push_back (*r.manualAnchorMs);
@@ -1548,8 +1572,11 @@ public:
                 atkSample.velocity = r.velocity;
                 atkSample.ms       = r.attackMetric;
                 atkSample.midiNote = r.cellStartNote.value_or (r.cellNote);
-                atkSample.cc1      = r.cellCc1;
-                atkSample.cc11     = r.cellCc11;
+                atkSample.cc1        = r.cellCc1;
+                atkSample.cc11       = r.cellCc11;
+                atkSample.repetition = r.cellRepetition;
+                atkSample.cellId     = r.cellId;
+                atkSample.detectorMs = r.attackDetectorMs;
                 ga.samples.push_back (atkSample);
                 if (r.manualAttackAnchorMs.has_value())
                     ga.manualAnchorMs.push_back (*r.manualAttackAnchorMs);

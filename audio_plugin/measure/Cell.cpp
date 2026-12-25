@@ -159,8 +159,9 @@ std::optional<ParsedCellId> parseCellId (const std::string& id)
     // older runs predate the segments and just stay nullopt here so the
     // Analyze tab can still group/split everything that has them while
     // legacy rows fall into a single bucket.
-    p.cc1  = findCellIdInt (id, "__c1_");
-    p.cc11 = findCellIdInt (id, "__c11_");
+    p.cc1        = findCellIdInt (id, "__c1_");
+    p.cc11       = findCellIdInt (id, "__c11_");
+    p.repetition = findCellIdInt (id, "__r").value_or (0);
 
     p.warmup = id.find ("__warmup") != std::string::npos;
     return p;

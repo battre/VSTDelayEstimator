@@ -544,6 +544,22 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
             sample.cc11                      = parsed->cc11;
             sample.postAttackPitchConfidence = metrics->postAttackPitchConfidence;
             sample.timeToSilenceMs           = metrics->timeToSilenceMs;
+            sample.repetition                = parsed->repetition;
+            sample.cellId                    = cell.cellId;
+            switch (artIt->second.art.type)
+            {
+                case schemas::ArticulationType::Short:
+                    sample.detectorMs = metrics->onsetByDetector;
+                    break;
+                case schemas::ArticulationType::Legato:
+                    sample.detectorMs = metrics->legatoOnsetByDetector;
+                    break;
+                case schemas::ArticulationType::Sustain:
+                case schemas::ArticulationType::Trill:
+                case schemas::ArticulationType::FromPrefix:
+                    sample.detectorMs = metrics->sustainOnsetByDetector;
+                    break;
+            }
             samplesByKey[parsed->articulationKey].push_back (sample);
         }
 
@@ -556,6 +572,9 @@ std::vector<BatchArticulationResult> analyzeRunForProject (project::Project& pro
             atkSample.midiNote      = parsed->startNote.value_or (parsed->note);
             atkSample.cc1           = parsed->cc1;
             atkSample.cc11          = parsed->cc11;
+            atkSample.repetition    = parsed->repetition;
+            atkSample.cellId        = cell.cellId;
+            atkSample.detectorMs    = metrics->sustainOnsetByDetector;
             attackSamplesByKey[parsed->articulationKey].push_back (atkSample);
         }
     }

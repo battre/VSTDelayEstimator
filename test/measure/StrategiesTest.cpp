@@ -205,7 +205,13 @@ TEST (Cell, SanitiseCollapsesDoubleAndTrailingUnderscoresAndRoundTripsParseCellI
     EXPECT_EQ (*parsed->cc1,            64);
     ASSERT_TRUE (parsed->cc11.has_value());
     EXPECT_EQ (*parsed->cc11,           120);
+    EXPECT_EQ (parsed->repetition,      1);
     EXPECT_TRUE (parsed->warmup);
+
+    const auto p2 = parseCellId ("x__n60__v80__c1_64__c11_127__r3");
+    ASSERT_TRUE (p2.has_value());
+    EXPECT_EQ (p2->repetition, 3);
+    EXPECT_FALSE (p2->warmup);
 }
 
 TEST (ArticulationExpansion, ClampsOutOfRangeMidiAndSkipsNonPositiveIntervals)

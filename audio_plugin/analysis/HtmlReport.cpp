@@ -59,9 +59,11 @@ struct CellObservation
     std::optional<std::string> direction;
     double                     ms        { 0.0 };
     std::optional<double>      manualAnchorMs;
-    std::optional<double>      pitchConfidence;
-    std::optional<double>      timeToSilenceMs;
-    bool                       isOutlier { false };
+    std::optional<double>         pitchConfidence;
+    std::optional<double>         timeToSilenceMs;
+    std::optional<int>            repetition;
+    std::map<std::string, double> detectorMs;
+    bool                          isOutlier { false };
 };
 
 struct BasicStats
@@ -408,6 +410,9 @@ void finalizeRow (ArticulationReportRow& row)
         s.cc11                      = obs.cc11;
         s.postAttackPitchConfidence = obs.pitchConfidence;
         s.timeToSilenceMs           = obs.timeToSilenceMs;
+        s.repetition                = obs.repetition;
+        s.cellId                    = obs.cellId;
+        s.detectorMs                = obs.detectorMs;
         if (obs.startNote.has_value())
             s.legatoInterval = obs.note - *obs.startNote;
         samples.push_back (s);
@@ -2260,6 +2265,21 @@ juce::String buildReportHtml (const project::Project&  project,
                     obs.manualAnchorMs  = features->manualAnchorMs;
                     obs.pitchConfidence = features->postAttackPitchConfidence;
                     obs.timeToSilenceMs = features->timeToSilenceMs;
+                    obs.repetition      = parsed->repetition;
+                    switch (art.type)
+                    {
+                        case schemas::ArticulationType::Short:
+                            obs.detectorMs = features->onsetByDetector;
+                            break;
+                        case schemas::ArticulationType::Legato:
+                            obs.detectorMs = features->legatoOnsetByDetector;
+                            break;
+                        case schemas::ArticulationType::Sustain:
+                        case schemas::ArticulationType::Trill:
+                        case schemas::ArticulationType::FromPrefix:
+                            obs.detectorMs = features->sustainOnsetByDetector;
+                            break;
+                    }
                     rows[rowIt->second].observations.push_back (std::move (obs));
                     countedCell = true;
                 }
@@ -2282,6 +2302,8 @@ juce::String buildReportHtml (const project::Project&  project,
                         obs.ms              = *atkMs;
                         obs.manualAnchorMs  = features->manualAttackAnchorMs;
                         obs.pitchConfidence = features->postAttackPitchConfidence;
+                        obs.repetition      = parsed->repetition;
+                        obs.detectorMs      = features->sustainOnsetByDetector;
                         rows[atkIt->second].observations.push_back (std::move (obs));
                         countedCell = true;
                     }

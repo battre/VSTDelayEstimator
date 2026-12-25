@@ -16,6 +16,7 @@
  */
 #pragma once
 
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -37,6 +38,9 @@ struct ArticulationSample
     std::optional<int> cc11;            ///< expression (0..127)
     std::optional<double> postAttackPitchConfidence; ///< median post-attack YIN pitch confidence in [0, 1]
     std::optional<double> timeToSilenceMs;           ///< post-note-off release duration in ms
+    std::optional<int>            repetition;        ///< __r index; nullopt if unknown
+    std::string                   cellId;            ///< for diagnostics / report lists
+    std::map<std::string, double> detectorMs;        ///< all detector values of this row's family
 };
 
 /** Diagnostic emitted when a non-velocity axis shows > threshold ms spread
