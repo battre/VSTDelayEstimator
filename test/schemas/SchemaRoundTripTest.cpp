@@ -330,6 +330,28 @@ TEST (InstrumentSummarySchema, RoundTripWithWpAFields)
     vl2.ciLowMs = 63.0; vl2.ciHighMs = 73.0; vl2.iqrMs = 20.0; vl2.nValid = 54;
     vl2.distinctness = "none"; vl2.isPrimary = true;
     leg.velocityLayers = { vl1, vl2 };
+
+    SuggestionSummary sg1;
+    sg1.id             = "reduce_repetitions";
+    sg1.severity       = "suggest";
+    sg1.confidence     = "high";
+    sg1.autoApplicable = true;
+    sg1.title          = "Repetitions are identical \xe2\x80\x94 use 1 repetition";
+    sg1.detail         = "All 216 repetition groups produced identical onsets.";
+    sg1.evidence       = { { "groups", "216" }, { "identical_groups", "216" }, { "repetitions", "4" } };
+    sg1.action         = { { "set.repetitions", "1" } };
+
+    SuggestionSummary sg2;
+    sg2.id             = "review_cells";
+    sg2.severity       = "info";
+    sg2.confidence     = "medium";
+    sg2.autoApplicable = false;
+    sg2.title          = "Review these 2 cells";
+    sg2.detail         = "Detectors disagree.";
+    sg2.cells          = { "perflegato__n95from97_down__v12__c1_20__c11_127__r0",
+                           "perflegato__n55from57_down__v83__c1_80__c11_127__r0" };
+    leg.suggestions = { sg1, sg2 };
+
     sum.articulations.push_back (leg);
 
     const auto yaml = instrumentSummaryToYaml (sum);
@@ -338,6 +360,9 @@ TEST (InstrumentSummarySchema, RoundTripWithWpAFields)
     EXPECT_NE (yaml.find ("unique_n: 216"), std::string::npos);
     EXPECT_NE (yaml.find ("distinctness: distinct"), std::string::npos);
     EXPECT_NE (yaml.find ("primary: true"), std::string::npos);
+    EXPECT_NE (yaml.find ("id: reduce_repetitions"), std::string::npos);
+    EXPECT_NE (yaml.find ("auto_applicable: true"), std::string::npos);
+    EXPECT_NE (yaml.find ("id: review_cells"), std::string::npos);
 
     const auto decoded = instrumentSummaryFromYaml (yaml);
     EXPECT_EQ (decoded, sum);

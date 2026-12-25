@@ -195,6 +195,46 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
         node["stratification"]         = rhs.stratification;
     if (rhs.pooledOutlierCountForReference > 0)
         node["pooled_outliers_reference"] = rhs.pooledOutlierCountForReference;
+    if (! rhs.suggestions.empty())
+    {
+        Node seq (NodeType::Sequence);
+        for (const auto& sg : rhs.suggestions)
+        {
+            Node item (NodeType::Map);
+            item["id"]              = sg.id;
+            item["severity"]        = sg.severity;
+            item["confidence"]      = sg.confidence;
+            item["auto_applicable"] = sg.autoApplicable;
+            item["title"]           = sg.title;
+            item["detail"]          = sg.detail;
+            if (! sg.evidence.empty())
+            {
+                Node ev (NodeType::Map);
+                ev.SetStyle (YAML::EmitterStyle::Flow);
+                for (const auto& [k, v] : sg.evidence)
+                    ev[k] = v;
+                item["evidence"] = ev;
+            }
+            if (! sg.action.empty())
+            {
+                Node act (NodeType::Map);
+                act.SetStyle (YAML::EmitterStyle::Flow);
+                for (const auto& [k, v] : sg.action)
+                    act[k] = v;
+                item["action"] = act;
+            }
+            if (! sg.cells.empty())
+            {
+                Node cs (NodeType::Sequence);
+                cs.SetStyle (YAML::EmitterStyle::Flow);
+                for (const auto& c : sg.cells)
+                    cs.push_back (c);
+                item["cells"] = cs;
+            }
+            seq.push_back (item);
+        }
+        node["suggestions"] = seq;
+    }
     return node;
 }
 
@@ -310,6 +350,41 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
     if (const auto n = present ("identical_repetition_groups")) rhs.identicalRepetitionGroups      = n.as<int>();
     if (const auto n = present ("stratification"))              rhs.stratification                 = n.as<std::string>();
     if (const auto n = present ("pooled_outliers_reference"))   rhs.pooledOutlierCountForReference = n.as<int>();
+    if (const auto sgs = present ("suggestions"))
+    {
+        if (! sgs.IsSequence())
+            return false;
+        rhs.suggestions.reserve (sgs.size());
+        for (const auto& item : sgs)
+        {
+            if (! item.IsMap())
+                return false;
+            vstdelayest::schemas::SuggestionSummary sg;
+            if (auto n = item["id"];              n && ! n.IsNull()) sg.id             = n.as<std::string>();
+            if (auto n = item["severity"];        n && ! n.IsNull()) sg.severity       = n.as<std::string>();
+            if (auto n = item["confidence"];      n && ! n.IsNull()) sg.confidence     = n.as<std::string>();
+            if (auto n = item["auto_applicable"]; n && ! n.IsNull()) sg.autoApplicable = n.as<bool>();
+            if (auto n = item["title"];           n && ! n.IsNull()) sg.title          = n.as<std::string>();
+            if (auto n = item["detail"];          n && ! n.IsNull()) sg.detail         = n.as<std::string>();
+            if (auto ev = item["evidence"]; ev && ev.IsMap())
+            {
+                for (const auto& kv : ev)
+                    sg.evidence.emplace (kv.first.as<std::string>(), kv.second.as<std::string>());
+            }
+            if (auto act = item["action"]; act && act.IsMap())
+            {
+                for (const auto& kv : act)
+                    sg.action.emplace (kv.first.as<std::string>(), kv.second.as<std::string>());
+            }
+            if (auto cs = item["cells"]; cs && cs.IsSequence())
+            {
+                sg.cells.reserve (cs.size());
+                for (const auto& c : cs)
+                    sg.cells.push_back (c.as<std::string>());
+            }
+            rhs.suggestions.push_back (std::move (sg));
+        }
+    }
 
     return true;
 }

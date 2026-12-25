@@ -200,6 +200,7 @@ add_library(vstdelayest_engine STATIC
   audio_plugin/analysis/Thresholds.cpp
   audio_plugin/analysis/Aggregate.cpp
   audio_plugin/analysis/Recommend.cpp
+  audio_plugin/analysis/Suggestions.cpp
   audio_plugin/analysis/HtmlReport.cpp
   audio_plugin/analysis/MasterReport.cpp
   audio_plugin/analysis/CellAnalysis.cpp

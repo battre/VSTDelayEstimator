@@ -38,6 +38,7 @@ enum class CliCommand
     RunBatch,
     Report,
     Reanalyze,
+    Suggest,
     ProbeVelocity,
     Error
 };
@@ -67,6 +68,9 @@ struct CliArgs
 
     // report
     std::string              outPath;
+
+    // suggest
+    bool                     applySafe    { false };
 };
 
 /** Parse argv-style tokens (excluding argv[0]). */
@@ -118,6 +122,14 @@ void printUsage (std::ostream& out);
 [[nodiscard]] int runReanalyze (const CliArgs& args,
                                 std::ostream&  out,
                                 std::ostream&  err);
+
+/** `vstdelayest-cli suggest <batch_plan.yaml> [--only id1,id2] [--apply-safe]`
+ *  Prints suggestions from each instrument's `latest_summary.yaml` and, when
+ *  `--apply-safe` is passed, applies auto-applicable actions (e.g.
+ *  `set.repetitions = 1`) to articulation YAMLs and prints a diff. */
+[[nodiscard]] int runSuggest (const CliArgs& args,
+                              std::ostream&  out,
+                              std::ostream&  err);
 
 /** Top-level CLI dispatcher taking args excluding argv[0]. */
 [[nodiscard]] int runCli (const std::vector<std::string>& args,

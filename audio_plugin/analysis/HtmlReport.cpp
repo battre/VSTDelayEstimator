@@ -32,6 +32,7 @@
 #include "Aggregate.h"
 #include "AnalyzeSession.h"
 #include "Recommend.h"
+#include "Suggestions.h"
 #include "../io/YamlIO.h"
 #include "../measure/Cell.h"
 #include "../measure/Cc1ZoneProber.h"
@@ -137,9 +138,12 @@ struct ArticulationReportRow
     bool                      isLegatoAttack { false };
     schemas::Articulation     art;
     std::string               detectorLabel;
+    std::string               activeDetectorId;
     std::vector<CellObservation> observations;
+    std::vector<ArticulationSample> samples;
     ArticulationAggregate     aggregate;
     Recommendation            recommendation;
+    std::vector<Suggestion>   suggestions;
     BasicStats                stats;          ///< computed over all valid observations (inliers)
     std::optional<int>        chosenDelayMs;
     int                       manualAnchorCount { 0 };
@@ -427,8 +431,13 @@ void finalizeRow (ArticulationReportRow&              row,
     if (row.manualAnchorCount > 0)
         row.manualAnchorMeanMs = manualSum / static_cast<double> (row.manualAnchorCount);
 
-    row.aggregate      = aggregateArticulationSamples (samples, 10.0, zoneBounds);
-    row.recommendation = computeRecommendation (row.aggregate, Thresholds {}, row.type, row.detectorLabel);
+    row.samples        = std::move (samples);
+    row.aggregate      = aggregateArticulationSamples (row.samples, 10.0, zoneBounds);
+    row.recommendation = computeRecommendation (
+        row.aggregate,
+        Thresholds {},
+        row.isLegatoAttack ? schemas::ArticulationType::Sustain : row.type,
+        ! row.activeDetectorId.empty() ? row.activeDetectorId : row.detectorLabel);
 
     // Mark observations flagged as outliers by stratified aggregation.
     using CellGroupKey = std::tuple<int, int, int, int, int>;
@@ -1430,6 +1439,41 @@ details.nested-table > table { border-top: 1px solid var(--border); }
 .vz-boundary { stroke: var(--text-dim); stroke-width: 1.25; stroke-dasharray: 4 3; }
 .vz-boundary-label { fill: var(--gold); font-size: 10px; font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .vz-point { fill: var(--accent); stroke: var(--surface); stroke-width: 1.2; }
+.suggestions {
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+.suggestions h3 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-dim); }
+.suggestions > ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.suggestions > ul > li { padding: 8px 10px; border-radius: 5px; border-left: 3px solid var(--border); background: var(--surface); font-size: 13px; }
+.suggestions > ul > li.sugg-warn { border-left-color: #e85d5d; background: rgba(232, 93, 93, 0.09); }
+.suggestions > ul > li.sugg-suggest { border-left-color: var(--gold); background: rgba(245, 185, 66, 0.09); }
+.suggestions > ul > li.sugg-info { border-left-color: var(--accent); background: rgba(90, 169, 255, 0.07); }
+.sugg-title { font-weight: 700; color: var(--text); }
+.sugg-detail { display: block; color: var(--text-dim); margin-top: 3px; font-size: 12.5px; }
+.badge-auto { background: rgba(56, 193, 114, 0.18); color: #6ee7a0; margin-left: 6px; }
+.sugg-cells { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--text-dim); }
+.sugg-cells li { margin: 2px 0; }
+.sugg-cells code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); font-size: 11.5px; }
+.sugg-summary {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin-bottom: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  align-items: center;
+  font-size: 12.5px;
+}
+.sugg-summary-label { font-weight: 700; color: var(--text-dim); text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
+.sugg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--border); }
+.sugg-chip a { color: var(--accent); text-decoration: none; font-weight: 600; }
+.sugg-chip a:hover { text-decoration: underline; }
 .report-footer {
   margin-top: 32px;
   padding-top: 14px;
@@ -2202,6 +2246,11 @@ juce::String buildReportHtml (const project::Project&  project,
             atkRow.isLegatoAttack = true;
             atkRow.art            = art;
             atkRow.chosenDelayMs  = art.chosenAttackDelayMs;
+            atkRow.activeDetectorId = ! opts.sustainDetectorOverride.empty()
+                                          ? opts.sustainDetectorOverride
+                                          : (art.sustainOnset.has_value() && ! art.sustainOnset->kind.empty()
+                                                 ? art.sustainOnset->kind
+                                                 : std::string (schemas::kDefaultSustainOnsetDetector));
             atkRow.detectorLabel  = formatSustainDetector (
                 art.sustainOnset.value_or (schemas::SustainOnsetConfig {}),
                 opts.sustainDetectorOverride);
@@ -2216,6 +2265,11 @@ juce::String buildReportHtml (const project::Project&  project,
             trRow.isLegatoAttack = false;
             trRow.art            = art;
             trRow.chosenDelayMs  = art.chosenTrackDelayMs;
+            trRow.activeDetectorId = ! opts.legatoDetectorOverride.empty()
+                                         ? opts.legatoDetectorOverride
+                                         : (art.legatoOnset.has_value() && ! art.legatoOnset->kind.empty()
+                                                ? art.legatoOnset->kind
+                                                : std::string (schemas::kDefaultLegatoOnsetDetector));
             trRow.detectorLabel  = formatLegatoDetector (
                 art.legatoOnset.value_or (schemas::LegatoOnsetConfig {}),
                 opts.legatoDetectorOverride);
@@ -2232,6 +2286,11 @@ juce::String buildReportHtml (const project::Project&  project,
             if (art.type == schemas::ArticulationType::Short)
             {
                 r.typeLabel     = "Short";
+                r.activeDetectorId = ! opts.shortDetectorOverride.empty()
+                                         ? opts.shortDetectorOverride
+                                         : (art.shortOnset.has_value() && ! art.shortOnset->kind.empty()
+                                                ? art.shortOnset->kind
+                                                : std::string (schemas::kDefaultShortOnsetDetector));
                 r.detectorLabel = formatShortDetector (
                     art.shortOnset.value_or (schemas::ShortOnsetConfig {}),
                     opts.shortDetectorOverride);
@@ -2241,6 +2300,11 @@ juce::String buildReportHtml (const project::Project&  project,
                 r.typeLabel     = (art.type == schemas::ArticulationType::Trill)
                                       ? "Trill (2 notes)"
                                       : "Sustain";
+                r.activeDetectorId = ! opts.sustainDetectorOverride.empty()
+                                         ? opts.sustainDetectorOverride
+                                         : (art.sustainOnset.has_value() && ! art.sustainOnset->kind.empty()
+                                                ? art.sustainOnset->kind
+                                                : std::string (schemas::kDefaultSustainOnsetDetector));
                 r.detectorLabel = formatSustainDetector (
                     art.sustainOnset.value_or (schemas::SustainOnsetConfig {}),
                     opts.sustainDetectorOverride);
@@ -2377,6 +2441,40 @@ juce::String buildReportHtml (const project::Project&  project,
             ++auditionedCnt;
     }
 
+    // Second pass: compute WP B suggestions per row (so legato transition rows
+    // can consult their sibling attack row's identical repetition share).
+    const int projDefaultReps = project.data().measurementDefaults.repetitions;
+    for (auto& r : rows)
+    {
+        if (r.aggregate.totalN <= 0)
+            continue;
+        SuggestionInput sin;
+        sin.art                    = &r.art;
+        sin.isLegatoAttackRow      = r.isLegatoAttack;
+        sin.activeDetector         = r.activeDetectorId;
+        sin.samples                = &r.samples;
+        sin.agg                    = &r.aggregate;
+        sin.rec                    = &r.recommendation;
+        sin.velocityProbe          = findVelocityZoneProfile (r);
+        sin.medianPitchConfidence  = r.aggregate.medianPitchConfidence;
+        sin.defaultRepetitions     = projDefaultReps;
+        if (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack)
+        {
+            const auto key = measure::sanitiseArticulationKey (r.name);
+            if (const auto atkIt = keyToAttackRow.find (key); atkIt != keyToAttackRow.end())
+            {
+                const auto& atkAgg = rows[atkIt->second].aggregate;
+                if (atkAgg.repetitionGroupCount > 0)
+                {
+                    sin.attackRowIdenticalShare =
+                        static_cast<double> (atkAgg.identicalRepetitionGroups)
+                        / static_cast<double> (atkAgg.repetitionGroupCount);
+                }
+            }
+        }
+        r.suggestions = computeSuggestions (sin);
+    }
+
     if (outRowCount != nullptr)
         *outRowCount = rowsWithData;
     if (outCellCount != nullptr)
@@ -2437,6 +2535,43 @@ juce::String buildReportHtml (const project::Project&  project,
              << escapeHtmlStd (ts) << "</div></div>\n";
     }
     html << "</div>\n";
+
+    // Report header: Suggestions summary (count per suggestion id linking to #art-N)
+    {
+        std::map<std::string, std::vector<std::size_t>> suggRowsById;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+        {
+            std::set<std::string> seenInRow;
+            for (const auto& sg : rows[i].suggestions)
+            {
+                if (seenInRow.insert (sg.id).second)
+                    suggRowsById[sg.id].push_back (i);
+            }
+        }
+        if (! suggRowsById.empty())
+        {
+            html << "<div class=\"sugg-summary\">\n"
+                 << "  <span class=\"sugg-summary-label\">Suggestions</span>\n";
+            for (const auto& [sid, rowIdxs] : suggRowsById)
+            {
+                html << "  <span class=\"sugg-chip\"><strong>" << escapeHtmlStd (sid)
+                     << "</strong> (" << rowIdxs.size() << "): ";
+                for (std::size_t k = 0; k < rowIdxs.size(); ++k)
+                {
+                    if (k > 0) html << ", ";
+                    const auto ri = rowIdxs[k];
+                    html << "<a href=\"#art-" << ri << "\">"
+                         << escapeHtmlStd (rows[ri].name)
+                         << (rows[ri].type == schemas::ArticulationType::Legato
+                                 ? (rows[ri].isLegatoAttack ? " (Atk)" : " (Trans)")
+                                 : "")
+                         << "</a>";
+                }
+                html << "</span>\n";
+            }
+            html << "</div>\n";
+        }
+    }
 
     // Build DAW Track Delay Cheatsheet clusters (±10 ms around group median)
     const auto cheatsheetClusters = buildCheatsheetClusters (rows);
@@ -2584,8 +2719,11 @@ juce::String buildReportHtml (const project::Project&  project,
     auto rowIsFlagged = [] (const ArticulationReportRow& r) -> bool
     {
         const bool wideNonTiered = (! r.recommendation.velocityTiered && r.stats.n > 0 && r.stats.iqr() > 35.0);
+        const bool hasWarnSugg = std::any_of (
+            r.suggestions.begin(), r.suggestions.end(),
+            [] (const Suggestion& s) { return s.severity == SuggestionSeverity::Warn; });
         return wideNonTiered || r.recommendation.octaveDivergenceDetected
-               || r.aggregate.hasDistinctZone || ! r.recommendation.warnings.empty();
+               || r.aggregate.hasDistinctZone || hasWarnSugg || ! r.recommendation.warnings.empty();
     };
 
     // Executive overview table + interactive filter bar
@@ -2931,6 +3069,52 @@ juce::String buildReportHtml (const project::Project&  project,
                  << r.aggregate.pooledOutlierCountForReference << ")</span>\n";
         }
         html << "</div>\n";
+
+        if (! r.suggestions.empty())
+        {
+            html << "<div class=\"suggestions\">\n<h3>Suggestions</h3>\n<ul>\n";
+            for (const auto& sg : r.suggestions)
+            {
+                const char* cls = "sugg-info";
+                if (sg.severity == SuggestionSeverity::Warn)
+                    cls = "sugg-warn";
+                else if (sg.severity == SuggestionSeverity::Suggest)
+                    cls = "sugg-suggest";
+
+                html << "  <li class=\"" << cls << "\">"
+                     << "<span class=\"sugg-title\">" << escapeHtmlStd (sg.title) << "</span>";
+                if (sg.autoApplicable)
+                    html << "<span class=\"badge badge-auto\">auto-applicable</span>";
+                html << "<span class=\"sugg-detail\">" << escapeHtmlStd (sg.detail) << "</span>";
+
+                if (! sg.cellIds.empty())
+                {
+                    html << "<ul class=\"sugg-cells\">\n";
+                    for (const auto& cid : sg.cellIds)
+                    {
+                        html << "    <li>";
+                        if (const auto parsed = measure::parseCellId (cid); parsed.has_value())
+                        {
+                            if (parsed->startNote.has_value())
+                                html << escapeHtml (noteName (*parsed->startNote)) << "&#8594;";
+                            html << escapeHtml (noteName (parsed->note))
+                                 << " &#183; v" << parsed->velocity;
+                            if (parsed->cc1.has_value() && *parsed->cc1 >= 0)
+                                html << " &#183; CC1=" << *parsed->cc1;
+                            html << " &#8212; ";
+                        }
+                        html << "<code>" << escapeHtmlStd (cid) << "</code>";
+                        if (const auto evIt = sg.evidence.find (cid); evIt != sg.evidence.end())
+                            html << " <span class=\"sub\" style=\"display:inline\">("
+                                 << escapeHtmlStd (evIt->second) << ")</span>";
+                        html << "</li>\n";
+                    }
+                    html << "  </ul>";
+                }
+                html << "</li>\n";
+            }
+            html << "</ul>\n</div>\n";
+        }
 
         if (! r.recommendation.warnings.empty())
         {

@@ -71,6 +71,17 @@ struct MasterCc1Layer
     int    nValid                  { 0 };
 };
 
+/** Per-suggestion summary carried on a MasterArticulationRow. */
+struct MasterSuggestion
+{
+    std::string id;
+    std::string severity;    ///< "info" | "suggest" | "warn"
+    std::string confidence;  ///< "low" | "medium" | "high"
+    bool        autoApplicable { false };
+    std::string title;
+    std::string detail;
+};
+
 /** Per-articulation row in the Master Studio Dashboard. */
 struct MasterArticulationRow
 {
@@ -91,9 +102,10 @@ struct MasterArticulationRow
     int                              nTotal                  { 0 };
     double                   upDownSpreadMs          { 0.0 };
     double                   meanYinConfidence       { 0.0 };
-    int                      rrCount                 { 0 };
-    std::vector<std::string> warnings;
-    std::vector<TriageFlag>  flags;
+    int                           rrCount                 { 0 };
+    std::vector<std::string>      warnings;
+    std::vector<MasterSuggestion> suggestions;
+    std::vector<TriageFlag>       flags;
 
     [[nodiscard]] bool hasFlags() const noexcept
     {

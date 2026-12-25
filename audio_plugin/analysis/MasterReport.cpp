@@ -161,6 +161,18 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
     row.meanYinConfidence       = s.meanYinConfidence.value_or (0.0);
     row.rrCount                 = s.rrCount;
     row.warnings                = s.warnings;
+    row.suggestions.reserve (s.suggestions.size());
+    for (const auto& sg : s.suggestions)
+    {
+        MasterSuggestion ms;
+        ms.id             = sg.id;
+        ms.severity       = sg.severity;
+        ms.confidence     = sg.confidence;
+        ms.autoApplicable = sg.autoApplicable;
+        ms.title          = sg.title;
+        ms.detail         = sg.detail;
+        row.suggestions.push_back (std::move (ms));
+    }
     return row;
 }
 
@@ -433,6 +445,19 @@ std::string buildReportJson (const MasterReportData& data, const juce::File& out
             js << "\"upDownSpreadMs\":" << jsonNumber (a.upDownSpreadMs) << ",";
             js << "\"meanYinConfidence\":" << jsonNumber (a.meanYinConfidence) << ",";
             js << "\"rrCount\":" << a.rrCount << ",";
+            js << "\"suggestions\":[";
+            for (std::size_t si = 0; si < a.suggestions.size(); ++si)
+            {
+                const auto& sg = a.suggestions[si];
+                if (si > 0) js << ",";
+                js << "{\"id\":" << escapeJsonString (sg.id)
+                   << ",\"severity\":" << escapeJsonString (sg.severity)
+                   << ",\"confidence\":" << escapeJsonString (sg.confidence)
+                   << ",\"autoApplicable\":" << (sg.autoApplicable ? "true" : "false")
+                   << ",\"title\":" << escapeJsonString (sg.title)
+                   << ",\"detail\":" << escapeJsonString (sg.detail) << "}";
+            }
+            js << "],";
             js << "\"hasFlags\":" << (a.hasFlags() ? "true" : "false") << ",";
             js << "\"hasErrors\":" << (a.hasErrors() ? "true" : "false") << ",";
             js << "\"flags\":[";
@@ -1008,6 +1033,8 @@ const char* renderScript()
           isPlaceholder: false,
           nValid: a.nValid,
           nTotal: a.nTotal,
+          suggestions: a.suggestions || [],
+          suggestionCount: (a.suggestions || []).length,
           flags: combinedFlags,
           hasFlags: combinedFlags.some(function(f) { return f.severity === 'error' || f.severity === 'warning'; }),
           hasErrors: hasErr
@@ -1042,6 +1069,8 @@ const char* renderScript()
         isPlaceholder: true,
         nValid: 0,
         nTotal: 0,
+        suggestions: [],
+        suggestionCount: 0,
         flags: flags,
         hasFlags: flags.some(function(f) { return f.severity === 'error' || f.severity === 'warning'; }),
         hasErrors: hasErr
@@ -1204,6 +1233,7 @@ const char* renderScript()
         thSortable('ciWidthMs', '95% CI', 'num', '95% bootstrap confidence interval for the median onset delay. Narrower intervals indicate higher statistical precision.') +
         thSortable('iqrMs', 'IQR', 'num', 'Interquartile range (p75 minus p25) of valid inlier onsets. Measures typical note-to-note timing spread while ignoring extreme outliers.') +
         thSortable('nValid', 'Valid', 'num', 'Valid inlier cells out of total measured cells (valid / total) after filtering silent or outlier takes.') +
+        thSortable('suggestionCount', 'Suggestions', 'num details-only', 'Automated suggestions generated for this articulation (hover count for titles).') +
         thSortable('flags', 'Triage', 'details-only', 'Automated QA warnings (e.g. wide CI, high IQR, low valid rate, or pitch/direction spread) that may warrant inspection.') +
         '</tr></thead><tbody>');
 
@@ -1278,6 +1308,12 @@ const char* renderScript()
         const iqrCellHtml = r.iqrMs != null
           ? (fmtNum(r.iqrMs, digits) + ' ms' + velIqrHtml)
           : '—';
+        const suggTip = (r.suggestions && r.suggestions.length > 0)
+          ? r.suggestions.map(function(sg) { return sg.title; }).join('\n')
+          : '';
+        const suggCellHtml = (r.suggestionCount > 0)
+          ? ('<span class="pill pill-info" title="' + escHtml(suggTip) + '">' + r.suggestionCount + '</span>')
+          : '—';
         parts.push('<tr>' +
           '<td><strong>' + escHtml(r.articulation) + '</strong>'
             + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
@@ -1291,6 +1327,7 @@ const char* renderScript()
           '<td class="num">' + escHtml(ciStr) + velCiHtml + '</td>' +
           '<td class="num">' + iqrCellHtml + '</td>' +
           '<td class="num">' + (r.nTotal > 0 ? (r.nValid + '/' + r.nTotal) : '—') + velValidHtml + '</td>' +
+          '<td class="num details-only">' + suggCellHtml + '</td>' +
           '<td class="triage-col details-only">' + triageHtml + '</td>' +
           '</tr>');
       });
@@ -1575,6 +1612,27 @@ void evaluateMasterReport (MasterReportData&       data,
                         classifyDetectorWarningSeverity (w),
                         "detector_warning",
                         w
+                    });
+                }
+            }
+
+            // WP B: promote Warn suggestions to WARN and Suggest suggestions to FYI.
+            for (const auto& sg : art.suggestions)
+            {
+                if (sg.severity == "warn")
+                {
+                    art.flags.push_back (TriageFlag {
+                        "warning",
+                        "suggestion_" + sg.id,
+                        sg.title
+                    });
+                }
+                else if (sg.severity == "suggest")
+                {
+                    art.flags.push_back (TriageFlag {
+                        "info",
+                        "suggestion_" + sg.id,
+                        sg.title
                     });
                 }
             }

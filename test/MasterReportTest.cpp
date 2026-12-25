@@ -817,4 +817,42 @@ TEST (MasterReportHtml, RendersBothVelocityAndCc1LayersWhenBothPresent)
     EXPECT_TRUE (html.contains ("velDelaysHtml += '<span class=\"sub\">' + r.cc1Layers.map"));
 }
 
+TEST (MasterReportHtml, RendersSuggestionsColumnAndTriageFlags)
+{
+    MasterReportData data;
+    MasterInstrumentRow inst;
+    inst.id         = "sinph_vln1";
+    inst.library    = "Sinphonica";
+    inst.instrument = "Violins I";
+    inst.status     = "done";
+
+    MasterArticulationRow leg = makeCleanArt ("Perf Legato", "Legato Transition");
+    leg.suggestions = {
+        MasterSuggestion { "distinct_velocity_zone", "warn", "high", false,
+                           "Velocity 1\xe2\x80\x93" "4 behaves like a different articulation",
+                           "Transitions at v2 take 439 ms." },
+        MasterSuggestion { "reduce_repetitions", "suggest", "high", true,
+                           "Repetitions are identical \xe2\x80\x94 use 1 repetition",
+                           "All 216 groups identical." },
+        MasterSuggestion { "review_cells", "info", "medium", false,
+                           "Review these 5 cells",
+                           "Detectors disagree." }
+    };
+    inst.articulations.push_back (leg);
+    data.instruments.push_back (inst);
+
+    evaluateMasterReport (data);
+    ASSERT_EQ (data.instruments[0].articulations.size(), 1u);
+    const auto& flags = data.instruments[0].articulations[0].flags;
+    EXPECT_TRUE  (hasFlagCode (flags, "suggestion_distinct_velocity_zone", "warning"));
+    EXPECT_TRUE  (hasFlagCode (flags, "suggestion_reduce_repetitions", "info"));
+    EXPECT_FALSE (hasFlagCode (flags, "suggestion_review_cells"));
+    EXPECT_EQ (data.flaggedArticulations, 1);
+
+    const juce::String html = generateMasterReportHtml (data);
+    EXPECT_TRUE (html.contains ("\"suggestions\":["));
+    EXPECT_TRUE (html.contains ("suggestionCount"));
+    EXPECT_TRUE (html.contains ("distinct_velocity_zone"));
+}
+
 }  // namespace

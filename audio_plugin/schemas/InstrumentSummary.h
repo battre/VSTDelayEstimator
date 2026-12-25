@@ -63,13 +63,28 @@ struct Cc1LayerSummary
     double ciHighMs                { 0.0 };
     double      iqrMs                   { 0.0 };
     int         nValid                  { 0 };
-    std::string distinctness;           ///< "" | "none" | "differs" | "distinct"
-    bool        isPrimary               { false };
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"
     friend bool operator== (const Cc1LayerSummary&, const Cc1LayerSummary&) = default;
 #pragma clang diagnostic pop
+};
+
+/** Plain serialisable mirror of `analysis::Suggestion` for `summary.yaml`
+ *  so the schemas layer does not depend on the analysis layer. */
+struct SuggestionSummary
+{
+    std::string                        id;
+    std::string                        severity;       ///< "info" | "suggest" | "warn"
+    std::string                        confidence;     ///< "low" | "medium" | "high"
+    bool                               autoApplicable { false };
+    std::string                        title;
+    std::string                        detail;
+    std::map<std::string, std::string> evidence;
+    std::map<std::string, std::string> action;
+    std::vector<std::string>           cells;
+
+    friend bool operator== (const SuggestionSummary&, const SuggestionSummary&) = default;
 };
 
 /** Per-articulation machine-readable summary emitted at the end of `run-one`
@@ -108,6 +123,9 @@ struct ArticulationSummary
     int                               identicalRepetitionGroups      { 0 };
     std::string                       stratification;
     int                               pooledOutlierCountForReference { 0 };
+
+    // WP B: actionable per-articulation suggestions
+    std::vector<SuggestionSummary>    suggestions;
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wfloat-equal"

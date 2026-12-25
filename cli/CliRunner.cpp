@@ -44,6 +44,7 @@
 #include "../audio_plugin/analysis/HtmlReport.h"
 #include "../audio_plugin/analysis/MasterReport.h"
 #include "../audio_plugin/analysis/Recommend.h"
+#include "../audio_plugin/analysis/Suggestions.h"
 #include "../audio_plugin/check/RoundRobinCheck.h"
 #include "../audio_plugin/hosting/HostedPluginManager.h"
 #include "../audio_plugin/hosting/KontaktNkiLoader.h"
@@ -736,6 +737,43 @@ CliArgs parseCliArgs(const std::vector<std::string> &args) {
     return parsed;
   }
 
+  if (cmd == "suggest") {
+    parsed.command = CliCommand::Suggest;
+    if (args.size() < 2) {
+      parsed.command = CliCommand::Error;
+      parsed.errorMessage =
+          "Usage: vstdelayest-cli suggest <batch_plan.yaml> [--only id1,id2] "
+          "[--apply-safe]";
+      return parsed;
+    }
+    parsed.planPath = args[1];
+
+    for (std::size_t i = 2; i < args.size(); ++i) {
+      const auto &flag = args[i];
+      if (flag == "--apply-safe") {
+        parsed.applySafe = true;
+      } else if (flag == "--only") {
+        if (i + 1 >= args.size()) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage =
+              "--only requires a comma-separated list of instrument ids";
+          return parsed;
+        }
+        parsed.onlyIds = splitCommaList(args[++i]);
+        if (parsed.onlyIds.empty()) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--only list must not be empty";
+          return parsed;
+        }
+      } else {
+        parsed.command = CliCommand::Error;
+        parsed.errorMessage = "Unknown suggest option: " + flag;
+        return parsed;
+      }
+    }
+    return parsed;
+  }
+
   if (cmd == "probe-velocity") {
     parsed.command = CliCommand::ProbeVelocity;
     if (args.size() < 2) {
@@ -792,7 +830,9 @@ void printUsage(std::ostream &out) {
       << "  vstdelayest-cli report <batch_plan.yaml> [--out "
          "<master_report.html>]\n"
       << "  vstdelayest-cli reanalyze <batch_plan.yaml> [--only id1,id2] "
-         "[--force] [--out <master_report.html>]\n";
+         "[--force] [--out <master_report.html>]\n"
+      << "  vstdelayest-cli suggest <batch_plan.yaml> [--only id1,id2] "
+         "[--apply-safe]\n";
 }
 
 juce::File resolveProjectDir(const schemas::BatchPlan &plan,
@@ -954,9 +994,12 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
   }
 
   // Load velocity_zones.yaml (runDir first, falling back to project root) so
-  // velocity-tiered summary layers carry their detected MIDI [min, max] bounds.
+  // velocity-tiered summary layers carry their detected MIDI [min, max] bounds
+  // and suggestions can inspect probe profiles (S6).
   std::unordered_map<std::string, std::vector<measure::VelocityZoneBand>>
       zonesByKey;
+  std::unordered_map<std::string, measure::VelocityZoneProfile>
+      velocityProfileByKey;
   {
     auto vzFile = runDir.getChildFile("velocity_zones.yaml");
     if (!vzFile.existsAsFile())
@@ -965,6 +1008,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       for (const auto &prof : measure::loadVelocityZonesFile(vzFile)) {
         if (prof.zones.size() >= 2)
           zonesByKey[prof.articulationKey] = prof.zones;
+        if (!prof.articulationKey.empty())
+          velocityProfileByKey[prof.articulationKey] = prof;
       }
     }
   }
@@ -1118,9 +1163,32 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         dst.pooledOutlierCountForReference = agg.pooledOutlierCountForReference;
       };
 
+  auto convertSuggestions = [](const std::vector<analysis::Suggestion> &src)
+      -> std::vector<schemas::SuggestionSummary> {
+    std::vector<schemas::SuggestionSummary> out;
+    out.reserve(src.size());
+    for (const auto &s : src) {
+      schemas::SuggestionSummary ss;
+      ss.id = s.id;
+      ss.severity = analysis::toString(s.severity);
+      ss.confidence = analysis::toString(s.confidence);
+      ss.autoApplicable = s.autoApplicable;
+      ss.title = s.title;
+      ss.detail = s.detail;
+      ss.evidence = s.evidence;
+      ss.action = s.action;
+      ss.cells = s.cellIds;
+      out.push_back(std::move(ss));
+    }
+    return out;
+  };
+
+  const int projDefaultReps = project.data().measurementDefaults.repetitions;
+
   for (const auto &key : orderedKeys) {
     const auto &entry = byKey.at(key);
     const auto zBounds = zoneBoundsForKey(key);
+    std::optional<double> attackRowIdenticalShare;
 
     // For Legato articulations, emit a dedicated "Legato Attack" (phrase start)
     // row ahead of "Legato Transition" (connected notes) so master_report.html
@@ -1145,6 +1213,12 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         const auto atkRec = analysis::computeRecommendation(
             atkAgg, {}, schemas::ArticulationType::Sustain, atkSum.detector);
 
+        if (atkAgg.repetitionGroupCount > 0) {
+          attackRowIdenticalShare =
+              static_cast<double>(atkAgg.identicalRepetitionGroups) /
+              static_cast<double>(atkAgg.repetitionGroupCount);
+        }
+
         atkSum.medianMs =
             (atkRec.headlineBasis ==
              analysis::HeadlineBasis::PrimaryVelocityZone)
@@ -1163,6 +1237,18 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         atkSum.nValid = atkAgg.totalN;
         atkSum.warnings = atkRec.warnings;
         populateWpASummaryFields(atkSum, atkAgg, atkRec);
+
+        analysis::SuggestionInput atkSin;
+        atkSin.art = &entry.art;
+        atkSin.isLegatoAttackRow = true;
+        atkSin.activeDetector = atkSum.detector;
+        atkSin.samples = &atkIt->second;
+        atkSin.agg = &atkAgg;
+        atkSin.rec = &atkRec;
+        atkSin.medianPitchConfidence = atkAgg.medianPitchConfidence;
+        atkSin.defaultRepetitions = projDefaultReps;
+        atkSum.suggestions =
+            convertSuggestions(analysis::computeSuggestions(atkSin));
 
         summary.articulations.push_back(std::move(atkSum));
       }
@@ -1211,6 +1297,21 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       as.nValid = agg.totalN;
       as.warnings = rec.warnings;
       populateWpASummaryFields(as, agg, rec);
+
+      analysis::SuggestionInput sin;
+      sin.art = &entry.art;
+      sin.isLegatoAttackRow = false;
+      sin.activeDetector = as.detector;
+      sin.samples = &it->second;
+      sin.agg = &agg;
+      sin.rec = &rec;
+      if (const auto vpIt = velocityProfileByKey.find(key);
+          vpIt != velocityProfileByKey.end())
+        sin.velocityProbe = &vpIt->second;
+      sin.medianPitchConfidence = agg.medianPitchConfidence;
+      sin.attackRowIdenticalShare = attackRowIdenticalShare;
+      sin.defaultRepetitions = projDefaultReps;
+      as.suggestions = convertSuggestions(analysis::computeSuggestions(sin));
 
       for (const auto &w : agg.axisSpreadWarnings) {
         if (w.axis == "legato_direction") {
@@ -3358,6 +3459,139 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
   return runReport(args, out, err);
 }
 
+int runSuggest(const CliArgs &args, std::ostream &out, std::ostream &err) {
+  const auto planFile = resolveRelativePath(
+      args.planPath, juce::File::getCurrentWorkingDirectory());
+  if (!planFile.existsAsFile()) {
+    err << "[suggest] Batch plan not found: "
+        << planFile.getFullPathName().toStdString() << "\n";
+    return 1;
+  }
+
+  schemas::BatchPlan plan;
+  try {
+    plan = schemas::loadBatchPlan(planFile);
+  } catch (const std::exception &e) {
+    err << "[suggest] Failed to parse batch plan: " << e.what() << "\n";
+    return 1;
+  }
+
+  const std::set<std::string> onlySet(args.onlyIds.begin(), args.onlyIds.end());
+  int totalSuggestions = 0;
+  int appliedCount = 0;
+
+  for (const auto &inst : plan.instruments) {
+    if (!onlySet.empty() && onlySet.count(inst.id) == 0)
+      continue;
+
+    const auto projDir = resolveProjectDir(plan, inst, planFile);
+    const auto latestFile = projDir.getChildFile("latest_summary.yaml");
+    if (!latestFile.existsAsFile())
+      continue;
+
+    schemas::InstrumentSummary sum;
+    try {
+      sum = schemas::loadInstrumentSummary(latestFile);
+    } catch (const std::exception &e) {
+      err << "[suggest] Failed to read summary for '" << inst.id
+          << "': " << e.what() << "\n";
+      continue;
+    }
+
+    bool printedInstHeader = false;
+    std::unordered_map<std::string, juce::File> artFileByKey;
+    if (args.applySafe && projDir.getChildFile("project.yaml").existsAsFile()) {
+      try {
+        auto proj = project::ProjectIO::load(projDir);
+        for (const auto &f : proj.articulationFiles()) {
+          try {
+            auto art = io::YamlIO::load(f).as<schemas::Articulation>();
+            if (art.name.empty())
+              art.name = f.getFileNameWithoutExtension().toStdString();
+            artFileByKey[measure::sanitiseArticulationKey(art.name)] = f;
+          } catch (...) {
+          }
+        }
+      } catch (...) {
+      }
+    }
+
+    for (const auto &art : sum.articulations) {
+      if (art.suggestions.empty())
+        continue;
+
+      if (!printedInstHeader) {
+        out << "\n=== " << (inst.library.empty() ? "" : (inst.library + " — "))
+            << (inst.instrument.empty() ? inst.id : inst.instrument) << " ("
+            << inst.id << ") ===\n";
+        printedInstHeader = true;
+      }
+
+      const std::string rowLabel =
+          art.typeLabel.empty()
+              ? art.name
+              : (art.name + " [" + art.typeLabel + "]");
+      out << "  " << rowLabel << ":\n";
+
+      for (const auto &sg : art.suggestions) {
+        ++totalSuggestions;
+        out << "    [" << sg.severity << "/" << sg.confidence
+            << (sg.autoApplicable ? "/auto" : "") << "] " << sg.id << ": "
+            << sg.title << "\n";
+        if (!sg.detail.empty())
+          out << "      " << sg.detail << "\n";
+
+        if (args.applySafe && sg.autoApplicable) {
+          if (const auto actIt = sg.action.find("set.repetitions");
+              actIt != sg.action.end()) {
+            int newReps = 0;
+            if (!parseIntStrict(actIt->second, newReps) || newReps < 1)
+              continue;
+
+            const auto artKey = measure::sanitiseArticulationKey(art.name);
+            const auto fIt = artFileByKey.find(artKey);
+            if (fIt == artFileByKey.end() || !fIt->second.existsAsFile()) {
+              err << "      [apply-safe] Articulation YAML not found for '"
+                  << art.name << "'\n";
+              continue;
+            }
+
+            std::string oldValStr = "<default>";
+            try {
+              const auto prevNode = io::YamlIO::load(fIt->second);
+              if (prevNode["repetitions"] && !prevNode["repetitions"].IsNull())
+                oldValStr =
+                    std::to_string(prevNode["repetitions"].as<int>());
+            } catch (...) {
+            }
+
+            try {
+              io::YamlIO::mutate(fIt->second, [&](YAML::Node &root) {
+                root["repetitions"] = newReps;
+              });
+              ++appliedCount;
+              out << "      [applied] "
+                  << fIt->second.getFileName().toStdString()
+                  << ": repetitions " << oldValStr << " -> " << newReps
+                  << "\n";
+            } catch (const std::exception &e) {
+              err << "      [apply-safe] Failed to update '"
+                  << fIt->second.getFullPathName().toStdString()
+                  << "': " << e.what() << "\n";
+            }
+          }
+        }
+      }
+    }
+  }
+
+  out << "\n[suggest] Total: " << totalSuggestions << " suggestion(s)";
+  if (args.applySafe)
+    out << ", applied " << appliedCount << " safe change(s)";
+  out << ".\n";
+  return 0;
+}
+
 int runProbeVelocity(const CliArgs &args, std::ostream &out,
                      std::ostream &err) {
   const auto projDir = resolveRelativePath(
@@ -3517,6 +3751,9 @@ int runCli(const std::vector<std::string> &args, std::ostream &out,
 
   case CliCommand::Reanalyze:
     return runReanalyze(parsed, out, err);
+
+  case CliCommand::Suggest:
+    return runSuggest(parsed, out, err);
 
   case CliCommand::ProbeVelocity:
     return runProbeVelocity(parsed, out, err);

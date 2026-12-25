@@ -783,4 +783,82 @@ TEST (CliRunner, RunBatchSignalCrashVerbosePipeDryRunAndResumeRunning)
 }
 #endif
 
+TEST (CliSuggest, ParseAndApplySafe)
+{
+    const auto p1 = parseCliArgs ({ "suggest", "batch_plan.yaml", "--only", "vln1,vla", "--apply-safe" });
+    EXPECT_EQ (p1.command, CliCommand::Suggest);
+    EXPECT_EQ (p1.planPath, "batch_plan.yaml");
+    EXPECT_EQ (p1.onlyIds, (std::vector<std::string> { "vln1", "vla" }));
+    EXPECT_TRUE (p1.applySafe);
+
+    const auto pErr = parseCliArgs ({ "suggest" });
+    EXPECT_EQ (pErr.command, CliCommand::Error);
+
+    ScopedTempDir tmp ("vstdelayest_suggest_test");
+    const auto projDir = tmp.dir.getChildFile ("vln1");
+    ASSERT_TRUE (projDir.getChildFile ("articulations").createDirectory().wasOk());
+
+    Project projData;
+    projData.name          = "Violins I";
+    projData.articulations = { "articulations/perf_legato.yaml" };
+    vstdelayest::io::YamlIO::saveAtomic (projDir.getChildFile ("project.yaml"), YAML::Node (projData));
+
+    Articulation art;
+    art.name                = "Perf Legato";
+    art.type                = ArticulationType::Legato;
+    art.repetitionsOverride = 4;
+    const auto artFile = projDir.getChildFile ("articulations/perf_legato.yaml");
+    vstdelayest::io::YamlIO::saveAtomic (artFile, YAML::Node (art));
+
+    InstrumentSummary sum;
+    sum.id         = "vln1";
+    sum.library    = "Sinphonica";
+    sum.instrument = "Violins I";
+    sum.status     = BatchItemStatus::Done;
+    ArticulationSummary as;
+    as.name = "Perf Legato";
+    as.type = ArticulationType::Legato;
+    SuggestionSummary sgSafe;
+    sgSafe.id             = "reduce_repetitions";
+    sgSafe.severity       = "suggest";
+    sgSafe.confidence     = "high";
+    sgSafe.autoApplicable = true;
+    sgSafe.title          = "Repetitions are identical — use 1 repetition";
+    sgSafe.detail         = "All 216 groups identical.";
+    sgSafe.action         = { { "set.repetitions", "1" } };
+    SuggestionSummary sgManual;
+    sgManual.id             = "distinct_velocity_zone";
+    sgManual.severity       = "warn";
+    sgManual.confidence     = "high";
+    sgManual.autoApplicable = false;
+    sgManual.title          = "Velocity 1–4 behaves like a different articulation";
+    as.suggestions          = { sgManual, sgSafe };
+    sum.articulations.push_back (as);
+    saveInstrumentSummary (projDir.getChildFile ("latest_summary.yaml"), sum);
+
+    BatchPlan plan;
+    plan.name = "Suggest Test";
+    BatchInstrument inst;
+    inst.id         = "vln1";
+    inst.library    = "Sinphonica";
+    inst.instrument = "Violins I";
+    inst.projectDir = "vln1";
+    inst.status     = BatchItemStatus::Done;
+    plan.instruments.push_back (inst);
+    const auto planFile = tmp.dir.getChildFile ("batch_plan.yaml");
+    saveBatchPlan (planFile, plan);
+
+    std::ostringstream out, err;
+    const int rc = runCli ({ "suggest", planFile.getFullPathName().toStdString(), "--apply-safe" },
+                           out, err);
+    EXPECT_EQ (rc, 0) << err.str();
+    EXPECT_NE (out.str().find ("reduce_repetitions"), std::string::npos);
+    EXPECT_NE (out.str().find ("repetitions 4 -> 1"), std::string::npos);
+    EXPECT_NE (out.str().find ("applied 1 safe change(s)"), std::string::npos);
+
+    const auto updatedArt = vstdelayest::io::YamlIO::load (artFile).as<Articulation>();
+    ASSERT_TRUE (updatedArt.repetitionsOverride.has_value());
+    EXPECT_EQ (*updatedArt.repetitionsOverride, 1);
+}
+
 }  // namespace
