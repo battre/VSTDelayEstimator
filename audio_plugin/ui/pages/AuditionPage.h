@@ -83,6 +83,7 @@ public:
     [[nodiscard]] bool         isPlaying()                   const noexcept { return playButton.getToggleState(); }
     [[nodiscard]] bool         isManualAnchorEnabled()       const noexcept { return resetManual.isEnabled(); }
     [[nodiscard]] juce::String getStatusText()               const          { return statusLabel.getText(); }
+    [[nodiscard]] juce::String getNoteDurationText()         const          { return noteDurationLabel.getText(); }
 
 private:
     struct ManualAnchorSummary
@@ -132,6 +133,9 @@ private:
      *  recommended delay for the currently selected velocity. */
     void updateDelayLabelsForVelocity();
 
+    /** Update the ms-per-note readout next to BPM & Note speed. */
+    void updateNoteDurationLabel();
+
     /** Re-populate the Trill Interval combo from the current articulation's
      *  `LegatoConfig.intervals`, falling back to `{1, 2}`. */
     void refreshLegatoIntervalCombo();
@@ -149,6 +153,7 @@ private:
     juce::Slider     bpmSlider;
     juce::Label      noteSpeedLabel;
     juce::ComboBox   noteSpeedCombo;
+    juce::Label      noteDurationLabel;
     juce::Label      articulationLabel;
     juce::ComboBox   articulationCombo;
     juce::TextButton prevButton    { "Prev" };

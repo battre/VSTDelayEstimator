@@ -64,10 +64,15 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     auditionProgressLabel.setFont (juce::FontOptions (12.0f, juce::Font::bold));
     auditionProgressLabel.setJustificationType (juce::Justification::centredLeft);
 
+    noteDurationLabel.setColour (juce::Label::textColourId, theme::textDim());
+    noteDurationLabel.setFont (juce::FontOptions (12.0f));
+    noteDurationLabel.setJustificationType (juce::Justification::centredLeft);
+
     addAndMakeVisible (bpmLabel);
     addAndMakeVisible (bpmSlider);
     addAndMakeVisible (noteSpeedLabel);
     addAndMakeVisible (noteSpeedCombo);
+    addAndMakeVisible (noteDurationLabel);
     addAndMakeVisible (articulationLabel);
     addAndMakeVisible (articulationCombo);
     addAndMakeVisible (prevButton);
@@ -109,7 +114,11 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     noteSpeedCombo.addItem ("Whole notes", static_cast<int> (Speed::Whole)   + 1);
     noteSpeedCombo.setSelectedId (static_cast<int> (Speed::Quarter) + 1,
                                    juce::dontSendNotification);
-    noteSpeedCombo.onChange = [this] { rebuildPhrase(); };
+    noteSpeedCombo.onChange = [this]
+    {
+        updateNoteDurationLabel();
+        rebuildPhrase();
+    };
 
     using Mode = audition::PhraseBuilderOptions::NoteMode;
     noteModeCombo.onChange = [this]
@@ -174,7 +183,11 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     bpmSlider.setColour (juce::Slider::textBoxTextColourId,       theme::text());
     bpmSlider.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
     bpmSlider.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
-    bpmSlider.onValueChange = [this] { engine.setBpm (bpmSlider.getValue()); };
+    bpmSlider.onValueChange = [this]
+    {
+        engine.setBpm (bpmSlider.getValue());
+        updateNoteDurationLabel();
+    };
 
     delaySlider.setSliderStyle (juce::Slider::LinearHorizontal);
     delaySlider.setRange (-500.0, 100.0, 1);
@@ -246,6 +259,7 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
 
     articulationCombo.onChange = [this] { onArticulationChanged(); };
 
+    updateNoteDurationLabel();
     refreshArticulationCombo();
 }
 
@@ -263,11 +277,13 @@ void AuditionPage::resized()
 
     // Top row: BPM & Note speed (always visible at the top).
     auto rowTempo = bounds.removeFromTop (32);
-    bpmLabel      .setBounds (rowTempo.removeFromLeft (90));
-    bpmSlider     .setBounds (rowTempo.removeFromLeft (130));
+    bpmLabel         .setBounds (rowTempo.removeFromLeft (90));
+    bpmSlider        .setBounds (rowTempo.removeFromLeft (130));
     rowTempo.removeFromLeft (16);
-    noteSpeedLabel.setBounds (rowTempo.removeFromLeft (80));
-    noteSpeedCombo.setBounds (rowTempo.removeFromLeft (130));
+    noteSpeedLabel   .setBounds (rowTempo.removeFromLeft (80));
+    noteSpeedCombo   .setBounds (rowTempo.removeFromLeft (130));
+    rowTempo.removeFromLeft (12);
+    noteDurationLabel.setBounds (rowTempo);
     bounds.removeFromTop (8);
 
     auto row1 = bounds.removeFromTop (32);
@@ -819,6 +835,15 @@ void AuditionPage::refreshControlVisibility()
     updateDelayLabelsForVelocity();
 
     resized();
+}
+
+void AuditionPage::updateNoteDurationLabel()
+{
+    using Speed = audition::PhraseBuilderOptions::NoteSpeed;
+    const auto speed = static_cast<Speed> (std::max (0, noteSpeedCombo.getSelectedId() - 1));
+    const double bpm = std::max (1.0, bpmSlider.getValue());
+    const long ms    = std::lround (audition::beatsPerNote (speed) * 60000.0 / bpm);
+    noteDurationLabel.setText (juce::String (ms) + " ms / note", juce::dontSendNotification);
 }
 
 void AuditionPage::updateDelayLabelsForVelocity()

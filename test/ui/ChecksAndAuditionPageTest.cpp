@@ -272,6 +272,8 @@ TEST (AuditionPage, PrevNextNavigationSavePreservesSelectionAndNote2Label)
     // Transition delay label and tooltip clarify Scale (legato) transition timing.
     EXPECT_TRUE (page.getNote2DelayLabelText().startsWith ("Transition delay (ms)"));
     EXPECT_TRUE (page.getNote2DelayTooltip().containsIgnoreCase ("transition"));
+    // Default 92 BPM, Quarters -> round(60000 / 92) = 652 ms / note.
+    EXPECT_EQ (page.getNoteDurationText(), "652 ms / note");
 
     // Initial state: index 0, 1 / 3 auditioned, Prev disabled, Next enabled.
     ASSERT_EQ (page.getArticulationCount(), 3);
