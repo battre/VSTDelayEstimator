@@ -270,7 +270,7 @@ TEST (AuditionPage, PrevNextNavigationSavePreservesSelectionAndNote2Label)
     page.setBounds (0, 0, 880, 700);
 
     // Transition delay label and tooltip clarify Scale (legato) transition timing.
-    EXPECT_EQ (page.getNote2DelayLabelText(), "Transition delay (ms)");
+    EXPECT_TRUE (page.getNote2DelayLabelText().startsWith ("Transition delay (ms)"));
     EXPECT_TRUE (page.getNote2DelayTooltip().containsIgnoreCase ("transition"));
 
     // Initial state: index 0, 1 / 3 auditioned, Prev disabled, Next enabled.
@@ -348,7 +348,7 @@ TEST (AuditionPage, LegatoSeedsAndSavesDualAttackAndTransitionDelays)
     ui::pages::AuditionPage page (engine, proj);
     page.setBounds (0, 0, 880, 700);
 
-    EXPECT_EQ (page.getNote2DelayLabelText(), "Transition delay (ms)");
+    EXPECT_TRUE (page.getNote2DelayLabelText().startsWith ("Transition delay (ms)"));
     EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -110.0);
     EXPECT_DOUBLE_EQ (page.getNote2DelayValue(), -240.0);
 

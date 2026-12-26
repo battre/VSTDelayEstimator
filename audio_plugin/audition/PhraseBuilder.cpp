@@ -31,12 +31,13 @@ constexpr int    kClampedLow     = 0;
 constexpr int    kClampedHigh    = 127;
 constexpr double kNonLegatoDuty  = 0.80;
 
-// Major scale runs:
-//   Ascending:  C  D  E  F  G  A  B  (rest)  -> offsets 0, 2, 4, 5, 7, 9, 11
-//   Descending: C' B  A  G  F  E  D  (rest)  -> offsets 12, 11, 9, 7, 5, 4, 2
-// Total = 16 steps (always lands cleanly on beat 1 of a 4/4 bar for all speeds).
-constexpr int kAscScaleOffsets[7]  = { 0, 2, 4, 5, 7, 9, 11 };
-constexpr int kDescScaleOffsets[7] = { 12, 11, 9, 7, 5, 4, 2 };
+// Full 8-note major scale runs (16 steps total = exact 4/4 bar alignment for all speeds):
+//   Ascending:  C  D  E  F  G  A  B  C' -> offsets 0, 2, 4, 5, 7, 9, 11, 12
+//   Descending: C' B  A  G  F  E  D  C  -> offsets 12, 11, 9, 7, 5, 4, 2, 0
+// The 8th note of each run uses an 80% gate so the 1st note of the next run
+// triggers cleanly as a fresh attack on beat 1.
+constexpr int kAscScaleOffsets[8]  = { 0, 2, 4, 5, 7, 9, 11, 12 };
+constexpr int kDescScaleOffsets[8] = { 12, 11, 9, 7, 5, 4, 2, 0 };
 
 /** Walk the range from low to high in `step` increments, returning each
  *  MIDI note clamped to 0..127.  Always returns at least one note; if
@@ -138,7 +139,7 @@ int clampScaleNote (int note, const schemas::PlayableRange& range) noexcept
     return juce::jlimit (lo, hi, note);
 }
 
-/** Non-legato major scale: C-D-E-F-G-A-B-rest, C'-B-A-G-F-E-D-rest,
+/** Non-legato major scale: 8 notes up (C..C') + 8 notes down (C'..C),
  *  each note lasting 80% of the step so every note is an attack note. */
 Phrase buildScaleNonLegatoPhrase (const schemas::Articulation& art,
                                     const PhraseBuilderOptions& opts,
@@ -151,14 +152,14 @@ Phrase buildScaleNonLegatoPhrase (const schemas::Articulation& art,
     const int root = juce::jlimit (minRoot, maxRoot, opts.scaleRootNote);
     const double holdBeats = stepBeats * kNonLegatoDuty;
 
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < 8; ++i)
     {
         const double t = static_cast<double> (i) * stepBeats;
         const int note = clampScaleNote (root + kAscScaleOffsets[i], art.range);
         p.events.push_back ({ t,              true,  note, opts.velocity, 0.0 });
         p.events.push_back ({ t + holdBeats,  false, note, 0,             0.0 });
     }
-    for (int i = 0; i < 7; ++i)
+    for (int i = 0; i < 8; ++i)
     {
         const double t = static_cast<double> (8 + i) * stepBeats;
         const int note = clampScaleNote (root + kDescScaleOffsets[i], art.range);
@@ -169,10 +170,11 @@ Phrase buildScaleNonLegatoPhrase (const schemas::Articulation& art,
     return p;
 }
 
-/** Legato major scale: C-D-E-F-G-A-B-rest, C'-B-A-G-F-E-D-rest.
- *  Note 1 of each 7-note run uses Attack delay (`delayOffsetMs = 0`);
- *  notes 2-7 use Transition delay (`delayOffsetMs = opts.note2DelayOffsetMs`),
- *  with each note overlapping the next so legato triggers cleanly. */
+/** Legato major scale: 8 notes up (C..C') + 8 notes down (C'..C).
+ *  Note 1 of each 8-note run uses Attack delay (`delayOffsetMs = 0`);
+ *  notes 2-8 use Transition delay (`delayOffsetMs = opts.note2DelayOffsetMs`),
+ *  with notes 1-7 overlapping into the next note and note 8 using an 80% gate
+ *  so note 1 of the next run triggers as a fresh attack on beat 1. */
 Phrase buildScaleLegatoPhrase (const schemas::Articulation& art,
                                  const PhraseBuilderOptions& opts,
                                  double stepBeats)
@@ -184,16 +186,16 @@ Phrase buildScaleLegatoPhrase (const schemas::Articulation& art,
     const double overlapBeats = std::min (0.15, 0.15 * stepBeats);
     const double offs         = opts.note2DelayOffsetMs;
 
-    auto emitRun = [&] (const int (&offsets)[7], int startStep)
+    auto emitRun = [&] (const int (&offsets)[8], int startStep)
     {
-        for (int i = 0; i < 7; ++i)
+        for (int i = 0; i < 8; ++i)
         {
             const double tStart = static_cast<double> (startStep + i) * stepBeats;
             const int note = clampScaleNote (root + offsets[i], art.range);
             const double onOffs = (i == 0) ? 0.0 : offs;
             p.events.push_back ({ tStart, true, note, opts.velocity, onOffs });
 
-            if (i < 6)
+            if (i < 7)
             {
                 // Release slightly after the next note-on (with the same offset
                 // as the next note-on) to guarantee legato overlap regardless
@@ -203,8 +205,8 @@ Phrase buildScaleLegatoPhrase (const schemas::Articulation& art,
             }
             else
             {
-                // End of run: release at 80% of the step so the following rest
-                // cleanly resets the legato phrase before the next attack note.
+                // 8th note: 80% gate so note 1 of the next run lands as a fresh
+                // attack note on beat 1.
                 p.events.push_back ({ tStart + stepBeats * kNonLegatoDuty, false, note, 0, offs });
             }
         }

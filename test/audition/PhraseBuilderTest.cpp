@@ -156,8 +156,8 @@ TEST (PhraseBuilder, ScaleLegatoBuildsUpRestDownRestWithAttackAndTransitionOffse
     EXPECT_DOUBLE_EQ (p.lengthBeats, 8.0);
 
     const std::vector<int> expectedNotes = {
-        60, 62, 64, 65, 67, 69, 71,  // C4..B4 (steps 0..6, rest at step 7)
-        72, 71, 69, 67, 65, 64, 62   // C5..D4 (steps 8..14, rest at step 15)
+        60, 62, 64, 65, 67, 69, 71, 72,  // C4..C5 (steps 0..7; note 8 has 80% gate)
+        72, 71, 69, 67, 65, 64, 62, 60   // C5..C4 (steps 8..15; note 8 has 80% gate)
     };
     const auto notes = noteOnNotes (p);
     EXPECT_EQ (notes, expectedNotes);
@@ -166,17 +166,17 @@ TEST (PhraseBuilder, ScaleLegatoBuildsUpRestDownRestWithAttackAndTransitionOffse
     std::vector<vstdelayest::audition::PhraseEvent> ons;
     for (const auto& e : p.events)
         if (e.noteOn) ons.push_back (e);
-    ASSERT_EQ (ons.size(), 14u);
+    ASSERT_EQ (ons.size(), 16u);
 
-    for (std::size_t i = 0; i < 7; ++i)
+    for (std::size_t i = 0; i < 8; ++i)
     {
         EXPECT_DOUBLE_EQ (ons[i].beats, static_cast<double> (i) * 0.5);
         EXPECT_DOUBLE_EQ (ons[i].delayOffsetMs, (i == 0) ? 0.0 : -80.0);
     }
-    for (std::size_t i = 0; i < 7; ++i)
+    for (std::size_t i = 0; i < 8; ++i)
     {
-        EXPECT_DOUBLE_EQ (ons[7 + i].beats, static_cast<double> (8 + i) * 0.5);
-        EXPECT_DOUBLE_EQ (ons[7 + i].delayOffsetMs, (i == 0) ? 0.0 : -80.0);
+        EXPECT_DOUBLE_EQ (ons[8 + i].beats, static_cast<double> (8 + i) * 0.5);
+        EXPECT_DOUBLE_EQ (ons[8 + i].delayOffsetMs, (i == 0) ? 0.0 : -80.0);
     }
 }
 
@@ -191,7 +191,7 @@ TEST (PhraseBuilder, ScaleNonLegatoUsesEightyPercentGateAndZeroOffset)
 
     const auto p = buildPhrase (art, opts);
     EXPECT_DOUBLE_EQ (p.lengthBeats, 16.0);
-    EXPECT_EQ (noteOnNotes (p).size(), 14u);
+    EXPECT_EQ (noteOnNotes (p).size(), 16u);
     for (const auto& e : p.events)
         EXPECT_DOUBLE_EQ (e.delayOffsetMs, 0.0);
 }

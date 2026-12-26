@@ -149,7 +149,11 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     velocitySlider.setColour (juce::Slider::textBoxTextColourId,       theme::text());
     velocitySlider.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
     velocitySlider.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
-    velocitySlider.onValueChange = [this] { rebuildPhrase(); };
+    velocitySlider.onValueChange = [this]
+    {
+        updateDelayLabelsForVelocity();
+        rebuildPhrase();
+    };
 
     legatoIntervalCombo.onChange = [this]
     {
@@ -476,9 +480,10 @@ void AuditionPage::refreshArticulationCombo()
     int comboId = 1;
     int matchedIndex = -1;
 
-    // Fallback attack delays from latest summary.yaml for legacy projects whose
-    // articulation YAML was written before CLI wrote recommended_attack_delay_ms.
+    // Fallback attack delays & velocity-layer hints from latest summary.yaml.
     std::unordered_map<std::string, int> summaryAttackDelayByName;
+    std::unordered_map<std::string, std::vector<VelocityLayerHint>> summaryPrimaryVelByName;
+    std::unordered_map<std::string, std::vector<VelocityLayerHint>> summaryAttackVelByName;
     {
         auto sumFile = project.root().getChildFile ("latest_summary.yaml");
         if (! sumFile.existsAsFile())
@@ -494,11 +499,24 @@ void AuditionPage::refreshArticulationCombo()
                 const auto sum = io::YamlIO::load (sumFile).as<schemas::InstrumentSummary>();
                 for (const auto& a : sum.articulations)
                 {
+                    if (a.nValid <= 0)
+                        continue;
+                    std::vector<VelocityLayerHint> hints;
+                    hints.reserve (a.velocityLayers.size());
+                    for (const auto& vl : a.velocityLayers)
+                        hints.push_back ({ vl.velocity, vl.minVelocity, vl.maxVelocity, vl.recommendedTrackDelayMs });
+
                     if (a.type == schemas::ArticulationType::Legato
-                        && a.typeLabel == "Legato Attack"
-                        && a.nValid > 0)
+                        && a.typeLabel == "Legato Attack")
                     {
                         summaryAttackDelayByName[a.name] = a.recommendedTrackDelayMs;
+                        if (! hints.empty())
+                            summaryAttackVelByName[a.name] = std::move (hints);
+                    }
+                    else
+                    {
+                        if (! hints.empty())
+                            summaryPrimaryVelByName[a.name] = std::move (hints);
                     }
                 }
             }
@@ -523,6 +541,12 @@ void AuditionPage::refreshArticulationCombo()
             ArticulationEntry entry;
             entry.file         = f;
             entry.displayName  = juce::String (art.name);
+            if (const auto it = summaryPrimaryVelByName.find (art.name);
+                it != summaryPrimaryVelByName.end())
+                entry.primaryVelLayers = it->second;
+            if (const auto it = summaryAttackVelByName.find (art.name);
+                it != summaryAttackVelByName.end())
+                entry.attackVelLayers = it->second;
             entry.data         = std::move (art);
             if (previousFile.existsAsFile() && f == previousFile)
                 matchedIndex = static_cast<int> (articulations.size());
@@ -746,13 +770,121 @@ void AuditionPage::refreshControlVisibility()
     // Show both Attack & Transition delay sliders when Scale (legato) is active.
     const bool isScaleLegato = (type == schemas::ArticulationType::Legato
                                 && mode == Mode::ScaleLegato);
-    delayLabel .setText (isScaleLegato ? "Attack delay (ms)" : "Track delay (ms)",
-                         juce::dontSendNotification);
-    delayLabel2.setText ("Transition delay (ms)", juce::dontSendNotification);
     delayLabel2 .setVisible (isScaleLegato);
     delaySlider2.setVisible (isScaleLegato);
+    updateDelayLabelsForVelocity();
 
     resized();
+}
+
+void AuditionPage::updateDelayLabelsForVelocity()
+{
+    using Mode = audition::PhraseBuilderOptions::NoteMode;
+    const auto mode = static_cast<Mode> (std::max (0, noteModeCombo.getSelectedId() - 1));
+    const int vel   = juce::jlimit (1, 127, static_cast<int> (std::round (velocitySlider.getValue())));
+
+    const bool hasEntry = (currentIndex >= 0
+                           && currentIndex < static_cast<int> (articulations.size()));
+    const bool isLegato = hasEntry
+                          && articulations[static_cast<std::size_t> (currentIndex)].data.type
+                                 == schemas::ArticulationType::Legato;
+    const bool isScaleLegato = (isLegato && mode == Mode::ScaleLegato);
+
+    auto formatRecSuffix = [vel] (const std::vector<VelocityLayerHint>& layers,
+                                  const std::map<int, int>&             byVelMap,
+                                  std::optional<int>                    overallRec) -> juce::String
+    {
+        if (! layers.empty())
+        {
+            // Prefer exact [minVelocity, maxVelocity] zone match; else nearest sampled velocity.
+            const VelocityLayerHint* best = nullptr;
+            for (const auto& l : layers)
+            {
+                if (l.minVelocity > 0 && l.maxVelocity >= l.minVelocity
+                    && vel >= l.minVelocity && vel <= l.maxVelocity)
+                {
+                    best = &l;
+                    break;
+                }
+            }
+            if (best == nullptr)
+            {
+                int bestDist = 1000;
+                for (const auto& l : layers)
+                {
+                    const int d = std::abs (l.velocity - vel);
+                    if (d < bestDist) { bestDist = d; best = &l; }
+                }
+            }
+            if (best != nullptr)
+            {
+                juce::String zoneTag;
+                if (best->minVelocity > 0 && best->maxVelocity > best->minVelocity)
+                    zoneTag = " (v" + juce::String (best->minVelocity) + app::utf8 (u8"–")
+                              + juce::String (best->maxVelocity) + ")";
+                return app::utf8 (u8"  —  recommended at v") + juce::String (vel) + zoneTag
+                       + ": " + juce::String (best->recommendedTrackDelayMs) + " ms";
+            }
+        }
+        if (! byVelMap.empty())
+        {
+            int bestVel = byVelMap.begin()->first;
+            int bestVal = byVelMap.begin()->second;
+            int bestDist = std::abs (bestVel - vel);
+            for (const auto& [v, d] : byVelMap)
+            {
+                if (std::abs (v - vel) < bestDist)
+                {
+                    bestDist = std::abs (v - vel);
+                    bestVel  = v;
+                    bestVal  = d;
+                }
+            }
+            return app::utf8 (u8"  —  recommended near v") + juce::String (bestVel)
+                   + ": " + juce::String (bestVal) + " ms";
+        }
+        if (overallRec.has_value())
+            return app::utf8 (u8"  —  recommended: ") + juce::String (*overallRec) + " ms";
+        return {};
+    };
+
+    if (! hasEntry)
+    {
+        delayLabel .setText ("Track delay (ms)",      juce::dontSendNotification);
+        delayLabel2.setText ("Transition delay (ms)", juce::dontSendNotification);
+        return;
+    }
+
+    const auto& entry = articulations[static_cast<std::size_t> (currentIndex)];
+    if (isScaleLegato)
+    {
+        const auto atkSuffix = formatRecSuffix (entry.attackVelLayers,
+                                                entry.data.recommendedAttackDelayMsByVelocity,
+                                                entry.data.recommendedAttackDelayMs);
+        const auto trSuffix  = formatRecSuffix (entry.primaryVelLayers,
+                                                entry.data.recommendedTrackDelayMsByVelocity,
+                                                entry.data.recommendedTrackDelayMs);
+        delayLabel .setText ("Attack delay (ms)"     + atkSuffix, juce::dontSendNotification);
+        delayLabel2.setText ("Transition delay (ms)" + trSuffix,  juce::dontSendNotification);
+    }
+    else if (isLegato)
+    {
+        const auto atkSuffix = formatRecSuffix (entry.attackVelLayers,
+                                                entry.data.recommendedAttackDelayMsByVelocity,
+                                                entry.data.recommendedAttackDelayMs.has_value()
+                                                    ? entry.data.recommendedAttackDelayMs
+                                                    : entry.data.recommendedTrackDelayMs);
+        delayLabel .setText ("Track delay (ms)" + atkSuffix, juce::dontSendNotification);
+        delayLabel2.setText ("Transition delay (ms)",        juce::dontSendNotification);
+    }
+    else
+    {
+        const auto suffix = formatRecSuffix (entry.primaryVelLayers,
+                                             entry.data.recommendedTrackDelayMsByVelocity,
+                                             entry.data.recommendedTrackDelayMs);
+        delayLabel .setText ("Track delay (ms)" + suffix, juce::dontSendNotification);
+        delayLabel2.setText ("Transition delay (ms)",     juce::dontSendNotification);
+    }
 }
 
 void AuditionPage::refreshLegatoIntervalCombo()

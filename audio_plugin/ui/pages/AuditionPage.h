@@ -127,6 +127,10 @@ private:
      *  `validScaleRootRange(art.range)`. */
     void refreshScaleRootCombo();
 
+    /** Update the Attack / Transition / Track delay labels to include the
+     *  recommended delay for the currently selected velocity. */
+    void updateDelayLabelsForVelocity();
+
     /** Re-populate the Trill Interval combo from the current articulation's
      *  `LegatoConfig.intervals`, falling back to `{1, 2}`. */
     void refreshLegatoIntervalCombo();
@@ -178,11 +182,21 @@ private:
 
     ManualAnchorSummary currentManualAnchors;
 
+    struct VelocityLayerHint
+    {
+        int velocity                { 0 };
+        int minVelocity             { 0 };
+        int maxVelocity             { 0 };
+        int recommendedTrackDelayMs { 0 };
+    };
+
     struct ArticulationEntry
     {
-        juce::File           file;
-        juce::String         displayName;
-        schemas::Articulation data;
+        juce::File                     file;
+        juce::String                   displayName;
+        schemas::Articulation          data;
+        std::vector<VelocityLayerHint> primaryVelLayers;
+        std::vector<VelocityLayerHint> attackVelLayers;
     };
     std::vector<ArticulationEntry> articulations;
     int                             currentIndex { -1 };
