@@ -597,8 +597,8 @@ TEST (HtmlReport, EmitsBothVelocityAndCc1SubRowsForLegatoWithCc1Zones)
     // Both velocity sub-rows AND CC1 sub-rows must appear in the Delay Overview table
     EXPECT_TRUE (html.contains ("&#8627; v40"));
     EXPECT_TRUE (html.contains ("&#8627; v110"));
-    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1=26 (1\xe2\x80\x93" "51)")));
-    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1=114 (52\xe2\x80\x93" "127)")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1 1\xe2\x80\x93" "51")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("&#8627; CC1 52\xe2\x80\x93" "127")));
 
     // Drilldown has both Velocity and CC1 pill selectors, CC1 Dependence card, and 2D panes
     EXPECT_TRUE (html.contains ("data-vel=\"all\""));
@@ -691,7 +691,7 @@ TEST (HtmlReport, RendersVelocityZonesCardAndPrimaryZoneBadge)
     EXPECT_TRUE (html.contains ("Typical spread"));
     EXPECT_TRUE (html.contains ("Group median"));
     EXPECT_TRUE (html.contains ("Grouped by:"));
-    EXPECT_TRUE (html.contains ("<div class=\"suggestions\">"));
+    EXPECT_TRUE (html.contains ("<div class=\"suggestions detail-only\">"));
     EXPECT_TRUE (html.contains ("sugg-warn"));
     EXPECT_TRUE (html.contains ("sugg-suggest"));
     EXPECT_TRUE (html.contains ("auto-applicable"));

@@ -648,6 +648,22 @@ const analysis::AxisSpreadWarning* findCc1SpreadWarning (const ArticulationRepor
     return nullptr;
 }
 
+/** Format a CC1 label as `CC1 <min>–<max>` when @a czProf contains a
+ *  multi-value band covering @a cc1, otherwise `CC1=<cc1>`. */
+std::string formatCc1Label (int                            cc1,
+                            const measure::Cc1ZoneProfile* czProf)
+{
+    if (czProf != nullptr && czProf->zones.size() >= 2)
+    {
+        for (const auto& z : czProf->zones)
+        {
+            if (cc1 >= z.minCc1 && cc1 <= z.maxCc1 && z.maxCc1 > z.minCc1)
+                return "CC1 " + std::to_string (z.minCc1) + "\xe2\x80\x93" + std::to_string (z.maxCc1);
+        }
+    }
+    return "CC1=" + std::to_string (cc1);
+}
+
 std::vector<OverviewVelLayer> collectCc1Layers (const ArticulationReportRow& r,
                                                 const measure::Cc1ZoneProfile* czProf = nullptr)
 {
@@ -687,9 +703,7 @@ std::vector<OverviewVelLayer> collectCc1Layers (const ArticulationReportRow& r,
             std::string rangeStr = std::to_string (z.minCc1);
             if (z.maxCc1 != z.minCc1)
                 rangeStr += "\xe2\x80\x93" + std::to_string (z.maxCc1);
-            std::string lbl = (zoneCc1s.size() == 1)
-                                  ? ("CC1=" + std::to_string (*zoneCc1s.begin()) + " (" + rangeStr + ")")
-                                  : ("CC1 " + rangeStr);
+            std::string lbl = "CC1 " + rangeStr;
             layers.push_back ({ std::move (lbl), st, outCnt,
                                 -static_cast<int> (std::lround (st.median)) });
         }
@@ -1517,6 +1531,7 @@ details.nested-table > table { border-top: 1px solid var(--border); }
   details.drilldown { break-inside: avoid; }
   .filter-bar, .vel-filter-bar, .cheatsheet-actions { display: none; }
 }
+body.composer-mode .detail-only { display: none !important; }
 )CSS";
 }
 
@@ -2121,6 +2136,14 @@ juce::String renderReportScript (
       hideCsBtn.classList.toggle("active", hideCs);
       hideCsBtn.setAttribute("aria-pressed", hideCs ? "true" : "false");
       applyFilters();
+    });
+  }
+  var composerBtn = document.getElementById("btn-composer-view");
+  if (composerBtn) {
+    composerBtn.addEventListener("click", function() {
+      var on = document.body.classList.toggle("composer-mode");
+      composerBtn.classList.toggle("active", on);
+      composerBtn.setAttribute("aria-pressed", on ? "true" : "false");
     });
   }
 
@@ -2799,6 +2822,7 @@ juce::String buildReportHtml (const project::Project&  project,
          << "    <button type=\"button\" class=\"pill\" data-filter-type=\"flagged\">Flagged</button>\n"
          << "  </div>\n"
          << "  <button type=\"button\" class=\"pill toggle-pill\" id=\"btn-hide-cs\" aria-pressed=\"false\">Hide CS</button>\n"
+         << "  <button type=\"button\" class=\"pill toggle-pill\" id=\"btn-composer-view\" aria-pressed=\"false\" title=\"Hide technical diagnostics (detector details, YIN pitch clarity, outliers, RR jitter, suggestions) to focus on DAW track delays.\">Composer view</button>\n"
          << "  <span class=\"filter-count\" id=\"filter-count\">Showing " << rows.size() << " / " << rows.size() << " rows</span>\n"
          << "</div>\n"
          << "<div class=\"panel\">\n<table>\n<thead>\n<tr>\n"
@@ -2812,7 +2836,7 @@ juce::String buildReportHtml (const project::Project&  project,
          << "  <th class=\"num\" title=\"Sample standard deviation of valid inlier onset delays in milliseconds.\">SD (&#177;)</th>\n"
          << "  <th class=\"num\" title=\"Number of valid inlier cells included in the statistics (filtered outliers shown as a badge if any).\">N</th>\n"
          << "  <th title=\"Consistency rating based on inlier IQR: Tight (&lt;15 ms), Moderate (15-35 ms), Wide (&gt;35 ms), or Velocity-tiered.\">Spread</th>\n"
-         << "  <th title=\"Onset detection algorithm and parameters used to measure this articulation.\">Detector</th>\n"
+         << "  <th class=\"detail-only\" title=\"Onset detection algorithm and parameters used to measure this articulation.\">Detector</th>\n"
          << "</tr>\n</thead>\n<tbody>\n";
 
     for (std::size_t i = 0; i < rows.size(); ++i)
@@ -2899,7 +2923,7 @@ juce::String buildReportHtml (const project::Project&  project,
             html << "  <td colspan=\"7\" class=\"sub\">No measured cells</td>\n";
         }
 
-        html << "  <td>" << escapeHtmlStd (r.detectorLabel) << "</td>\n"
+        html << "  <td class=\"detail-only\">" << escapeHtmlStd (r.detectorLabel) << "</td>\n"
              << "</tr>\n";
 
         // For Legato Transition and velocity-tiered Short/Sustain rows with 2+
@@ -2934,7 +2958,7 @@ juce::String buildReportHtml (const project::Project&  project,
                 html << "<span class=\"badge badge-out\">+" << lv.outliers << " out</span>";
             html << "</td>\n"
                  << "  <td>" << consistencyBadge (lv.stats.iqr(), false, 0.0) << "</td>\n"
-                 << "  <td></td>\n"
+                 << "  <td class=\"detail-only\"></td>\n"
                  << "</tr>\n";
         }
     }
@@ -3105,19 +3129,19 @@ juce::String buildReportHtml (const project::Project&  project,
             }
         }
         html << "  <span>Median: <strong>" << fmt1 (r.stats.median) << " ms</strong></span>\n"
-             << "  <span>Mean: <strong>" << fmt1 (r.stats.mean) << " ms</strong></span>\n"
-             << "  <span>SD: <strong>&#177;" << fmt1 (r.stats.sd) << " ms</strong></span>\n"
+             << "  <span class=\"detail-only\">Mean: <strong>" << fmt1 (r.stats.mean) << " ms</strong></span>\n"
+             << "  <span class=\"detail-only\">SD: <strong>&#177;" << fmt1 (r.stats.sd) << " ms</strong></span>\n"
              << "  <span title=\"Interquartile range (middle 50% of notes, p25 to p75). Measures typical note-to-note spread while ignoring extreme outliers.\">IQR: <strong>" << fmt1 (r.stats.iqr()) << " ms</strong> ("
              << fmt1 (r.stats.q1) << "&#8211;" << fmt1 (r.stats.q3) << ")</span>\n"
              << "  <span>p10&#8211;p90: <strong>" << fmt1 (r.stats.p10) << "&#8211;"
              << fmt1 (r.stats.p90) << " ms</strong></span>\n"
-             << "  <span>Min&#8211;Max: <strong>" << fmt1 (r.stats.minVal) << "&#8211;"
+             << "  <span class=\"detail-only\">Min&#8211;Max: <strong>" << fmt1 (r.stats.minVal) << "&#8211;"
              << fmt1 (r.stats.maxVal) << " ms</strong></span>\n"
              << "  <span title=\"95% confidence interval for the median onset delay. Narrower means a more precise estimate.\">95% CI: <strong>" << fmt1 (r.aggregate.overallCi95LowMs) << "&#8211;"
              << fmt1 (r.aggregate.overallCi95HighMs) << " ms</strong></span>\n";
         if (r.rrMedianIqrMs.has_value())
         {
-            html << "  <span title=\"Timing variation across repeated hits of the exact same note (round-robin variation).\">RR Jitter (" << r.rrGroupCount << " groups): <strong>IQR "
+            html << "  <span class=\"detail-only\" title=\"Timing variation across repeated hits of the exact same note (round-robin variation).\">RR Jitter (" << r.rrGroupCount << " groups): <strong>IQR "
                  << fmt1 (*r.rrMedianIqrMs) << " ms, SD &#177;"
                  << fmt1 (r.rrMedianSdMs.value_or (0.0)) << " ms</strong></span>\n";
         }
@@ -3133,19 +3157,19 @@ juce::String buildReportHtml (const project::Project&  project,
         }
         if (r.aggregate.medianPitchConfidence.has_value())
         {
-            html << "  <span title=\"How clearly a single pitch could be tracked after the attack (0 = noisy/ensemble, 1 = clean solo pitch). Used to judge pitch-based legato detectors (YIN pitch confidence).\">Pitch clarity (YIN): <strong>"
+            html << "  <span class=\"detail-only\" title=\"How clearly a single pitch could be tracked after the attack (0 = noisy/ensemble, 1 = clean solo pitch). Used to judge pitch-based legato detectors (YIN pitch confidence).\">Pitch clarity (YIN): <strong>"
                  << juce::String::formatted ("%.2f", *r.aggregate.medianPitchConfidence)
                  << "</strong></span>\n";
         }
         if (! r.aggregate.stratificationLabel.empty())
         {
-            html << "  <span title=\"How notes are grouped into comparable sets (e.g. same velocity and interval) before checking for outliers, so slow portamentos or wide leaps are not falsely flagged. (Statistical stratification scheme.)\">Grouped by: <strong>"
+            html << "  <span class=\"detail-only\" title=\"How notes are grouped into comparable sets (e.g. same velocity and interval) before checking for outliers, so slow portamentos or wide leaps are not falsely flagged. (Statistical stratification scheme.)\">Grouped by: <strong>"
                  << escapeHtmlStd (r.aggregate.stratificationLabel)
                  << "</strong></span>\n";
         }
         if (r.aggregate.overallOutlierCount > 0 || r.aggregate.pooledOutlierCountForReference > 0)
         {
-            html << "  <span title=\"Unusual notes excluded from the summary because they sit far from comparable notes in their group. The pooled count shows how many would be flagged if all velocities and intervals were lumped together.\">Outliers: <strong>" << r.aggregate.overallOutlierCount
+            html << "  <span class=\"detail-only\" title=\"Unusual notes excluded from the summary because they sit far from comparable notes in their group. The pooled count shows how many would be flagged if all velocities and intervals were lumped together.\">Outliers: <strong>" << r.aggregate.overallOutlierCount
                  << "</strong> (within-group; pooled: "
                  << r.aggregate.pooledOutlierCountForReference << ")</span>\n";
         }
@@ -3160,14 +3184,14 @@ juce::String buildReportHtml (const project::Project&  project,
                                             : r.art.repetitionsOverride.value_or (projDefaultReps);
                 if (ast.decision == measure::RepDecision::Reduced)
                 {
-                    html << "  <span>Repetitions: <strong>" << plannedReps
+                    html << "  <span class=\"detail-only\">Repetitions: <strong>" << plannedReps
                          << " planned &#8594; 1 effective</strong> (pilot "
                          << ast.pilotIdentical << "/" << ast.pilotSeen << " identical, "
                          << ast.spotChecks << " spot checks OK)</span>\n";
                 }
                 else if (ast.decision == measure::RepDecision::Reverted)
                 {
-                    html << "  <span>Repetitions: <strong>reduced after pilot, reverted at burst "
+                    html << "  <span class=\"detail-only\">Repetitions: <strong>reduced after pilot, reverted at burst "
                          << ast.revertedAtBurst << "</strong> ("
                          << ast.pruned << " cells pruned before revert)</span>\n";
                 }
@@ -3177,7 +3201,7 @@ juce::String buildReportHtml (const project::Project&  project,
 
         if (! r.suggestions.empty())
         {
-            html << "<div class=\"suggestions\">\n<h3>Suggestions</h3>\n<ul>\n";
+            html << "<div class=\"suggestions detail-only\">\n<h3>Suggestions</h3>\n<ul>\n";
             for (const auto& sg : r.suggestions)
             {
                 const char* cls = "sugg-info";
@@ -3223,7 +3247,7 @@ juce::String buildReportHtml (const project::Project&  project,
 
         if (! r.recommendation.warnings.empty())
         {
-            html << "<ul class=\"warn-list\">\n";
+            html << "<ul class=\"warn-list detail-only\">\n";
             for (const auto& w : r.recommendation.warnings)
                 html << "  <li>" << escapeHtmlStd (w) << "</li>\n";
             html << "</ul>\n";
@@ -3323,6 +3347,7 @@ juce::String buildReportHtml (const project::Project&  project,
                 html << "  <span class=\"vel-filter-sep\"></span>\n";
             if (isCc1Stratified)
             {
+                const auto* rowCzProf = findCc1ZoneProfile (r);
                 html << "  <span class=\"vel-filter-label\">CC1:</span>\n"
                      << "  <button type=\"button\" class=\"pill active\" data-cc1=\"all\">All</button>\n";
                 for (const auto& [c, vals] : byCc1)
@@ -3330,7 +3355,8 @@ juce::String buildReportHtml (const project::Project&  project,
                     const auto st = computeBasicStats (vals);
                     const int cc1Rec = -static_cast<int> (std::lround (st.median));
                     html << "  <button type=\"button\" class=\"pill\" data-cc1=\"" << c
-                         << "\">CC1=" << c << " (" << escapeHtml (fmtDelay (cc1Rec)) << ")</button>\n";
+                         << "\">" << escapeHtmlStd (formatCc1Label (c, rowCzProf))
+                         << " (" << escapeHtml (fmtDelay (cc1Rec)) << ")</button>\n";
                 }
             }
             html << "</div>\n";
@@ -3478,9 +3504,11 @@ juce::String buildReportHtml (const project::Project&  project,
                 }
                 if (m.empty())
                     return "<p class=\"sub\">No cells in this slice.</p>\n";
+                const auto* rowCzProf = findCc1ZoneProfile (r);
                 std::vector<std::pair<juce::String, BasicStats>> cc1Groups;
                 for (const auto& [c, vals] : m)
-                    cc1Groups.emplace_back ("CC1=" + juce::String (c), computeBasicStats (vals));
+                    cc1Groups.emplace_back (juce::String::fromUTF8 (formatCc1Label (c, rowCzProf).c_str()),
+                                            computeBasicStats (vals));
                 juce::String out;
                 out << renderGroupedSvg (cc1Groups, "Delay by CC1")
                     << "<table><thead><tr><th>CC1</th>"
@@ -3494,7 +3522,7 @@ juce::String buildReportHtml (const project::Project&  project,
                 {
                     const auto st = computeBasicStats (vals);
                     const int rec = -static_cast<int> (std::round (st.median));
-                    out << "<tr><td>" << c << "</td>"
+                    out << "<tr><td>" << escapeHtmlStd (formatCc1Label (c, rowCzProf)) << "</td>"
                         << "<td class=\"num\">" << st.n << "</td>"
                         << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
                         << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"

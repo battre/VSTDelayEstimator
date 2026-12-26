@@ -52,9 +52,11 @@ struct MasterVelocityLayer
     int    recommendedTrackDelayMs { 0 };
     double medianMs                { 0.0 };
     double ciLowMs                 { 0.0 };
-    double ciHighMs                { 0.0 };
-    double iqrMs                   { 0.0 };
-    int    nValid                  { 0 };
+    double      ciHighMs                { 0.0 };
+    double      iqrMs                   { 0.0 };
+    int         nValid                  { 0 };
+    std::string distinctness;           ///< "none" | "differs" | "distinct"
+    bool        isPrimary               { false };
 };
 
 /** Per-CC1-layer stats for CC1-dependent / CC1-tiered rows. */

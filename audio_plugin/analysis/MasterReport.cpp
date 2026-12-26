@@ -138,6 +138,8 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
         mvl.ciHighMs                = vl.ciHighMs;
         mvl.iqrMs                   = vl.iqrMs;
         mvl.nValid                  = vl.nValid;
+        mvl.distinctness            = vl.distinctness;
+        mvl.isPrimary               = vl.isPrimary;
         row.velocityLayers.push_back (mvl);
     }
     row.cc1Layers.reserve (s.cc1Layers.size());
@@ -421,7 +423,9 @@ std::string buildReportJson (const MasterReportData& data, const juce::File& out
                    << ",\"ciLowMs\":" << jsonNumber (vl.ciLowMs)
                    << ",\"ciHighMs\":" << jsonNumber (vl.ciHighMs)
                    << ",\"iqrMs\":" << jsonNumber (vl.iqrMs)
-                   << ",\"nValid\":" << vl.nValid << "}";
+                   << ",\"nValid\":" << vl.nValid
+                   << ",\"distinctness\":" << escapeJsonString (vl.distinctness)
+                   << ",\"isPrimary\":" << (vl.isPrimary ? "true" : "false") << "}";
             }
             js << "],";
             js << "\"cc1Layers\":[";
@@ -707,6 +711,20 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 td.num .sub { white-space: normal; line-height: 1.4; margin-left: auto; }
 td.delay-col { min-width: 145px; }
 .vel-line { display: block; white-space: nowrap; color: var(--accent); font-weight: 500; }
+.vel-line-distinct { color: var(--text-dim); opacity: 0.78; }
+.vel-tag {
+  display: inline-block;
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 4px;
+  border-radius: 3px;
+  margin-left: 4px;
+  vertical-align: 1px;
+}
+.vel-tag-main { background: rgba(91, 155, 248, 0.16); color: var(--accent); }
+.vel-tag-distinct { background: rgba(232, 93, 93, 0.16); color: #f48b8b; }
 td.triage-col { min-width: 150px; max-width: 260px; font-size: 12px; }
 tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: var(--surface-alt); }
@@ -1253,22 +1271,36 @@ const char* renderScript()
         let velIqrHtml = '';
         let velValidHtml = '';
         if (hasLayers) {
+          const anyDistinct = r.velocityLayers.some(function(vl) { return vl.distinctness === 'distinct'; });
           velDelaysHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            const rangeStr = (vl.minVelocity > 0 && vl.maxVelocity >= vl.minVelocity)
-              ? (' (' + vl.minVelocity + '–' + vl.maxVelocity + ')') : '';
-            return '<span class="vel-line">v' + vl.velocity + rangeStr + ': ' + escHtml(fmtDelay(vl.recommendedTrackDelayMs)) + '</span>';
+            const velLbl = (vl.minVelocity > 0 && vl.maxVelocity > vl.minVelocity)
+              ? ('v' + vl.minVelocity + '–' + vl.maxVelocity)
+              : ('v' + vl.velocity);
+            const isDist = (vl.distinctness === 'distinct');
+            const isPrim = (anyDistinct && vl.isPrimary);
+            const cls = isDist ? 'vel-line vel-line-distinct' : 'vel-line';
+            const tag = isDist
+              ? '<span class="vel-tag vel-tag-distinct" title="Behaves like a separate transition/attack type (e.g. portamento); excluded from the headline delay.">distinct</span>'
+              : (isPrim
+                  ? '<span class="vel-tag vel-tag-main" title="Primary playing velocity zone used for the headline delay.">main</span>'
+                  : '');
+            return '<span class="' + cls + '">' + velLbl + ': ' + escHtml(fmtDelay(vl.recommendedTrackDelayMs)) + tag + '</span>';
           }).join('') + '</span>';
           velMedianHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            return '<span class="vel-line">' + fmtNum(vl.medianMs, digits) + ' ms</span>';
+            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
+            return '<span class="' + cls + '">' + fmtNum(vl.medianMs, digits) + ' ms</span>';
           }).join('') + '</span>';
           velCiHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            return '<span class="vel-line">' + escHtml(fmtCi(vl.ciLowMs, vl.ciHighMs, digits)) + '</span>';
+            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
+            return '<span class="' + cls + '">' + escHtml(fmtCi(vl.ciLowMs, vl.ciHighMs, digits)) + '</span>';
           }).join('') + '</span>';
           velIqrHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            return '<span class="vel-line">' + fmtNum(vl.iqrMs, digits) + ' ms</span>';
+            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
+            return '<span class="' + cls + '">' + fmtNum(vl.iqrMs, digits) + ' ms</span>';
           }).join('') + '</span>';
           velValidHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            return '<span class="vel-line">' + vl.nValid + '</span>';
+            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
+            return '<span class="' + cls + '">' + vl.nValid + '</span>';
           }).join('') + '</span>';
         } else if (r.velocityTiered) {
           velDelaysHtml = formatVelDelaysHtml(r.velocityTrackDelaysMs);
@@ -1282,9 +1314,10 @@ const char* renderScript()
         let cc1DetailHtml = '';
         if (hasCc1Layers) {
           velDelaysHtml += '<span class="sub">' + r.cc1Layers.map(function(cl) {
-            const rangeStr = (cl.minCc1 >= 0 && cl.maxCc1 >= cl.minCc1)
-              ? (' (' + cl.minCc1 + '–' + cl.maxCc1 + ')') : '';
-            return '<span class="vel-line">CC1=' + cl.cc1 + rangeStr + ': ' + escHtml(fmtDelay(cl.recommendedTrackDelayMs)) + '</span>';
+            const cc1Lbl = (cl.minCc1 >= 0 && cl.maxCc1 > cl.minCc1)
+              ? ('CC1 ' + cl.minCc1 + '–' + cl.maxCc1)
+              : ('CC1=' + cl.cc1);
+            return '<span class="vel-line">' + cc1Lbl + ': ' + escHtml(fmtDelay(cl.recommendedTrackDelayMs)) + '</span>';
           }).join('') + '</span>';
           velMedianHtml += '<span class="sub">' + r.cc1Layers.map(function(cl) {
             return '<span class="vel-line">' + fmtNum(cl.medianMs, digits) + ' ms</span>';
@@ -1365,10 +1398,37 @@ const char* renderScript()
     if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
     return s;
   }
+  function formatLayerSummaryText(r) {
+    const parts = [];
+    if (r.velocityLayers && r.velocityLayers.length >= 2) {
+      r.velocityLayers.forEach(function(vl) {
+        const lbl = (vl.minVelocity > 0 && vl.maxVelocity > vl.minVelocity)
+          ? ('v' + vl.minVelocity + '–' + vl.maxVelocity)
+          : ('v' + vl.velocity);
+        parts.push(lbl + ': ' + fmtDelay(vl.recommendedTrackDelayMs));
+      });
+    } else if (r.velocityTiered && r.velocityTrackDelaysMs) {
+      Object.keys(r.velocityTrackDelaysMs)
+        .sort(function(a, b) { return Number(a) - Number(b); })
+        .forEach(function(k) {
+          parts.push('v' + k + ': ' + fmtDelay(r.velocityTrackDelaysMs[k]));
+        });
+    }
+    if (r.cc1Layers && r.cc1Layers.length >= 2) {
+      r.cc1Layers.forEach(function(cl) {
+        const lbl = (cl.minCc1 >= 0 && cl.maxCc1 > cl.minCc1)
+          ? ('CC1 ' + cl.minCc1 + '–' + cl.maxCc1)
+          : ('CC1=' + cl.cc1);
+        parts.push(lbl + ': ' + fmtDelay(cl.recommendedTrackDelayMs));
+      });
+    }
+    return parts.join('; ');
+  }
+
   document.getElementById('export-csv-btn').addEventListener('click', function() {
     const headers = [
       'library', 'instrument', 'plugin', 'status', 'articulation', 'type', 'round_robins',
-      'detector', 'recommended_track_delay_ms', 'median_ms', 'ci_low_ms',
+      'detector', 'recommended_track_delay_ms', 'layer_delays', 'median_ms', 'ci_low_ms',
       'ci_high_ms', 'iqr_ms', 'n_valid', 'n_total', 'flags'
     ];
     const lines = [headers.join(',')];
@@ -1383,6 +1443,7 @@ const char* renderScript()
         r.rrCount != null ? r.rrCount : '',
         r.detector,
         r.recommendedTrackDelayMs != null ? r.recommendedTrackDelayMs : '',
+        formatLayerSummaryText(r),
         r.medianMs != null ? fmtNum(r.medianMs, 2) : '',
         r.ciWidthMs != null ? fmtNum(r.ciLowMs, 2) : '',
         r.ciWidthMs != null ? fmtNum(r.ciHighMs, 2) : '',
@@ -1402,6 +1463,39 @@ const char* renderScript()
     document.body.removeChild(a);
     setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
   });
+
+  const copyMdBtn = document.getElementById('copy-md-btn');
+  if (copyMdBtn) {
+    copyMdBtn.addEventListener('click', function() {
+      const mdLines = ['# ' + (DATA.title || 'Track Delay Summary'), ''];
+      const groups = [];
+      const gMap = Object.create(null);
+      currentFiltered.forEach(function(r) {
+        if (r.isPlaceholder) return;
+        const key = (r.library ? (r.library + ' — ') : '') + r.instrument;
+        if (!gMap[key]) { gMap[key] = []; groups.push({ title: key, rows: gMap[key] }); }
+        gMap[key].push(r);
+      });
+      groups.forEach(function(g) {
+        mdLines.push('## ' + g.title);
+        mdLines.push('| Articulation | Type | Track Delay | Velocity / CC1 Zones |');
+        mdLines.push('|---|---|---:|---|');
+        g.rows.forEach(function(r) {
+          mdLines.push('| ' + r.articulation + ' | ' + r.type + ' | '
+            + fmtDelay(r.recommendedTrackDelayMs) + ' | ' + formatLayerSummaryText(r) + ' |');
+        });
+        mdLines.push('');
+      });
+      const text = mdLines.join('\n');
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function() {
+          const orig = copyMdBtn.textContent;
+          copyMdBtn.textContent = 'Copied!';
+          setTimeout(function() { copyMdBtn.textContent = orig; }, 1600);
+        });
+      }
+    });
+  }
 
   renderTriage();
   renderAllTable();
@@ -1922,6 +2016,7 @@ juce::String generateMasterReportHtml (const MasterReportData& data,
          << "      </select>\n"
          << "      <div class=\"toolbar-spacer\">\n"
          << "        <span id=\"row-count\" class=\"row-count\"></span>\n"
+         << "        <button type=\"button\" id=\"copy-md-btn\" class=\"btn\">Copy Markdown</button>\n"
          << "        <button type=\"button\" id=\"export-csv-btn\" class=\"btn btn-primary\">Export CSV</button>\n"
          << "      </div>\n"
          << "    </div>\n"

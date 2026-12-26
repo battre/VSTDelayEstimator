@@ -793,8 +793,8 @@ TEST (MasterReportHtml, RendersBothVelocityAndCc1LayersWhenBothPresent)
     MasterArticulationRow leg = makeCleanArt ("Legato", "legato");
     leg.velocityTiered        = true;
     leg.velocityLayers        = {
-        MasterVelocityLayer { 32,  1,  64, -300, 300.0, 295.0, 305.0, 10.0, 12 },
-        MasterVelocityLayer { 110, 65, 127, -150, 150.0, 145.0, 155.0,  8.0, 12 }
+        MasterVelocityLayer { 32,  1,  64, -300, 300.0, 295.0, 305.0, 10.0, 12, "distinct", false },
+        MasterVelocityLayer { 110, 65, 127, -150, 150.0, 145.0, 155.0,  8.0, 12, "none", true }
     };
     leg.cc1Layers = {
         MasterCc1Layer { 26,  1,  51, -260, 260.0, 252.0, 268.0, 12.0, 8 },
