@@ -543,20 +543,55 @@ struct OverviewVelLayer
 };
 
 /** Format a velocity label as `v<min>–<max>` when @a zones contains a
- *  multi-velocity band covering @a vel, otherwise `v<vel>`. */
+ *  multi-velocity band covering @a vel, otherwise `v<vel>`.
+ *  When @a disambiguateWithSampled is true (e.g. multiple sampled velocities
+ *  share the same zone), formats as `v<min>–<max>@<vel>`. */
 std::string formatVelocityLabel (
-    int                                         vel,
-    const std::vector<measure::VelocityZoneBand>* zones)
+    int                                           vel,
+    const std::vector<measure::VelocityZoneBand>* zones,
+    bool                                          disambiguateWithSampled = false)
 {
     if (zones != nullptr && zones->size() >= 2)
     {
         for (const auto& z : *zones)
         {
             if (vel >= z.minVelocity && vel <= z.maxVelocity && z.maxVelocity > z.minVelocity)
-                return "v" + std::to_string (z.minVelocity) + "\xe2\x80\x93" + std::to_string (z.maxVelocity);
+            {
+                std::string lbl = "v" + std::to_string (z.minVelocity)
+                                  + "\xe2\x80\x93" + std::to_string (z.maxVelocity);
+                if (disambiguateWithSampled)
+                    lbl += "@" + std::to_string (vel);
+                return lbl;
+            }
         }
     }
     return "v" + std::to_string (vel);
+}
+
+/** Build an explanatory hover tooltip for a sampled velocity label. */
+std::string formatVelocityTooltip (
+    int                                           vel,
+    const std::vector<measure::VelocityZoneBand>* zones,
+    bool                                          multiInZone)
+{
+    if (zones != nullptr && zones->size() >= 2)
+    {
+        for (const auto& z : *zones)
+        {
+            if (vel >= z.minVelocity && vel <= z.maxVelocity && z.maxVelocity > z.minVelocity)
+            {
+                std::string tip = "Measured at MIDI velocity " + std::to_string (vel)
+                                  + " inside detected velocity zone v"
+                                  + std::to_string (z.minVelocity) + "-"
+                                  + std::to_string (z.maxVelocity);
+                if (multiInZone)
+                    tip += " (multiple velocities were sampled in this zone)";
+                tip += ".";
+                return tip;
+            }
+        }
+    }
+    return "Measured at MIDI velocity " + std::to_string (vel) + ".";
 }
 
 /** Collect per-velocity-layer stats for any Legato Transition or velocity-tiered
@@ -1591,6 +1626,8 @@ std::vector<CheatsheetCluster> buildCheatsheetClusters (
                         && b.velocity >= zc.minVelocity && b.velocity <= zc.maxVelocity)
                     {
                         velLbl = "v" + std::to_string (zc.minVelocity) + "\xe2\x80\x93" + std::to_string (zc.maxVelocity);
+                        if (zc.sampledVelocities.size() >= 2)
+                            velLbl += "@" + std::to_string (b.velocity);
                         break;
                     }
                 }
@@ -3258,7 +3295,7 @@ juce::String buildReportHtml (const project::Project&  project,
         {
             html << "<div class=\"zone-card\">\n<h3>Velocity zones</h3>\n"
                  << "<table><thead><tr>"
-                 << "<th>Zone</th><th class=\"num\">Velocity</th>"
+                 << "<th>Zone</th><th class=\"num\" title=\"MIDI velocity value(s) actually sampled inside this zone.\">Sampled</th>"
                  << "<th class=\"num\">Median</th>"
                  << "<th class=\"num\" title=\"95% confidence interval for this zone's median onset delay.\">95% CI</th>"
                  << "<th class=\"num\" title=\"How much the timing varies from note to note when playing similar notes (same interval/CC1) in this velocity zone. Used to judge whether another zone is truly different or just noisy. (Outlier-resistant spread: median within-stratum MADn, 1.4826 x MAD.)\">Typical spread</th>"
@@ -3273,7 +3310,20 @@ juce::String buildReportHtml (const project::Project&  project,
                     html << "v" << zc.minVelocity << "&#8211;" << zc.maxVelocity;
                 else
                     html << "v" << zc.velocity;
-                html << "</td><td class=\"num\">v" << zc.velocity << "</td>"
+                html << "</td><td class=\"num\">";
+                if (! zc.sampledVelocities.empty())
+                {
+                    for (std::size_t vi = 0; vi < zc.sampledVelocities.size(); ++vi)
+                    {
+                        if (vi > 0) html << ", ";
+                        html << "v" << zc.sampledVelocities[vi];
+                    }
+                }
+                else
+                {
+                    html << "v" << zc.velocity;
+                }
+                html << "</td>"
                      << "<td class=\"num\">" << fmt1 (zc.medianMs) << " ms</td>"
                      << "<td class=\"num\">" << fmt1 (zc.ci95LowMs) << "&#8211;" << fmt1 (zc.ci95HighMs) << " ms</td>"
                      << "<td class=\"num\">" << fmt1 (zc.madnMs) << " ms</td>"
@@ -3328,6 +3378,25 @@ juce::String buildReportHtml (const project::Project&  project,
                 cc1Choices.push_back (c);
 
         const auto* rowZones = findVelocityZones (r);
+        // Check if any detected velocity zone contains 2+ sampled velocities
+        // (e.g. Legato Attack with v82 and v114 both inside v65-127).  When so,
+        // disambiguate per-velocity pills and chart labels as `v65–127@82`.
+        bool anyVelZoneMultiSampled = false;
+        if (rowZones != nullptr && rowZones->size() >= 2)
+        {
+            for (const auto& z : *rowZones)
+            {
+                int inZone = 0;
+                for (const auto& [v, _] : byVel)
+                    if (v >= z.minVelocity && v <= z.maxVelocity)
+                        ++inZone;
+                if (inZone >= 2)
+                {
+                    anyVelZoneMultiSampled = true;
+                    break;
+                }
+            }
+        }
         if (isVelStratified || isCc1Stratified)
         {
             html << "<div class=\"vel-filter-bar\" data-vel-drill=\"art-" << i << "\">\n";
@@ -3339,8 +3408,10 @@ juce::String buildReportHtml (const project::Project&  project,
                 {
                     const auto st = computeBasicStats (vals);
                     const int velRec = -static_cast<int> (std::lround (st.median));
+                    const auto tip = formatVelocityTooltip (v, rowZones, anyVelZoneMultiSampled);
                     html << "  <button type=\"button\" class=\"pill\" data-vel=\"" << v
-                         << "\">" << escapeHtmlStd (formatVelocityLabel (v, rowZones))
+                         << "\" title=\"" << escapeHtmlStd (tip) << "\">"
+                         << escapeHtmlStd (formatVelocityLabel (v, rowZones, anyVelZoneMultiSampled))
                          << " (" << escapeHtml (fmtDelay (velRec)) << ")</button>\n";
                 }
             }
@@ -3439,7 +3510,8 @@ juce::String buildReportHtml (const project::Project&  project,
                     return "<p class=\"sub\">No cells in this slice.</p>\n";
                 std::vector<std::pair<juce::String, BasicStats>> velGroups;
                 for (const auto& [v, vals] : m)
-                    velGroups.emplace_back (juce::String::fromUTF8 (formatVelocityLabel (v, rowZones).c_str()),
+                    velGroups.emplace_back (juce::String::fromUTF8 (
+                                                formatVelocityLabel (v, rowZones, anyVelZoneMultiSampled).c_str()),
                                             computeBasicStats (vals));
                 juce::String out;
                 out << renderGroupedSvg (velGroups, "Delay by velocity")
@@ -3454,7 +3526,9 @@ juce::String buildReportHtml (const project::Project&  project,
                 {
                     const auto st = computeBasicStats (vals);
                     const int rec = -static_cast<int> (std::round (st.median));
-                    out << "<tr><td>" << escapeHtmlStd (formatVelocityLabel (v, rowZones)) << "</td>"
+                    const auto tip = formatVelocityTooltip (v, rowZones, anyVelZoneMultiSampled);
+                    out << "<tr><td title=\"" << escapeHtmlStd (tip) << "\">"
+                        << escapeHtmlStd (formatVelocityLabel (v, rowZones, anyVelZoneMultiSampled)) << "</td>"
                         << "<td class=\"num\">" << st.n << "</td>"
                         << "<td class=\"num\">" << fmt1 (st.median) << " ms</td>"
                         << "<td class=\"num\">" << fmt1 (st.iqr()) << " ms</td>"

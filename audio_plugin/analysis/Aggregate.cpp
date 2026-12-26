@@ -810,6 +810,10 @@ ArticulationAggregate aggregateArticulationSamples (
             if (bucketUniqueN < aggregate_detail::kMinZoneUniqueN)
                 continue;
 
+            std::sort (acc.velocities.begin(), acc.velocities.end());
+            acc.velocities.erase (std::unique (acc.velocities.begin(), acc.velocities.end()),
+                                  acc.velocities.end());
+
             // Pick the sampled velocity closest to the zone midpoint as the
             // representative velocity for this zone.
             const int midVel = (acc.minVel + acc.maxVel) / 2;
@@ -824,9 +828,10 @@ ArticulationAggregate aggregateArticulationSamples (
             const auto [ciLo, ciHi] = aggregate_detail::medianCi95 (acc.inliers);
 
             VelocityZoneComparison zc;
-            zc.velocity      = repVel;
-            zc.minVelocity   = acc.minVel;
-            zc.maxVelocity   = acc.maxVel;
+            zc.velocity          = repVel;
+            zc.sampledVelocities = acc.velocities;
+            zc.minVelocity       = acc.minVel;
+            zc.maxVelocity       = acc.maxVel;
             zc.medianMs      = aggregate_detail::percentile (acc.inliers, 0.5);
             zc.ci95LowMs     = ciLo;
             zc.ci95HighMs    = ciHi;

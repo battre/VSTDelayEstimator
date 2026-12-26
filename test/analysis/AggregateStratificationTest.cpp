@@ -321,6 +321,7 @@ TEST (AggregateStratification, MergesVelocitiesInSameZoneAndBreaksHalfSplitTieTo
 
     EXPECT_EQ (agg.zoneComparisons[1].minVelocity, 65);
     EXPECT_EQ (agg.zoneComparisons[1].maxVelocity, 127);
+    EXPECT_EQ (agg.zoneComparisons[1].sampledVelocities, (std::vector<int> { 82, 114 }));
     EXPECT_TRUE (agg.zoneComparisons[1].isPrimary);
 }
 

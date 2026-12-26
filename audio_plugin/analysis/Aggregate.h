@@ -105,6 +105,7 @@ enum class ZoneDistinctness { None, Differs, Distinct };
 struct VelocityZoneComparison
 {
     int              velocity       { 0 };
+    std::vector<int> sampledVelocities;     ///< All sampled MIDI velocities merged into this zone (ascending)
     int              minVelocity    { 0 }; ///< zone bounds if known, else == velocity
     int              maxVelocity    { 0 };
     double           medianMs       { 0.0 };
