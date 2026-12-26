@@ -626,3 +626,38 @@ TEST (SustainOnsetDetector, EarlyPeakThresholdReturnsNulloptOnSilence)
     auto det = makeSustainOnsetDetector (SustainOnsetDetectorKind::EarlyPeakThreshold, cfg);
     EXPECT_FALSE (det->findOnset (silent, {}, 69, ms (100), ms (900), kSampleRate, -140.0f).has_value());
 }
+
+TEST (SustainOnsetDetector, EarlyPeakThresholdIgnoresFaintBowContactBeforeSlowBloom)
+{
+    using namespace vstdelayest::measure;
+
+    // Models CSS Harmonics: a faint -30 dB bow-hair whisper starts at +5 ms,
+    // while the real harmonic body blooms from +180 ms to +360 ms (peak 0.5).
+    // EarlyPeakThreshold must ignore the -30 dB whisper and anchor on the bloom.
+    const int total       = ms (1'200);
+    const int searchStart = ms (100);
+    const int whisperOn   = searchStart + ms (5);
+    const int bloomStart  = searchStart + ms (180);
+    const int bloomLen    = ms (180);
+
+    juce::AudioBuffer<float> buf (1, total);
+    buf.clear();
+    const double omega = 2.0 * juce::MathConstants<double>::pi * 880.0 / kSampleRate;
+    for (int i = whisperOn; i < total; ++i)
+    {
+        float env = 0.015f;  // ~ -30 dB relative to 0.5 peak
+        if (i >= bloomStart && i < bloomStart + bloomLen)
+            env = 0.015f + 0.485f * static_cast<float> (i - bloomStart) / static_cast<float> (bloomLen);
+        else if (i >= bloomStart + bloomLen)
+            env = 0.5f;
+        buf.setSample (0, i, env * static_cast<float> (std::sin (omega * i)));
+    }
+
+    SustainOnsetDetectorConfig cfg;
+    auto det = makeSustainOnsetDetector (SustainOnsetDetectorKind::EarlyPeakThreshold, cfg);
+    const auto idx = det->findOnset (buf, {}, 81, searchStart, total - searchStart, kSampleRate, -6.0f);
+    ASSERT_TRUE (idx.has_value());
+    const double onsetMs = (*idx - searchStart) * 1000.0 / kSampleRate;
+    EXPECT_GE (onsetMs, 150.0);
+    EXPECT_LE (onsetMs, 260.0);
+}

@@ -548,7 +548,8 @@ private:
  *  1. Smooth the 10 ms RMS envelope with the same ~25 ms moving average PAT
  *     uses, starting up to 90 ms before searchStart to measure pre-roll noise.
  *  2. Emergence t0: first frame at/after searchStart where the envelope rises
- *     +10 dB above the floor, where floor = max(preRollMedian, peakFirst1s - 50 dB).
+ *     above max(preRollMedian + 10 dB, peakFirst1s - 20 dB), ignoring faint
+ *     bow-hair/rosin transients while still triggering on quiet initial attacks.
  *  3. Early peak P: max smoothed RMS in [t0, t0 + earlyPeakWindowMs] (default 150 ms).
  *  4. Onset: first crossing of P + earlyPeakDbBelow (default -12 dB) at/after
  *     searchStart, with sub-frame linear interpolation.
@@ -630,7 +631,7 @@ public:
             preMedian = *mid;
         }
 
-        const float floorLin     = std::max (preMedian, peakFirst1s * features::dbfsToLinear (-50.0f));
+        const float floorLin     = std::max (preMedian, peakFirst1s * features::dbfsToLinear (-30.0f));
         const float emergeThresh = floorLin * features::dbfsToLinear (10.0f);
 
         std::size_t t0Idx = smoothRms.size();
