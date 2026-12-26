@@ -149,9 +149,9 @@ constexpr std::array<ParamSpec, static_cast<std::size_t> (P::Count)> kSpecs { {
       u8"delay — the goal is for the derivative to lock onto attack noise rather than the slow "
       u8"swell of a long-period fundamental.  200 Hz is sensible for piano-bass / kick / "
       u8"bass-pizz; raise it for higher-pitched sources.  Double-click to reset." },
-    { "Early-peak threshold (dB)",        -30.0, -3.0,   1.0,  -12.0,
+    { "Early-peak threshold (dB)",        -30.0, -3.0,   1.0,  -10.0,
       u8"How far below the local early peak (in dB) the Early-peak threshold detector fires.  "
-      u8"Default −12 dB (~25 % of early peak) tracks perceived onset across percussive hits, "
+      u8"Default −10 dB (~32 % of early peak) tracks perceived onset across percussive hits, "
       u8"low strings, brass sforzandos, and short swells.  Double-click to reset." },
     { "Early-peak window (ms)",            30.0, 400.0,  5.0,  150.0,
       u8"Duration after initial emergence (+10 dB above pre-roll floor) over which the local "

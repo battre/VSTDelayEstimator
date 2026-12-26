@@ -551,7 +551,7 @@ private:
  *     above max(preRollMedian + 10 dB, peakFirst1s - 20 dB), ignoring faint
  *     bow-hair/rosin transients while still triggering on quiet initial attacks.
  *  3. Early peak P: max smoothed RMS in [t0, t0 + earlyPeakWindowMs] (default 150 ms).
- *  4. Onset: first crossing of P + earlyPeakDbBelow (default -12 dB) at/after
+ *  4. Onset: first crossing of P + earlyPeakDbBelow (default -10 dB) at/after
  *     searchStart, with sub-frame linear interpolation.
  *
  *  Because P is taken strictly in the first ~150 ms after emergence, later
@@ -753,7 +753,7 @@ juce::String describeSustainOnsetDetectorKind (SustainOnsetDetectorKind k)
         case SustainOnsetDetectorKind::EarlyPeakThreshold:
             return app::utf8 (u8"Emergence + local early-peak threshold: finds when the smoothed RMS "
                                  u8"first rises +10 dB above the pre-roll noise floor, measures the local "
-                                 u8"peak P over the next 150 ms, and fires at P − 12 dB.  Immune to late "
+                                 u8"peak P over the next 150 ms, and fires at P − 10 dB.  Immune to late "
                                  u8"crescendos and overblown harmonic surges on slow swells.");
     }
     return {};

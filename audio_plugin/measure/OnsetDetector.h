@@ -119,7 +119,7 @@ struct OnsetDetectorConfig
     double highPassCutoffHz           { 200.0 };
 
     // EarlyPeakThreshold — emergence + local early-peak threshold.
-    float  earlyPeakDbBelow           { -12.0f };
+    float  earlyPeakDbBelow           { -10.0f };
     int    earlyPeakWindowMs          { 150 };
 };
 

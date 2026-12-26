@@ -234,7 +234,7 @@ Node convert<ShortOnsetConfig>::encode (const ShortOnsetConfig& rhs)
     node["spectral_flux_rise_factor"]  = rhs.spectralFluxRiseFactor;
     node["hfc_rise_factor"]            = rhs.hfcRiseFactor;
     node["high_pass_cutoff_hz"]        = rhs.highPassCutoffHz;
-    if (rhs.earlyPeakDbBelow != -12.0f)
+    if (rhs.earlyPeakDbBelow != -10.0f)
         node["early_peak_db_below"]    = rhs.earlyPeakDbBelow;
     if (rhs.earlyPeakWindowMs != 150)
         node["early_peak_window_ms"]   = rhs.earlyPeakWindowMs;
@@ -318,7 +318,7 @@ Node convert<SustainOnsetConfig>::encode (const SustainOnsetConfig& rhs)
     node["spectral_fft_size"]          = rhs.spectralFftSize;
     node["spectral_hop_size"]          = rhs.spectralHopSize;
     node["flux_dt_peak_fraction"]      = rhs.fluxDtPeakFraction;
-    if (rhs.earlyPeakDbBelow != -12.0f)
+    if (rhs.earlyPeakDbBelow != -10.0f)
         node["early_peak_db_below"]    = rhs.earlyPeakDbBelow;
     if (rhs.earlyPeakWindowMs != 150)
         node["early_peak_window_ms"]   = rhs.earlyPeakWindowMs;

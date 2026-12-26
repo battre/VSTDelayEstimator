@@ -896,7 +896,7 @@ juce::String describeOnsetDetectorKind (OnsetDetectorKind k)
                                  "slower ramped attacks.");
         case OnsetDetectorKind::EarlyPeakThreshold:
             return app::utf8 (u8"Recommended default.  Finds emergence (+10 dB above pre-roll floor), "
-                                 u8"takes the local peak within the next 150 ms, and triggers at −12 dB "
+                                 u8"takes the local peak within the next 150 ms, and triggers at −10 dB "
                                  u8"below that early peak (sub-frame interpolated).  Immune to low-register "
                                  u8"cycle ripple, brass/string sforzando blooms, and slow one-shot swells "
                                  u8"while matching sharp percussive hits within 2–3 ms.");

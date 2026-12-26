@@ -134,7 +134,7 @@ struct SustainOnsetDetectorConfig
 
     // EarlyPeakThreshold
     /** Threshold in dB below the local early peak P (e.g. -12 dB). */
-    float earlyPeakDbBelow      { -12.0f };
+    float earlyPeakDbBelow      { -10.0f };
     /** Window (ms) after emergence t0 over which the local early peak P is taken. */
     int   earlyPeakWindowMs     { 150 };
 };

@@ -114,9 +114,9 @@ constexpr std::array<ParamSpec, static_cast<std::size_t> (P::Count)> kSpecs { {
       u8"3-bin frequency max-filter vibrato suppression) at which the detector fires.  Same scaling "
       u8"logic as the slope / d/dt detectors — lower fires earlier, higher fires at the steepest "
       u8"moment.  Catches tonal swells whose harmonic content evolves abruptly.  Double-click to reset." },
-    { "Threshold (dB below early peak)", -30.0, -3.0, 1.0, -12.0,
+    { "Threshold (dB below early peak)", -30.0, -3.0, 1.0, -10.0,
       u8"Early-peak threshold detector: fires when the smoothed RMS reaches this many dB below the "
-      u8"local peak P measured in the early window after emergence.  −12 dB is the cross-validated "
+      u8"local peak P measured in the early window after emergence.  −10 dB is the cross-validated "
       u8"default; lower (e.g. −15 dB) fires earlier, higher (e.g. −9 dB) fires later.  Double-click to reset." },
     { "Early-peak window (ms)",   50.0, 400.0, 10.0, 150.0,
       u8"Early-peak threshold detector: duration (ms) after initial emergence over which the local "

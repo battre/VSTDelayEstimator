@@ -145,7 +145,7 @@ struct ShortOnsetConfig
     /** Cutoff for the high-pass-filtered RMS-derivative variant. */
     double highPassCutoffHz          { 200.0 };
     /** Early-peak threshold parameters (shared defaults with SustainOnsetConfig). */
-    float  earlyPeakDbBelow          { -12.0f };
+    float  earlyPeakDbBelow          { -10.0f };
     int    earlyPeakWindowMs         { 150 };
 
 #pragma clang diagnostic push
@@ -176,7 +176,7 @@ struct SustainOnsetConfig
     int    spectralFftSize            { 2048 };
     int    spectralHopSize            { 256 };
     float  fluxDtPeakFraction         { 0.30f };
-    float  earlyPeakDbBelow           { -12.0f };
+    float  earlyPeakDbBelow           { -10.0f };
     int    earlyPeakWindowMs          { 150 };
 
 #pragma clang diagnostic push
