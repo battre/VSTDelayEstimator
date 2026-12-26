@@ -1296,6 +1296,15 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         atkSum.suggestions =
             convertSuggestions(analysis::computeSuggestions(atkSin));
 
+        if (atkSum.nValid > 0) {
+          try {
+            analysis::writeBackAttackRecommendation(entry.file, atkRec);
+          } catch (...) {
+            atkSum.warnings.push_back(
+                "Failed to write attack recommendation back to articulation YAML");
+          }
+        }
+
         summary.articulations.push_back(std::move(atkSum));
       }
     }

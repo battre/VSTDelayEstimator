@@ -26,6 +26,7 @@
 #include "../../app/Utf8.h"
 #include "../../io/YamlIO.h"
 #include "../../measure/Cell.h"
+#include "../../schemas/InstrumentSummary.h"
 
 namespace vstdelayest::ui::pages
 {
@@ -474,11 +475,51 @@ void AuditionPage::refreshArticulationCombo()
 
     int comboId = 1;
     int matchedIndex = -1;
+
+    // Fallback attack delays from latest summary.yaml for legacy projects whose
+    // articulation YAML was written before CLI wrote recommended_attack_delay_ms.
+    std::unordered_map<std::string, int> summaryAttackDelayByName;
+    {
+        auto sumFile = project.root().getChildFile ("latest_summary.yaml");
+        if (! sumFile.existsAsFile())
+        {
+            const auto runDir = project.lastRunDir();
+            if (runDir.isDirectory())
+                sumFile = runDir.getChildFile ("summary.yaml");
+        }
+        if (sumFile.existsAsFile())
+        {
+            try
+            {
+                const auto sum = io::YamlIO::load (sumFile).as<schemas::InstrumentSummary>();
+                for (const auto& a : sum.articulations)
+                {
+                    if (a.type == schemas::ArticulationType::Legato
+                        && a.typeLabel == "Legato Attack"
+                        && a.nValid > 0)
+                    {
+                        summaryAttackDelayByName[a.name] = a.recommendedTrackDelayMs;
+                    }
+                }
+            }
+            catch (...) { /* best-effort fallback */ }
+        }
+    }
+
     for (const auto& f : project.articulationFiles())
     {
         try
         {
             auto art = ArticulationFormIo::load (f);
+            if (art.type == schemas::ArticulationType::Legato
+                && ! art.recommendedAttackDelayMs.has_value())
+            {
+                if (const auto it = summaryAttackDelayByName.find (art.name);
+                    it != summaryAttackDelayByName.end())
+                {
+                    art.recommendedAttackDelayMs = it->second;
+                }
+            }
             ArticulationEntry entry;
             entry.file         = f;
             entry.displayName  = juce::String (art.name);
