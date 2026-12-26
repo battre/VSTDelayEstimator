@@ -361,6 +361,54 @@ TEST (AuditionPage, LegatoSeedsAndSavesDualAttackAndTransitionDelays)
     EXPECT_EQ (reloaded.chosenTrackDelayMs.value_or (0),  -240);
 }
 
+TEST (AuditionPage, RecommendedButtonRespectsConfiguredVelocity)
+{
+    using namespace vstdelayest;
+
+    ScopedTempDir tmp;
+    auto proj = project::ProjectScaffold::create (tmp.root(), "LegatoVelRec");
+    const auto artDir = proj.root().getChildFile ("articulations");
+    artDir.createDirectory();
+    {
+        schemas::Articulation a;
+        a.name = "Legato";
+        a.type = schemas::ArticulationType::Legato;
+        schemas::LegatoConfig leg;
+        leg.intervals = { 2 };
+        a.legato = leg;
+        a.recommendedAttackDelayMs = -80;
+        a.recommendedTrackDelayMs  = -233;
+        a.recommendedAttackDelayMsByVelocity = { { 32, -65 }, { 100, -80 } };
+        a.recommendedTrackDelayMsByVelocity  = { { 32, -310 }, { 82, -233 }, { 114, -140 } };
+        io::YamlIO::saveAtomic (artDir.getChildFile ("legato.yaml"),
+                                YAML::convert<schemas::Articulation>::encode (a));
+    }
+    proj.refresh();
+
+    audition::AuditionEngine engine;
+    ui::pages::AuditionPage page (engine, proj);
+    page.setBounds (0, 0, 880, 700);
+
+    auto* recBtn = findButtonByText (page, "Recommended");
+    ASSERT_NE (recBtn, nullptr);
+
+    // Default velocity is 100 -> nearest attack is v100 (-80), nearest transition is v114 (-140).
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -80.0);
+    EXPECT_DOUBLE_EQ (page.getNote2DelayValue(), -140.0);
+
+    // Change velocity to 32 and click Recommended -> both sliders update to v32 values.
+    page.setVelocity (32);
+    recBtn->onClick();
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -65.0);
+    EXPECT_DOUBLE_EQ (page.getNote2DelayValue(), -310.0);
+
+    // Change velocity to 80 and click Recommended -> nearest attack v100 (-80), transition v82 (-233).
+    page.setVelocity (80);
+    recBtn->onClick();
+    EXPECT_DOUBLE_EQ (page.getNote1DelayValue(), -80.0);
+    EXPECT_DOUBLE_EQ (page.getNote2DelayValue(), -233.0);
+}
+
 TEST (AuditionPage, ManualAnchorButtonAveragesRegularAndLegatoAnchors)
 {
     using namespace vstdelayest;

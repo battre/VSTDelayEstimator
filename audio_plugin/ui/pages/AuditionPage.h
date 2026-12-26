@@ -68,6 +68,7 @@ public:
 
     void selectPreviousArticulation();
     void selectNextArticulation();
+    void setVelocity (int vel);
 
     [[nodiscard]] int          getCurrentArticulationIndex() const noexcept { return currentIndex; }
     [[nodiscard]] int          getArticulationCount()        const noexcept { return static_cast<int> (articulations.size()); }

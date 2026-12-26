@@ -450,6 +450,12 @@ void AuditionPage::selectNextArticulation()
     articulationCombo.setSelectedId (currentIndex + 2, juce::sendNotificationSync);
 }
 
+void AuditionPage::setVelocity (int vel)
+{
+    velocitySlider.setValue (static_cast<double> (juce::jlimit (1, 127, vel)),
+                             juce::sendNotificationSync);
+}
+
 void AuditionPage::updateAuditionOverview()
 {
     int auditioned = 0;
@@ -642,23 +648,61 @@ void AuditionPage::onArticulationChanged()
     }
 
     // Seed the delay slider(s).
-    // For Legato: Note 1 (attack) uses chosenAttack → recommendedAttack →
-    // chosenTrack → recommendedTrack → 0; Note 2 (transition) uses
-    // chosenTrack → recommendedTrack → 0 so both measured delays can be
-    // verified against the click simultaneously.
+    // For Legato: Note 1 (attack) uses chosenAttack → velocity-resolved
+    // recommendedAttack → chosenTrack → velocity-resolved recommendedTrack → 0;
+    // Note 2 (transition) uses chosenTrack → velocity-resolved recommendedTrack → 0
+    // so both measured delays match the configured velocity right away.
+    const int vel = juce::jlimit (1, 127, static_cast<int> (std::round (velocitySlider.getValue())));
+    auto resolveForVel = [vel] (const std::vector<VelocityLayerHint>& layers,
+                                const std::map<int, int>&             byVelMap,
+                                std::optional<int>                    overallRec) -> std::optional<int>
+    {
+        if (! layers.empty())
+        {
+            for (const auto& l : layers)
+                if (l.minVelocity > 0 && l.maxVelocity >= l.minVelocity
+                    && vel >= l.minVelocity && vel <= l.maxVelocity)
+                    return l.recommendedTrackDelayMs;
+            int bestDist = 1000;
+            const VelocityLayerHint* best = nullptr;
+            for (const auto& l : layers)
+                if (const int d = std::abs (l.velocity - vel); d < bestDist)
+                    { bestDist = d; best = &l; }
+            if (best != nullptr)
+                return best->recommendedTrackDelayMs;
+        }
+        if (! byVelMap.empty())
+        {
+            int bestVal  = byVelMap.begin()->second;
+            int bestDist = std::abs (byVelMap.begin()->first - vel);
+            for (const auto& [v, d] : byVelMap)
+                if (std::abs (v - vel) < bestDist)
+                    { bestDist = std::abs (v - vel); bestVal = d; }
+            return bestVal;
+        }
+        return overallRec;
+    };
+
+    const auto recPrimary = resolveForVel (entry.primaryVelLayers,
+                                           entry.data.recommendedTrackDelayMsByVelocity,
+                                           entry.data.recommendedTrackDelayMs);
+    const auto recAttack  = resolveForVel (entry.attackVelLayers,
+                                           entry.data.recommendedAttackDelayMsByVelocity,
+                                           entry.data.recommendedAttackDelayMs);
+
     int initialNote1 = 0;
     int initialNote2 = 0;
     if (entry.data.type == schemas::ArticulationType::Legato)
     {
         if (entry.data.chosenTrackDelayMs.has_value())
             initialNote2 = *entry.data.chosenTrackDelayMs;
-        else if (entry.data.recommendedTrackDelayMs.has_value())
-            initialNote2 = *entry.data.recommendedTrackDelayMs;
+        else if (recPrimary.has_value())
+            initialNote2 = *recPrimary;
 
         if (entry.data.chosenAttackDelayMs.has_value())
             initialNote1 = *entry.data.chosenAttackDelayMs;
-        else if (entry.data.recommendedAttackDelayMs.has_value())
-            initialNote1 = *entry.data.recommendedAttackDelayMs;
+        else if (recAttack.has_value())
+            initialNote1 = *recAttack;
         else
             initialNote1 = initialNote2;
     }
@@ -666,8 +710,8 @@ void AuditionPage::onArticulationChanged()
     {
         if (entry.data.chosenTrackDelayMs.has_value())
             initialNote1 = *entry.data.chosenTrackDelayMs;
-        else if (entry.data.recommendedTrackDelayMs.has_value())
-            initialNote1 = *entry.data.recommendedTrackDelayMs;
+        else if (recPrimary.has_value())
+            initialNote1 = *recPrimary;
         initialNote2 = initialNote1;
     }
     resetDelayTo (initialNote1);
@@ -1027,31 +1071,80 @@ void AuditionPage::applyRecommendedDelay()
 {
     if (currentIndex < 0)
         return;
-    const auto& art = articulations[static_cast<std::size_t> (currentIndex)].data;
+    const auto& entry = articulations[static_cast<std::size_t> (currentIndex)];
+    const auto& art   = entry.data;
+    const int vel     = juce::jlimit (1, 127, static_cast<int> (std::round (velocitySlider.getValue())));
+
+    auto resolveForVel = [vel] (const std::vector<VelocityLayerHint>& layers,
+                                const std::map<int, int>&             byVelMap,
+                                std::optional<int>                    overallRec) -> std::optional<int>
+    {
+        if (! layers.empty())
+        {
+            for (const auto& l : layers)
+                if (l.minVelocity > 0 && l.maxVelocity >= l.minVelocity
+                    && vel >= l.minVelocity && vel <= l.maxVelocity)
+                    return l.recommendedTrackDelayMs;
+            int bestDist = 1000;
+            const VelocityLayerHint* best = nullptr;
+            for (const auto& l : layers)
+                if (const int d = std::abs (l.velocity - vel); d < bestDist)
+                    { bestDist = d; best = &l; }
+            if (best != nullptr)
+                return best->recommendedTrackDelayMs;
+        }
+        if (! byVelMap.empty())
+        {
+            int bestVal  = byVelMap.begin()->second;
+            int bestDist = std::abs (byVelMap.begin()->first - vel);
+            for (const auto& [v, d] : byVelMap)
+                if (std::abs (v - vel) < bestDist)
+                    { bestDist = std::abs (v - vel); bestVal = d; }
+            return bestVal;
+        }
+        return overallRec;
+    };
+
+    const auto recPrimary = resolveForVel (entry.primaryVelLayers,
+                                           art.recommendedTrackDelayMsByVelocity,
+                                           art.recommendedTrackDelayMs);
+
     if (art.type == schemas::ArticulationType::Legato)
     {
-        const auto recTrans = art.recommendedTrackDelayMs;
-        const auto recAtk   = art.recommendedAttackDelayMs.has_value()
-                                  ? art.recommendedAttackDelayMs
-                                  : recTrans;
-        if (! recTrans.has_value() && ! recAtk.has_value())
+        const auto recAtkRaw = resolveForVel (entry.attackVelLayers,
+                                              art.recommendedAttackDelayMsByVelocity,
+                                              art.recommendedAttackDelayMs);
+        const auto recAtk    = recAtkRaw.has_value() ? recAtkRaw : recPrimary;
+        if (! recPrimary.has_value() && ! recAtk.has_value())
         {
             statusLabel.setText (app::utf8 (u8"No recommendation yet — run Analyze first."),
                                   juce::dontSendNotification);
             return;
         }
         const int note1Ms = recAtk.value_or (0);
-        const int note2Ms = recTrans.value_or (note1Ms);
+        const int note2Ms = recPrimary.value_or (note1Ms);
         resetDelayTo (note1Ms);
         delaySlider2.setValue (static_cast<double> (note2Ms), juce::dontSendNotification);
         rebuildPhrase();
+        statusLabel.setText (
+            entry.displayName
+                + app::utf8 (u8" — recommended at v") + juce::String (vel)
+                + ": attack " + juce::String (note1Ms)
+                + " ms, transition " + juce::String (note2Ms) + " ms",
+            juce::dontSendNotification);
         return;
     }
-    if (const auto rec = art.recommendedTrackDelayMs; rec.has_value())
+
+    if (recPrimary.has_value())
     {
-        resetDelayTo (*rec);
-        delaySlider2.setValue (static_cast<double> (*rec), juce::dontSendNotification);
+        resetDelayTo (*recPrimary);
+        delaySlider2.setValue (static_cast<double> (*recPrimary), juce::dontSendNotification);
         rebuildPhrase();
+        statusLabel.setText (
+            entry.displayName
+                + app::utf8 (u8" — recommended at v") + juce::String (vel)
+                + ": " + juce::String (*recPrimary) + " ms",
+            juce::dontSendNotification);
     }
     else
     {
