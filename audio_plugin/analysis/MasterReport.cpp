@@ -720,7 +720,7 @@ td.delay-col { min-width: 145px; }
   letter-spacing: 0.04em;
   padding: 0 4px;
   border-radius: 3px;
-  margin-left: 4px;
+  margin-right: 4px;
   vertical-align: 1px;
 }
 .vel-tag-main { background: rgba(91, 155, 248, 0.16); color: var(--accent); }
@@ -1284,7 +1284,7 @@ const char* renderScript()
               : (isPrim
                   ? '<span class="vel-tag vel-tag-main" title="Primary playing velocity zone used for the headline delay.">main</span>'
                   : '');
-            return '<span class="' + cls + '">' + velLbl + ': ' + escHtml(fmtDelay(vl.recommendedTrackDelayMs)) + tag + '</span>';
+            return '<span class="' + cls + '">' + tag + velLbl + ': ' + escHtml(fmtDelay(vl.recommendedTrackDelayMs)) + '</span>';
           }).join('') + '</span>';
           velMedianHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
             const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
