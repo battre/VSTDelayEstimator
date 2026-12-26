@@ -119,10 +119,16 @@ private:
      *  articulation type and note mode, then re-layout. */
     void refreshControlVisibility();
 
-    /** Re-populate the Legato Interval combo from the current articulation's
-     *  `LegatoConfig.intervals`, falling back to `{2}` when none are
-     *  configured.  Preserves the previously-picked interval when present
-     *  in the new list. */
+    /** Re-populate Note Mode combo for the current articulation type (offering
+     *  `Scale (legato)` only for Legato articulations). */
+    void refreshNoteModeCombo (bool resetToDefaultForType);
+
+    /** Re-populate the Scale Start Note dropdown with all valid roots in
+     *  `validScaleRootRange(art.range)`. */
+    void refreshScaleRootCombo();
+
+    /** Re-populate the Trill Interval combo from the current articulation's
+     *  `LegatoConfig.intervals`, falling back to `{1, 2}`. */
     void refreshLegatoIntervalCombo();
 
     /** Collect the current control state into a builder options struct. */
@@ -134,6 +140,10 @@ private:
     audition::AuditionEngine& engine;
     project::Project&         project;
 
+    juce::Label      bpmLabel;
+    juce::Slider     bpmSlider;
+    juce::Label      noteSpeedLabel;
+    juce::ComboBox   noteSpeedCombo;
     juce::Label      articulationLabel;
     juce::ComboBox   articulationCombo;
     juce::TextButton prevButton    { "Prev" };
@@ -143,20 +153,18 @@ private:
     juce::ComboBox   noteModeCombo;
     juce::Label      noteLabel;
     juce::Slider     noteSlider;     ///< inc-dec; readout shows note name
+    juce::Label      scaleRootLabel;
+    juce::ComboBox   scaleRootCombo; ///< start note dropdown for Scale / Scale (legato)
     juce::Label      velocityLabel;
     juce::Slider     velocitySlider;
-    juce::Label      legatoPatternLabel;
-    juce::ComboBox   legatoPatternCombo;
     juce::Label      legatoIntervalLabel;
     juce::ComboBox   legatoIntervalCombo;
     juce::Label      legatoDirectionLabel;
     juce::ComboBox   legatoDirectionCombo;
-    juce::Label      bpmLabel;
-    juce::Slider     bpmSlider;
     juce::Label      delayLabel;
     juce::Slider     delaySlider;
     juce::Label      delayLabel2;
-    juce::Slider     delaySlider2;   ///< Note-2 delay for two-note slurs
+    juce::Slider     delaySlider2;   ///< Transition delay for Scale (legato)
     juce::Label      monitorLabel;
     juce::ComboBox   monitorCombo;
     juce::TextButton playButton    { "Play" };

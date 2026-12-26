@@ -116,48 +116,106 @@ TEST (PhraseBuilder, WalkRangeSustainHasOneHeldNotePerStep)
     EXPECT_EQ (noteOffs, static_cast<int> (notes.size()));
 }
 
-TEST (PhraseBuilder, LegatoTwoNoteSlurUpUsesIntervalAndDirection)
+TEST (PhraseBuilder, NoteSpeedControlsStepLengthAndEightyPercentDutyCycle)
 {
-    auto art = makeArticulation (ArticulationType::Legato, 60, 60, 1);
-    PhraseBuilderOptions opts;
-    opts.noteMode = PhraseBuilderOptions::NoteMode::SpecificNote;
-    opts.specificNote = 60;
-    opts.legatoPattern    = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
-    opts.legatoInterval   = 5;
-    opts.legatoDirectionUp = true;
-    const auto p = buildPhrase (art, opts);
-    const auto notes = noteOnNotes (p);
-    ASSERT_EQ (notes.size(), 2u);
-    EXPECT_EQ (notes[0], 60);
-    EXPECT_EQ (notes[1], 65);
+    auto art = makeArticulation (ArticulationType::Short, 60, 60, 1);
+    using Speed = PhraseBuilderOptions::NoteSpeed;
+    const std::pair<Speed, double> cases[] = {
+        { Speed::Eighth,  0.5 },
+        { Speed::Quarter, 1.0 },
+        { Speed::Half,    2.0 },
+        { Speed::Whole,   4.0 },
+    };
+    for (const auto& [spd, expectedStep] : cases)
+    {
+        PhraseBuilderOptions opts;
+        opts.noteMode     = PhraseBuilderOptions::NoteMode::SpecificNote;
+        opts.specificNote = 60;
+        opts.noteSpeed    = spd;
+        const auto p = buildPhrase (art, opts);
+        EXPECT_DOUBLE_EQ (p.lengthBeats, expectedStep);
+        ASSERT_EQ (p.events.size(), 2u);
+        EXPECT_TRUE (p.events[0].noteOn);
+        EXPECT_DOUBLE_EQ (p.events[0].beats, 0.0);
+        EXPECT_FALSE (p.events[1].noteOn);
+        EXPECT_NEAR (p.events[1].beats, expectedStep * 0.80, 1e-6);
+    }
 }
 
-TEST (PhraseBuilder, LegatoTwoNoteSlurDownNegatesInterval)
+TEST (PhraseBuilder, ScaleLegatoBuildsUpRestDownRestWithAttackAndTransitionOffsets)
 {
-    auto art = makeArticulation (ArticulationType::Legato, 60, 60, 1);
+    auto art = makeArticulation (ArticulationType::Legato, 48, 84, 1);
     PhraseBuilderOptions opts;
-    opts.noteMode = PhraseBuilderOptions::NoteMode::SpecificNote;
-    opts.specificNote = 60;
-    opts.legatoPattern    = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
-    opts.legatoInterval   = 5;
-    opts.legatoDirectionUp = false;
+    opts.noteMode           = PhraseBuilderOptions::NoteMode::ScaleLegato;
+    opts.scaleRootNote      = 60;  // C4
+    opts.noteSpeed          = PhraseBuilderOptions::NoteSpeed::Eighth;  // 0.5 beat/step
+    opts.note2DelayOffsetMs = -80.0;
+
     const auto p = buildPhrase (art, opts);
+    // 16 steps * 0.5 beats = 8.0 beats (2 bars of 4/4).
+    EXPECT_DOUBLE_EQ (p.lengthBeats, 8.0);
+
+    const std::vector<int> expectedNotes = {
+        60, 62, 64, 65, 67, 69, 71,  // C4..B4 (steps 0..6, rest at step 7)
+        72, 71, 69, 67, 65, 64, 62   // C5..D4 (steps 8..14, rest at step 15)
+    };
     const auto notes = noteOnNotes (p);
-    ASSERT_EQ (notes.size(), 2u);
-    EXPECT_EQ (notes[0], 60);
-    EXPECT_EQ (notes[1], 55);
+    EXPECT_EQ (notes, expectedNotes);
+
+    // Check note-on beat positions & attack vs transition delay offsets.
+    std::vector<vstdelayest::audition::PhraseEvent> ons;
+    for (const auto& e : p.events)
+        if (e.noteOn) ons.push_back (e);
+    ASSERT_EQ (ons.size(), 14u);
+
+    for (std::size_t i = 0; i < 7; ++i)
+    {
+        EXPECT_DOUBLE_EQ (ons[i].beats, static_cast<double> (i) * 0.5);
+        EXPECT_DOUBLE_EQ (ons[i].delayOffsetMs, (i == 0) ? 0.0 : -80.0);
+    }
+    for (std::size_t i = 0; i < 7; ++i)
+    {
+        EXPECT_DOUBLE_EQ (ons[7 + i].beats, static_cast<double> (8 + i) * 0.5);
+        EXPECT_DOUBLE_EQ (ons[7 + i].delayOffsetMs, (i == 0) ? 0.0 : -80.0);
+    }
 }
 
-TEST (PhraseBuilder, LegatoSingleNoteDropsToSustainShape)
+TEST (PhraseBuilder, ScaleNonLegatoUsesEightyPercentGateAndZeroOffset)
+{
+    auto art = makeArticulation (ArticulationType::Sustain, 48, 84, 1);
+    PhraseBuilderOptions opts;
+    opts.noteMode           = PhraseBuilderOptions::NoteMode::Scale;
+    opts.scaleRootNote      = 60;
+    opts.noteSpeed          = PhraseBuilderOptions::NoteSpeed::Quarter;
+    opts.note2DelayOffsetMs = -50.0;  // must be ignored for non-legato scale
+
+    const auto p = buildPhrase (art, opts);
+    EXPECT_DOUBLE_EQ (p.lengthBeats, 16.0);
+    EXPECT_EQ (noteOnNotes (p).size(), 14u);
+    for (const auto& e : p.events)
+        EXPECT_DOUBLE_EQ (e.delayOffsetMs, 0.0);
+}
+
+TEST (PhraseBuilder, ValidScaleRootRangeAndDefaultRootFitOneOctave)
+{
+    const PlayableRange r { 55, 84, 1 };  // G3..C6
+    const auto [lo, hi] = vstdelayest::audition::validScaleRootRange (r);
+    EXPECT_EQ (lo, 55);
+    EXPECT_EQ (hi, 72);  // C5 + 12 = C6 (84)
+    const int defRoot = vstdelayest::audition::defaultScaleRoot (r);
+    EXPECT_GE (defRoot, lo);
+    EXPECT_LE (defRoot, hi);
+    EXPECT_EQ (defRoot % 12, 0);  // prefers a C (C4 = 60)
+}
+
+TEST (PhraseBuilder, LegatoSpecificNoteDropsToAttackOnlyShape)
 {
     auto art = makeArticulation (ArticulationType::Legato, 60, 60, 1);
     PhraseBuilderOptions opts;
-    opts.noteMode = PhraseBuilderOptions::NoteMode::SpecificNote;
+    opts.noteMode     = PhraseBuilderOptions::NoteMode::SpecificNote;
     opts.specificNote = 60;
-    opts.legatoPattern = PhraseBuilderOptions::LegatoPattern::SingleNote;
     const auto p = buildPhrase (art, opts);
     const auto notes = noteOnNotes (p);
-    // One note, one note-off — no slur partner.
     ASSERT_EQ (notes.size(), 1u);
     EXPECT_EQ (notes[0], 60);
     int noteOffs = 0;
@@ -209,62 +267,6 @@ TEST (PhraseBuilder, SuggestedBpmIsNinetyTwoForEveryType)
     EXPECT_DOUBLE_EQ (suggestedBpmFor (ArticulationType::Legato),     92.0);
 }
 
-TEST (PhraseBuilder, SustainTwoNoteSlurEmitsPartnerWithInterval)
-{
-    auto art = makeArticulation (ArticulationType::Sustain, 60, 60, 1);
-    PhraseBuilderOptions opts;
-    opts.noteMode = PhraseBuilderOptions::NoteMode::SpecificNote;
-    opts.specificNote = 60;
-    opts.legatoPattern    = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
-    opts.legatoInterval   = 1;
-    opts.legatoDirectionUp = true;
-    const auto p = buildPhrase (art, opts);
-    const auto notes = noteOnNotes (p);
-    ASSERT_EQ (notes.size(), 2u);
-    EXPECT_EQ (notes[0], 60);
-    EXPECT_EQ (notes[1], 61);  // 1 semitone up from the sustain note
-}
-
-TEST (PhraseBuilder, TwoNoteSlurAppliesPerEventDelayOffsetToPartner)
-{
-    auto art = makeArticulation (ArticulationType::Legato, 60, 60, 1);
-    PhraseBuilderOptions opts;
-    opts.noteMode = PhraseBuilderOptions::NoteMode::SpecificNote;
-    opts.specificNote = 60;
-    opts.legatoPattern   = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
-    opts.legatoInterval  = 2;
-    opts.legatoDirectionUp = true;
-    opts.note2DelayOffsetMs = 17.0;
-    const auto p = buildPhrase (art, opts);
-
-    // Note 1's note-on keeps delayOffsetMs == 0; Note 1's note-off and Note 2's
-    // note-on/note-off all carry the Note-2 offset so Note 1 always overlaps
-    // Note 2 by 0.5 beats to trigger a true legato transition regardless of
-    // relative Note-1 / Note-2 delay offsets.
-    for (const auto& e : p.events)
-    {
-        if (e.note == 60 && e.noteOn)
-            EXPECT_DOUBLE_EQ (e.delayOffsetMs, 0.0);
-        else if (e.note == 60 && ! e.noteOn)
-            EXPECT_DOUBLE_EQ (e.delayOffsetMs, 17.0);
-        else if (e.note == 62)
-            EXPECT_DOUBLE_EQ (e.delayOffsetMs, 17.0);
-    }
-}
-
-TEST (PhraseBuilder, SingleNotePatternIgnoresNote2DelayOffset)
-{
-    auto art = makeArticulation (ArticulationType::Sustain, 60, 60, 1);
-    PhraseBuilderOptions opts;
-    opts.noteMode = PhraseBuilderOptions::NoteMode::SpecificNote;
-    opts.specificNote = 60;
-    opts.legatoPattern = PhraseBuilderOptions::LegatoPattern::SingleNote;
-    opts.note2DelayOffsetMs = 17.0;  // should not surface anywhere
-    const auto p = buildPhrase (art, opts);
-    for (const auto& e : p.events)
-        EXPECT_DOUBLE_EQ (e.delayOffsetMs, 0.0);
-}
-
 TEST (PhraseBuilder, RandomModeStaysWithinPlayableRangeAndIsDeterministicForSeed)
 {
     const auto art = makeArticulation (ArticulationType::Short, 55, 79, 6);
@@ -286,58 +288,6 @@ TEST (PhraseBuilder, RandomModeStaysWithinPlayableRangeAndIsDeterministicForSeed
     {
         EXPECT_GE (n, 55);
         EXPECT_LE (n, 79);
-    }
-}
-
-TEST (PhraseBuilder, RandomLegatoKeepsBothStartAndTargetWithinPlayableRange)
-{
-    const auto art = makeArticulation (ArticulationType::Legato, 55, 67, 6);
-
-    for (const bool dirUp : { true, false })
-    {
-        PhraseBuilderOptions opts;
-        opts.noteMode          = PhraseBuilderOptions::NoteMode::Random;
-        opts.legatoPattern     = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
-        opts.legatoInterval    = 5;
-        opts.legatoDirectionUp = dirUp;
-        opts.randomSeed        = dirUp ? 42u : 99u;
-
-        const auto p     = buildPhrase (art, opts);
-        const auto notes = noteOnNotes (p);
-        ASSERT_GE (notes.size(), 16u);
-        ASSERT_EQ (notes.size() % 2u, 0u);
-
-        const int expectedDelta = dirUp ? 5 : -5;
-        for (std::size_t i = 0; i < notes.size(); i += 2)
-        {
-            const int start  = notes[i];
-            const int target = notes[i + 1];
-            EXPECT_GE (start,  55);
-            EXPECT_LE (start,  67);
-            EXPECT_GE (target, 55);
-            EXPECT_LE (target, 67);
-            EXPECT_EQ (target - start, expectedDelta);
-        }
-    }
-}
-
-TEST (PhraseBuilder, RandomLegatoClampsTargetWhenIntervalExceedsRange)
-{
-    const auto art = makeArticulation (ArticulationType::Legato, 60, 62, 1);
-    PhraseBuilderOptions opts;
-    opts.noteMode          = PhraseBuilderOptions::NoteMode::Random;
-    opts.legatoPattern     = PhraseBuilderOptions::LegatoPattern::TwoNoteSlur;
-    opts.legatoInterval    = 7;
-    opts.legatoDirectionUp = true;
-    opts.randomSeed        = 7u;
-
-    const auto p     = buildPhrase (art, opts);
-    const auto notes = noteOnNotes (p);
-    ASSERT_GT (notes.size(), 0u);
-    for (const int n : notes)
-    {
-        EXPECT_GE (n, 60);
-        EXPECT_LE (n, 62);
     }
 }
 

@@ -69,6 +69,14 @@ public:
     void setPhrase       (Phrase phrase);
     void setBpm          (double bpm);
     void setDelayMs      (double delayMs);
+    void setCountInBeats (int beats) noexcept
+    {
+        countInBeats.store (std::max (0, beats), std::memory_order_release);
+    }
+    [[nodiscard]] int getCountInBeats() const noexcept
+    {
+        return countInBeats.load (std::memory_order_acquire);
+    }
     void setMonitorMode  (MonitorMode m) noexcept
     {
         monitorMode.store (m, std::memory_order_release);
@@ -101,6 +109,7 @@ private:
     std::atomic<bool>   playing       { false };
     std::atomic<double>     bpm           { 92.0 };
     std::atomic<double>     delayMs       { 0.0 };
+    std::atomic<int>        countInBeats  { 4 };
     std::atomic<MonitorMode> monitorMode  { MonitorMode::Overlay };
     /** One-shot panic flag: set by `allNotesOff()`, cleared by the audio
      *  thread once the panic events have been emitted. */
@@ -140,9 +149,20 @@ private:
     std::shared_ptr<const Snapshot> activeSnapshot;
     bool                            prefixEmitted      { false };
 
-    /** Sample position within the current phrase loop.  Reset whenever a
-     *  new phrase is installed or play() is pressed after a rewind. */
+    /** Sample position within the current phrase loop.  Starts at
+     *  `-countInBeats * samplesPerBeat` when armed so the user hears a
+     *  4-beat count-in before beat 0 of the phrase (and negative track
+     *  delays on beat 0 fire cleanly inside beat 4 of the count-in). */
     std::int64_t samplePosInLoop { 0 };
+    /** Monotonic sample position used for bar-1 accented click tracking
+     *  across phrase loops (independent of phrase loop length). */
+    std::int64_t clickSamplePos  { 0 };
+    /** Armed on construction, rewind, or articulation/length change so the
+     *  next playback block initializes `samplePosInLoop` to `-countIn`. */
+    bool         countInArmed    { true };
+    /** True once the phrase has completed at least one full loop so
+     *  negative-delay wrap from `iteration = -1` is active. */
+    bool         hasLoopedOnce   { false };
 
     /** Number of samples to wait after the prefix has been emitted before
      *  the phrase starts playing.  Set to activeSnapshot->settleMs * sr
@@ -150,8 +170,10 @@ private:
     std::int64_t settleSamplesRemaining { 0 };
 
     // ── Click synthesis ────────────────────────────────────────────────────
-    int clickRemainingSamples { 0 };
-    int clickPhase            { 0 };
+    int   clickRemainingSamples { 0 };
+    int   clickPhase            { 0 };
+    float clickFreqHz           { 1000.0f };
+    float clickAmpScale         { 1.0f };
 
     void publishSnapshotLocked();
     void emitClick   (juce::AudioBuffer<float>& outBuffer,

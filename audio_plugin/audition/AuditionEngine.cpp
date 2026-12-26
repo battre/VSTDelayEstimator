@@ -26,9 +26,12 @@ namespace vstdelayest::audition
 namespace
 {
 
-constexpr float kClickFrequencyHz   = 1000.0f;
-constexpr int   kClickDurationMs    = 10;
-constexpr float kClickAmplitude     = 0.18f;
+constexpr float kClickFrequencyHz       = 1000.0f;
+constexpr float kClickAccentFrequencyHz = 1500.0f;
+constexpr float kClickAccentGain        = 1.25f;
+constexpr int   kClickDurationMs        = 10;
+constexpr float kClickAmplitude         = 0.18f;
+constexpr int   kBeatsPerBar            = 4;
 
 }  // namespace
 
@@ -149,6 +152,9 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
             if (articulationChanged || lengthChanged)
             {
                 samplePosInLoop        = 0;
+                clickSamplePos         = 0;
+                countInArmed           = articulationChanged;
+                hasLoopedOnce          = false;
                 prefixEmitted          = false;
                 settleSamplesRemaining = 0;
                 clickRemainingSamples  = 0;
@@ -159,6 +165,9 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     if (rewindPending.exchange (false, std::memory_order_acq_rel))
     {
         samplePosInLoop        = 0;
+        clickSamplePos         = 0;
+        countInArmed           = true;
+        hasLoopedOnce          = false;
         prefixEmitted          = false;
         settleSamplesRemaining = 0;
         clickRemainingSamples  = 0;
@@ -214,22 +223,32 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     if (loopLengthSamples <= 0)
         return;
 
-    const std::int64_t blockStart = samplePosInLoop;
-    const std::int64_t blockEnd   = blockStart + numSamples;
+    // On the first block after start/rewind, start `samplePosInLoop` at
+    // `-countInBeats * samplesPerBeat` so the user hears the count-in clicks
+    // before beat 0 (and negative track delays on beat 0 fire inside beat 4
+    // of the count-in).
+    if (countInArmed)
+    {
+        const int ciBeats = countInBeats.load (std::memory_order_acquire);
+        samplePosInLoop = -static_cast<std::int64_t> (
+            std::llround (static_cast<double> (ciBeats) * samplesPerBeat));
+        clickSamplePos  = 0;
+        hasLoopedOnce   = false;
+        countInArmed    = false;
+    }
 
-    // The active phrase already carries absolute MIDI note numbers —
-    // the AuditionPage's PhraseBuilder positions notes per the user's
-    // note-mode + specific-note picks before handing it to us.  No
-    // transposition here.
+    const std::int64_t blockStart      = samplePosInLoop;
+    const std::int64_t blockEnd        = blockStart + numSamples;
+    const std::int64_t clickBlockStart = clickSamplePos;
+    const std::int64_t clickBlockEnd   = clickBlockStart + numSamples;
 
     // Find every beat tick (whole-beat boundaries) that falls inside this
-    // block — that's where the click sounds.  Render any ongoing click tail
-    // up to each beat's exact sample offset, then restart the click at that
-    // offset so clicks are sample-accurate rather than block-quantized.
+    // block — that's where the click sounds.  Beat 1 of every 4/4 bar
+    // (beat % 4 == 0) plays an accented higher-pitched click.
     const auto firstBeatIndex = static_cast<std::int64_t> (
-        std::floor ((static_cast<double> (blockStart) - 0.5) / samplesPerBeat));
+        std::floor ((static_cast<double> (clickBlockStart) - 0.5) / samplesPerBeat));
     const auto lastBeatIndex  = static_cast<std::int64_t> (
-        std::ceil ((static_cast<double> (blockEnd) - 0.5) / samplesPerBeat));
+        std::ceil ((static_cast<double> (clickBlockEnd) - 0.5) / samplesPerBeat));
     const int clickTotalSamples = static_cast<int> ((kClickDurationMs / 1000.0) * sampleRate);
     int clickCursor = 0;
 
@@ -238,18 +257,19 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
     {
         const auto beatSample = static_cast<std::int64_t> (
             std::llround (static_cast<double> (beat) * samplesPerBeat));
-        const int offset = static_cast<int> (beatSample - blockStart);
+        const int offset = static_cast<int> (beatSample - clickBlockStart);
         if (offset < clickCursor || offset >= numSamples)
             continue;
 
         if (offset > clickCursor && clickRemainingSamples > 0)
             emitClick (outBuffer, clickCursor, offset - clickCursor, sampleRate);
 
-        // Start of every click resets the phase so back-to-back beats don't
-        // crackle from a phase mismatch.
+        const bool isBarDownbeat = ((beat % kBeatsPerBar) == 0);
+        clickFreqHz           = isBarDownbeat ? kClickAccentFrequencyHz : kClickFrequencyHz;
+        clickAmpScale         = isBarDownbeat ? kClickAccentGain        : 1.0f;
         clickRemainingSamples = clickTotalSamples;
-        clickPhase = 0;
-        clickCursor = offset;
+        clickPhase            = 0;
+        clickCursor           = offset;
     }
 
     // Render any remaining click from `clickCursor` to the end of this block.
@@ -258,10 +278,11 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
 
     // Schedule phrase MIDI: for each event, compute its sample position
     // inside the current loop iteration plus the delay offset, then emit
-    // if it falls inside this block.  We also look one loop behind and one
-    // loop ahead so both positive and negative delays wrap cleanly across
-    // loop boundaries.
-    for (int iteration = -1; iteration <= 1; ++iteration)
+    // if it falls inside this block.  During the initial count-in / first
+    // pass (`!hasLoopedOnce`), omit `iteration = -1` so tail notes from a
+    // previous loop don't fire during the count-in.
+    const int minIter = hasLoopedOnce ? -1 : 0;
+    for (int iteration = minIter; iteration <= 1; ++iteration)
     {
         const std::int64_t iterStart = static_cast<std::int64_t> (iteration) * loopLengthSamples;
         for (const auto& e : snap.phrase.events)
@@ -278,9 +299,13 @@ void AuditionEngine::processBlock (juce::AudioBuffer<float>& outBuffer,
         }
     }
 
+    clickSamplePos  = clickBlockEnd;
     samplePosInLoop = blockEnd;
     if (samplePosInLoop >= loopLengthSamples)
+    {
         samplePosInLoop -= loopLengthSamples;
+        hasLoopedOnce = true;
+    }
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -298,7 +323,7 @@ void AuditionEngine::emitClick (juce::AudioBuffer<float>& outBuffer,
         return;
 
     const double phaseInc = juce::MathConstants<double>::twoPi
-                              * kClickFrequencyHz / sampleRate;
+                              * clickFreqHz / sampleRate;
     const int numCh = outBuffer.getNumChannels();
     const int toRender = std::min ({ numSamples, available, clickRemainingSamples });
     const int clickTotal = static_cast<int> ((kClickDurationMs / 1000.0) * sampleRate);
@@ -311,7 +336,8 @@ void AuditionEngine::emitClick (juce::AudioBuffer<float>& outBuffer,
     const auto mode = monitorMode.load (std::memory_order_acquire);
     const bool toCh0 = (mode != MonitorMode::ClickRightInstrumentLeft);
     const bool toCh1 = (mode != MonitorMode::ClickLeftInstrumentRight);
-    const float amp  = (toCh0 != toCh1) ? (kClickAmplitude * 1.41421356f) : kClickAmplitude;
+    const float baseAmp = kClickAmplitude * clickAmpScale;
+    const float amp  = (toCh0 != toCh1) ? (baseAmp * 1.41421356f) : baseAmp;
 
     for (int s = 0; s < toRender; ++s)
     {

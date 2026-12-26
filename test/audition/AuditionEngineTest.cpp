@@ -146,6 +146,7 @@ TEST (AuditionEngine, PositiveDelayWrappingAcrossLoopBoundaryEmitsEvent)
     engine.setArticulation (makeSilentArticulation());
     engine.setPhrase (p);
     engine.setBpm (kBpm);
+    engine.setCountInBeats (0);
     // Beat 3.9 = 93,600 samples.  +100 ms (+4,800 samples) -> 98,400 -> wraps to 2,400.
     engine.setDelayMs (100.0);
     engine.play();
@@ -174,7 +175,8 @@ TEST (AuditionEngine, PositiveDelayWrappingAcrossLoopBoundaryEmitsEvent)
         totalProcessed += n;
     }
 
-    const std::vector<std::int64_t> expected { 2400, kLoopSamples + 2400 };
+    // First pass emits beat 3.9 + 100 ms at sample 98,400 (2,400 into loop 2).
+    const std::vector<std::int64_t> expected { kLoopSamples + 2400 };
     EXPECT_EQ (noteOnSamples, expected);
 }
 
@@ -223,6 +225,7 @@ TEST (AuditionEngine, NegativeDelayWrappingAcrossLoopBoundaryEmitsEvent)
 TEST (AuditionEngine, ConcurrentConfigUpdatesWhileProcessingAreSafe)
 {
     AuditionEngine engine;
+    engine.setCountInBeats (0);
     engine.setBpm (120.0);
     engine.play();
 
@@ -293,6 +296,65 @@ TEST (AuditionEngine, ConcurrentConfigUpdatesWhileProcessingAreSafe)
     }
     EXPECT_TRUE (sawResetCc);
     EXPECT_TRUE (sawNote72);
+}
+
+TEST (AuditionEngine, FourBeatCountInDelaysPhraseAndAccentsBeatOneOfEveryBar)
+{
+    AuditionEngine engine;
+    Phrase p;
+    p.lengthBeats = 4.0;  // 96,000 samples at 120 BPM, 48 kHz
+    p.events.push_back (PhraseEvent { .beats = 0.0, .noteOn = true, .note = 60, .velocity = 100, .delayOffsetMs = 0.0 });
+
+    engine.setArticulation (makeSilentArticulation());
+    engine.setPhrase (p);
+    engine.setBpm (kBpm);
+    // Negative -100 ms delay (-4,800 samples) -> beat 0 note fires at 96,000 - 4,800 = 91,200
+    // (inside beat 4 of the 4-beat count-in), then loops at 187,200 without re-counting in.
+    engine.setDelayMs (-100.0);
+    engine.play();
+
+    constexpr std::int64_t kBeatSamples  = 24000;
+    constexpr std::int64_t kBarSamples   = kBeatSamples * 4;
+    constexpr std::int64_t kTotalSamples = kBarSamples * 2;
+    constexpr int          kBlockSize    = 512;
+
+    std::vector<std::int64_t> noteOnSamples;
+    std::vector<float>        beatPeaks (8, 0.0f);
+    std::int64_t totalProcessed = 0;
+
+    while (totalProcessed < kTotalSamples)
+    {
+        const int n = static_cast<int> (std::min<std::int64_t> (kBlockSize, kTotalSamples - totalProcessed));
+        juce::AudioBuffer<float> buf (2, n);
+        buf.clear();
+        juce::MidiBuffer midi;
+        engine.processBlock (buf, midi, kSampleRate);
+
+        for (int s = 0; s < n; ++s)
+        {
+            const std::int64_t globalS = totalProcessed + s;
+            const std::size_t beatIdx = static_cast<std::size_t> (globalS / kBeatSamples);
+            if (beatIdx < beatPeaks.size())
+                beatPeaks[beatIdx] = std::max (beatPeaks[beatIdx], std::abs (buf.getSample (0, s)));
+        }
+        for (const auto metadata : midi)
+        {
+            const auto msg = metadata.getMessage();
+            if (msg.isNoteOn() && msg.getNoteNumber() == 60)
+                noteOnSamples.push_back (totalProcessed + metadata.samplePosition);
+        }
+        totalProcessed += n;
+    }
+
+    // Beat 0 of phrase fires at 91,200 (after count-in minus 100 ms) and 187,200 (loop 2).
+    const std::vector<std::int64_t> expectedNotes { kBarSamples - 4800, 2 * kBarSamples - 4800 };
+    EXPECT_EQ (noteOnSamples, expectedNotes);
+
+    // Beat 1 of every 4/4 bar (indices 0 and 4) is accented louder than beats 2-4 (1, 2, 3, 5, 6, 7).
+    EXPECT_GT (beatPeaks[0], beatPeaks[1] * 1.15f);
+    EXPECT_GT (beatPeaks[4], beatPeaks[5] * 1.15f);
+    EXPECT_NEAR (beatPeaks[0], beatPeaks[4], 1.0e-3f);
+    EXPECT_NEAR (beatPeaks[1], beatPeaks[2], 1.0e-3f);
 }
 
 TEST (AuditionEngine, EmitPrefixClampsOutOfRangeMidiAndOffsets)

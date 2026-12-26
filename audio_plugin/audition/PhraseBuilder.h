@@ -29,36 +29,51 @@ namespace vstdelayest::audition
  *  the analyzer's source of truth. */
 struct PhraseBuilderOptions
 {
-    /** Which notes the phrase plays. */
+    /** Note speed (duration of one note step in beats). */
+    enum class NoteSpeed
+    {
+        Eighth,   ///< 0.5 beats (eighth notes)
+        Quarter,  ///< 1.0 beat  (quarter notes)
+        Half,     ///< 2.0 beats (half notes)
+        Whole,    ///< 4.0 beats (whole / full notes)
+    };
+    NoteSpeed noteSpeed { NoteSpeed::Quarter };
+
+    /** Which notes / pattern the phrase plays. */
     enum class NoteMode
     {
         RangeCentre,    ///< centred on (range.low + range.high) / 2
         SpecificNote,   ///< user-picked single MIDI note
         WalkRange,      ///< walk every note in the playable range, up then back down
         Random,         ///< random sequence of notes within the playable range
+        Scale,          ///< non-legato major scale up & down (80% gate, attack notes only)
+        ScaleLegato,    ///< legato major scale up & down (note 1 = attack, notes 2-7 = transition)
     };
     NoteMode      noteMode      { NoteMode::RangeCentre };
     int           specificNote  { 60 };
+    int           scaleRootNote { 60 };  ///< root MIDI note for Scale / ScaleLegato
     int           velocity      { 100 };
     std::uint32_t randomSeed    { 0 };   ///< deterministic seed for NoteMode::Random
 
-    /** Two-note pattern selector — applies to both Legato and Sustain
-     *  articulations.  Short ignores this (it always plays staccato hits). */
-    enum class LegatoPattern
-    {
-        SingleNote,     ///< one held note per cell (sustain shape)
-        TwoNoteSlur,    ///< note → note ± interval with a half-beat overlap
-    };
-    LegatoPattern legatoPattern     { LegatoPattern::SingleNote };
-    int           legatoInterval    { 2 };       ///< semitones; absolute magnitude used with direction
+    /** Trill partner interval / direction (used for ArticulationType::Trill). */
+    int           legatoInterval    { 2 };
     bool          legatoDirectionUp { true };
 
-    /** Extra ms added to the partner (note-2) events in a two-note slur.
-     *  Lets the user audition different track-delay compensations for
-     *  each leg of the slur (note 1 uses the engine's master delay
-     *  directly; note 2 gets master + this offset).  Zero by default. */
+    /** Extra ms added to legato transition notes (notes 2-7 of each ScaleLegato
+     *  run) on top of the engine's master (attack) delay.  Zero by default. */
     double note2DelayOffsetMs { 0.0 };
 };
+
+/** Duration of one note step in beats for @a speed. */
+[[nodiscard]] double beatsPerNote (PhraseBuilderOptions::NoteSpeed speed) noexcept;
+
+/** Inclusive [minRoot, maxRoot] range of valid major-scale root MIDI notes so
+ *  the full 1-octave scale fits inside @a range. */
+[[nodiscard]] std::pair<int, int> validScaleRootRange (const schemas::PlayableRange& range) noexcept;
+
+/** Pick a comfortable default major-scale root note inside @a range (prefers
+ *  a C near the middle of the valid root range). */
+[[nodiscard]] int defaultScaleRoot (const schemas::PlayableRange& range) noexcept;
 
 /** Build a loopable phrase for @a art using @a opts.  All notes come
  *  out as absolute MIDI numbers (clamped to 0..127); the engine plays

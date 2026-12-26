@@ -27,8 +27,16 @@ namespace vstdelayest::audition
 namespace
 {
 
-constexpr int    kClampedLow  = 0;
-constexpr int    kClampedHigh = 127;
+constexpr int    kClampedLow     = 0;
+constexpr int    kClampedHigh    = 127;
+constexpr double kNonLegatoDuty  = 0.80;
+
+// Major scale runs:
+//   Ascending:  C  D  E  F  G  A  B  (rest)  -> offsets 0, 2, 4, 5, 7, 9, 11
+//   Descending: C' B  A  G  F  E  D  (rest)  -> offsets 12, 11, 9, 7, 5, 4, 2
+// Total = 16 steps (always lands cleanly on beat 1 of a 4/4 bar for all speeds).
+constexpr int kAscScaleOffsets[7]  = { 0, 2, 4, 5, 7, 9, 11 };
+constexpr int kDescScaleOffsets[7] = { 12, 11, 9, 7, 5, 4, 2 };
 
 /** Walk the range from low to high in `step` increments, returning each
  *  MIDI note clamped to 0..127.  Always returns at least one note; if
@@ -51,15 +59,10 @@ int rangeCentre (const schemas::PlayableRange& r) noexcept
     return juce::jlimit (kClampedLow, kClampedHigh, (r.low + r.high) / 2);
 }
 
-/** The set of notes a phrase should play, in order.  Walk mode returns
- *  the full range up then down (minus the duplicated peak); RangeCentre
- *  returns a single note at the range midpoint; SpecificNote returns the
- *  user's pick clamped to 0..127; Random returns a sequence of random
- *  notes inside the playable range (for two-note slurs, constrained so
- *  both the start note and target note lie within [low, high]). */
+/** The set of notes a non-scale phrase should play, in order. */
 std::vector<int> notesForOptions (const schemas::Articulation& art,
                                     const PhraseBuilderOptions& opts,
-                                    bool isTwoNoteSlur)
+                                    bool constrainForTrillPartner)
 {
     using Mode = PhraseBuilderOptions::NoteMode;
     switch (opts.noteMode)
@@ -72,8 +75,6 @@ std::vector<int> notesForOptions (const schemas::Articulation& art,
             auto up = expandRange (art.range);
             if (up.size() <= 1)
                 return up;
-            // Walk up then back down — skip the peak's duplicate so the
-            // loop boundary doesn't double-trigger the highest note.
             std::vector<int> trip = up;
             trip.reserve (up.size() * 2 - 1);
             for (auto it = up.rbegin() + 1; it != up.rend(); ++it)
@@ -89,7 +90,7 @@ std::vector<int> notesForOptions (const schemas::Articulation& art,
                                          std::max (art.range.low, art.range.high));
             int validLo = lo;
             int validHi = hi;
-            if (isTwoNoteSlur)
+            if (constrainForTrillPartner)
             {
                 const int interval = std::abs (opts.legatoInterval);
                 if (opts.legatoDirectionUp)
@@ -98,9 +99,6 @@ std::vector<int> notesForOptions (const schemas::Articulation& art,
                     validLo = lo + interval;
                 if (validLo > validHi)
                 {
-                    // Range is narrower than the requested legato interval;
-                    // fall back to full playable range (partner is also
-                    // clamped to [lo, hi] in buildSlurPhrase).
                     validLo = lo;
                     validHi = hi;
                 }
@@ -117,8 +115,6 @@ std::vector<int> notesForOptions (const schemas::Articulation& art,
             for (int i = 0; i < kRandomNoteCount; ++i)
             {
                 int pick = dist (rng);
-                // Avoid immediate duplicate start notes when at least two
-                // distinct pitches are available.
                 if (validHi > validLo && pick == prev)
                     pick = dist (rng);
                 notes.push_back (pick);
@@ -128,135 +124,128 @@ std::vector<int> notesForOptions (const schemas::Articulation& art,
         }
 
         case Mode::RangeCentre:
+        case Mode::Scale:
+        case Mode::ScaleLegato:
         default:
             return { rangeCentre (art.range) };
     }
 }
 
-/** Append one staccato hit (note-on + note-off) starting at @a startBeat,
- *  lasting @a holdBeats beats. */
-void appendStaccato (Phrase& p, double startBeat, double holdBeats,
-                       int note, int velocity)
+int clampScaleNote (int note, const schemas::PlayableRange& range) noexcept
 {
-    p.events.push_back ({ startBeat,                    true,  note, velocity });
-    p.events.push_back ({ startBeat + holdBeats,        false, note, 0        });
+    const int lo = juce::jlimit (kClampedLow, kClampedHigh, std::min (range.low, range.high));
+    const int hi = juce::jlimit (kClampedLow, kClampedHigh, std::max (range.low, range.high));
+    return juce::jlimit (lo, hi, note);
 }
 
-Phrase buildShortPhrase (const schemas::Articulation& art,
-                           const PhraseBuilderOptions& opts)
-{
-    Phrase p;
-    p.name = "audition-short";
-    const auto notes = notesForOptions (art, opts, /*isTwoNoteSlur*/ false);
-
-    // One note per beat, 50 % duty cycle.  The loop wraps tightly at the
-    // last note so single-note phrases re-trigger every beat instead of
-    // sitting in 3 beats of silence per loop.
-    constexpr double kBeatsPerNote = 1.0;
-    constexpr double kHoldBeats    = 0.5;
-    double t = 0.0;
-    for (const auto note : notes)
-    {
-        appendStaccato (p, t, kHoldBeats, note, opts.velocity);
-        t += kBeatsPerNote;
-    }
-    p.lengthBeats = std::max (1.0, t);
-    return p;
-}
-
-/** "Single note" phrase — one held note per cell.  Used by both
- *  buildSustainPhrase and buildLegatoPhrase when the user picked
- *  SingleNote (or when there's no slur partner). */
-Phrase buildSingleNotePhrase (const std::vector<int>& notes,
-                                const PhraseBuilderOptions& opts,
-                                const char* name)
+/** Non-legato major scale: C-D-E-F-G-A-B-rest, C'-B-A-G-F-E-D-rest,
+ *  each note lasting 80% of the step so every note is an attack note. */
+Phrase buildScaleNonLegatoPhrase (const schemas::Articulation& art,
+                                    const PhraseBuilderOptions& opts,
+                                    double stepBeats,
+                                    const char* name)
 {
     Phrase p;
     p.name = name;
-    constexpr double kCellBeats = 4.0;
-    constexpr double kHoldBeats = 3.0;
-    double t = 0.0;
-    for (const auto note : notes)
+    const auto [minRoot, maxRoot] = validScaleRootRange (art.range);
+    const int root = juce::jlimit (minRoot, maxRoot, opts.scaleRootNote);
+    const double holdBeats = stepBeats * kNonLegatoDuty;
+
+    for (int i = 0; i < 7; ++i)
     {
+        const double t = static_cast<double> (i) * stepBeats;
+        const int note = clampScaleNote (root + kAscScaleOffsets[i], art.range);
         p.events.push_back ({ t,              true,  note, opts.velocity, 0.0 });
-        p.events.push_back ({ t + kHoldBeats, false, note, 0,             0.0 });
-        t += kCellBeats;
+        p.events.push_back ({ t + holdBeats,  false, note, 0,             0.0 });
     }
-    p.lengthBeats = std::max (kCellBeats, t);
+    for (int i = 0; i < 7; ++i)
+    {
+        const double t = static_cast<double> (8 + i) * stepBeats;
+        const int note = clampScaleNote (root + kDescScaleOffsets[i], art.range);
+        p.events.push_back ({ t,              true,  note, opts.velocity, 0.0 });
+        p.events.push_back ({ t + holdBeats,  false, note, 0,             0.0 });
+    }
+    p.lengthBeats = 16.0 * stepBeats;
     return p;
 }
 
-/** "Two-note slur" phrase — note A → note A±interval with a half-beat
- *  overlap.  Partner events carry `opts.note2DelayOffsetMs` so the user
- *  can audition different track-delay compensations for each leg of the
- *  slur.  Shared by sustain and legato builders. */
-Phrase buildSlurPhrase (const std::vector<int>& notes,
-                          const schemas::PlayableRange& range,
-                          const PhraseBuilderOptions& opts,
-                          const char* name)
+/** Legato major scale: C-D-E-F-G-A-B-rest, C'-B-A-G-F-E-D-rest.
+ *  Note 1 of each 7-note run uses Attack delay (`delayOffsetMs = 0`);
+ *  notes 2-7 use Transition delay (`delayOffsetMs = opts.note2DelayOffsetMs`),
+ *  with each note overlapping the next so legato triggers cleanly. */
+Phrase buildScaleLegatoPhrase (const schemas::Articulation& art,
+                                 const PhraseBuilderOptions& opts,
+                                 double stepBeats)
+{
+    Phrase p;
+    p.name = "audition-legato-scale";
+    const auto [minRoot, maxRoot] = validScaleRootRange (art.range);
+    const int root = juce::jlimit (minRoot, maxRoot, opts.scaleRootNote);
+    const double overlapBeats = std::min (0.15, 0.15 * stepBeats);
+    const double offs         = opts.note2DelayOffsetMs;
+
+    auto emitRun = [&] (const int (&offsets)[7], int startStep)
+    {
+        for (int i = 0; i < 7; ++i)
+        {
+            const double tStart = static_cast<double> (startStep + i) * stepBeats;
+            const int note = clampScaleNote (root + offsets[i], art.range);
+            const double onOffs = (i == 0) ? 0.0 : offs;
+            p.events.push_back ({ tStart, true, note, opts.velocity, onOffs });
+
+            if (i < 6)
+            {
+                // Release slightly after the next note-on (with the same offset
+                // as the next note-on) to guarantee legato overlap regardless
+                // of Attack vs. Transition delay difference.
+                const double tNext = static_cast<double> (startStep + i + 1) * stepBeats;
+                p.events.push_back ({ tNext + overlapBeats, false, note, 0, offs });
+            }
+            else
+            {
+                // End of run: release at 80% of the step so the following rest
+                // cleanly resets the legato phrase before the next attack note.
+                p.events.push_back ({ tStart + stepBeats * kNonLegatoDuty, false, note, 0, offs });
+            }
+        }
+    };
+
+    emitRun (kAscScaleOffsets,  0);
+    emitRun (kDescScaleOffsets, 8);
+    p.lengthBeats = 16.0 * stepBeats;
+    return p;
+}
+
+/** Non-legato attack phrase (80% duty cycle) at @a stepBeats per note. */
+Phrase buildAttackSequencePhrase (const std::vector<int>& notes,
+                                    const PhraseBuilderOptions& opts,
+                                    double stepBeats,
+                                    const char* name)
 {
     Phrase p;
     p.name = name;
-    constexpr double kCellBeats   = 4.0;
-    constexpr double kFirstHold   = 2.5;   // note-1 off at +2.5
-    constexpr double kSecondStart = 2.0;   // note-2 on at +2.0 — 0.5-beat overlap
-    constexpr double kSecondHold  = 1.5;   // note-2 off at +3.5
-
-    const int interval = std::abs (opts.legatoInterval);
-    const int delta    = opts.legatoDirectionUp ? interval : -interval;
-    const double offs   = opts.note2DelayOffsetMs;
-
-    const bool clampToRange = (opts.noteMode == PhraseBuilderOptions::NoteMode::Random);
-    const int partnerLow    = clampToRange
-                                  ? juce::jlimit (kClampedLow, kClampedHigh,
-                                                  std::min (range.low, range.high))
-                                  : kClampedLow;
-    const int partnerHigh   = clampToRange
-                                  ? juce::jlimit (kClampedLow, kClampedHigh,
-                                                  std::max (range.low, range.high))
-                                  : kClampedHigh;
-
+    const double holdBeats = stepBeats * kNonLegatoDuty;
     double t = 0.0;
     for (const auto note : notes)
     {
-        const int partner = juce::jlimit (partnerLow, partnerHigh, note + delta);
-        // Note 1 turns on at `t` (using master / Note-1 delay).
-        // Note 2 turns on at `t + kSecondStart` shifted by `offs` (Note-2 delay).
-        // Note 1's note-off ALSO carries `offs` so it is guaranteed to land
-        // `kFirstHold - kSecondStart` (0.5 beats) AFTER Note 2's note-on
-        // regardless of the relative Note-1 / Note-2 delay offsets or BPM —
-        // ensuring the hosted instrument always sees a true legato overlap.
-        p.events.push_back ({ t,                  true,  note,    opts.velocity, 0.0  });
-        p.events.push_back ({ t + kSecondStart,   true,  partner, opts.velocity, offs });
-        p.events.push_back ({ t + kFirstHold,     false, note,    0,             offs });
-        p.events.push_back ({ t + kSecondStart + kSecondHold, false, partner, 0, offs });
-        t += kCellBeats;
+        p.events.push_back ({ t,             true,  note, opts.velocity, 0.0 });
+        p.events.push_back ({ t + holdBeats, false, note, 0,             0.0 });
+        t += stepBeats;
     }
-    p.lengthBeats = std::max (kCellBeats, t);
+    p.lengthBeats = std::max (stepBeats, t);
     return p;
-}
-
-Phrase buildSustainPhrase (const schemas::Articulation& art,
-                             const PhraseBuilderOptions& opts)
-{
-    using Pattern = PhraseBuilderOptions::LegatoPattern;
-    const bool isSlur = (opts.legatoPattern == Pattern::TwoNoteSlur);
-    const auto notes  = notesForOptions (art, opts, isSlur);
-    if (isSlur)
-        return buildSlurPhrase (notes, art.range, opts, "audition-sustain-slur");
-    return buildSingleNotePhrase (notes, opts, "audition-sustain");
 }
 
 Phrase buildTrillPhrase (const schemas::Articulation& art,
-                           const PhraseBuilderOptions& opts)
+                           const PhraseBuilderOptions& opts,
+                           double stepBeats)
 {
     Phrase p;
     p.name = "audition-trill";
-    constexpr double kCellBeats   = 4.0;
-    constexpr double kSecondDelay = 0.025;  // ~15 ms at 92 BPM
-    constexpr double kHoldBeats   = 3.0;
+    const double kSecondDelay = std::min (0.025, 0.1 * stepBeats);
+    const double holdBeats    = stepBeats * kNonLegatoDuty;
 
-    const auto notes   = notesForOptions (art, opts, /*isTwoNoteSlur*/ true);
+    const auto notes   = notesForOptions (art, opts, /*constrainForTrillPartner*/ true);
     const int interval = std::abs (opts.legatoInterval);
     const int delta    = opts.legatoDirectionUp ? interval : -interval;
 
@@ -276,40 +265,86 @@ Phrase buildTrillPhrase (const schemas::Articulation& art,
         const int partner = juce::jlimit (partnerLow, partnerHigh, note + delta);
         p.events.push_back ({ t,                true,  note,    opts.velocity, 0.0 });
         p.events.push_back ({ t + kSecondDelay, true,  partner, opts.velocity, 0.0 });
-        p.events.push_back ({ t + kHoldBeats,   false, note,    0,             0.0 });
-        p.events.push_back ({ t + kHoldBeats,   false, partner, 0,             0.0 });
-        t += kCellBeats;
+        p.events.push_back ({ t + holdBeats,    false, note,    0,             0.0 });
+        p.events.push_back ({ t + holdBeats,    false, partner, 0,             0.0 });
+        t += stepBeats;
     }
-    p.lengthBeats = std::max (kCellBeats, t);
+    p.lengthBeats = std::max (stepBeats, t);
     return p;
 }
 
-Phrase buildLegatoPhrase (const schemas::Articulation& art,
-                            const PhraseBuilderOptions& opts)
+}  // namespace
+
+double beatsPerNote (PhraseBuilderOptions::NoteSpeed speed) noexcept
 {
-    using Pattern = PhraseBuilderOptions::LegatoPattern;
-    const bool isSlur = (opts.legatoPattern != Pattern::SingleNote);
-    const auto notes  = notesForOptions (art, opts, isSlur);
-    if (! isSlur)
-        return buildSingleNotePhrase (notes, opts, "audition-legato-single");
-    return buildSlurPhrase (notes, art.range, opts, "audition-legato-slur");
+    using S = PhraseBuilderOptions::NoteSpeed;
+    switch (speed)
+    {
+        case S::Eighth:  return 0.5;
+        case S::Quarter: return 1.0;
+        case S::Half:    return 2.0;
+        case S::Whole:   return 4.0;
+    }
+    return 1.0;
 }
 
-}  // namespace
+std::pair<int, int> validScaleRootRange (const schemas::PlayableRange& range) noexcept
+{
+    const int lo = juce::jlimit (kClampedLow, kClampedHigh, std::min (range.low, range.high));
+    const int hi = juce::jlimit (kClampedLow, kClampedHigh, std::max (range.low, range.high));
+    const int maxRoot = std::max (lo, hi - 12);
+    return { lo, maxRoot };
+}
+
+int defaultScaleRoot (const schemas::PlayableRange& range) noexcept
+{
+    const auto [minRoot, maxRoot] = validScaleRootRange (range);
+    const int mid = (minRoot + maxRoot) / 2;
+    int bestC = -1;
+    int bestDist = 1000;
+    for (int n = minRoot; n <= maxRoot; ++n)
+    {
+        if (n % 12 == 0)
+        {
+            const int d = std::abs (n - mid);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                bestC    = n;
+            }
+        }
+    }
+    return bestC >= 0 ? bestC : mid;
+}
 
 Phrase buildPhrase (const schemas::Articulation& art,
                      const PhraseBuilderOptions&  opts)
 {
     using T = schemas::ArticulationType;
-    switch (art.type)
+    using M = PhraseBuilderOptions::NoteMode;
+    const double stepBeats = beatsPerNote (opts.noteSpeed);
+
+    if (art.type == T::Legato && opts.noteMode == M::ScaleLegato)
+        return buildScaleLegatoPhrase (art, opts, stepBeats);
+
+    if (opts.noteMode == M::Scale || opts.noteMode == M::ScaleLegato)
     {
-        case T::Short:      return buildShortPhrase   (art, opts);
-        case T::Legato:     return buildLegatoPhrase  (art, opts);
-        case T::Trill:      return buildTrillPhrase   (art, opts);
-        case T::Sustain:
-        case T::FromPrefix:
-        default:            return buildSustainPhrase (art, opts);
+        const char* name = (art.type == T::Short)
+                               ? "audition-short-scale"
+                               : (art.type == T::Legato ? "audition-legato-scale-detached"
+                                                        : "audition-sustain-scale");
+        return buildScaleNonLegatoPhrase (art, opts, stepBeats, name);
     }
+
+    if (art.type == T::Trill)
+        return buildTrillPhrase (art, opts, stepBeats);
+
+    const auto notes = notesForOptions (art, opts, /*constrainForTrillPartner*/ false);
+    const char* name = (art.type == T::Short)
+                           ? "audition-short"
+                           : (art.type == T::Legato ? "audition-legato-attack"
+                                                    : "audition-sustain");
+    return buildAttackSequencePhrase (notes, opts, stepBeats, name);
 }
 
 double suggestedBpmFor (schemas::ArticulationType /*type*/) noexcept

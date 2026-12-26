@@ -35,21 +35,22 @@ using common::styleField;
 AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     : engine (e), project (p)
 {
+    styleField (bpmLabel,             "BPM");
+    styleField (noteSpeedLabel,       "Note speed");
     styleField (articulationLabel,    "Articulation");
     styleField (noteModeLabel,        "Note mode");
     styleField (noteLabel,            "Note");
+    styleField (scaleRootLabel,       "Start note");
     styleField (velocityLabel,        "Velocity");
-    styleField (legatoPatternLabel,   "Pattern");
     styleField (legatoIntervalLabel,  "Interval");
     styleField (legatoDirectionLabel, "Direction");
-    styleField (bpmLabel,             "BPM");
-    styleField (delayLabel,           "Note 1 delay (ms)");
-    styleField (delayLabel2,          "Note 2 offset (preview only)");
+    styleField (delayLabel,           "Track delay (ms)");
+    styleField (delayLabel2,          "Transition delay (ms)");
     styleField (monitorLabel,         "Monitor");
 
     const juce::String note2Tooltip =
-        "Preview only: adjusts Note 2 timing during live legato auditioning. "
-        "Not written to chosen_track_delay_ms.";
+        "Adjusts legato transition timing (notes 2-7 of each scale run) during "
+        "live Scale (legato) auditioning.";
     delayLabel2 .setTooltip (note2Tooltip);
     delaySlider2.setTooltip (note2Tooltip);
 
@@ -62,6 +63,10 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     auditionProgressLabel.setFont (juce::FontOptions (12.0f, juce::Font::bold));
     auditionProgressLabel.setJustificationType (juce::Justification::centredLeft);
 
+    addAndMakeVisible (bpmLabel);
+    addAndMakeVisible (bpmSlider);
+    addAndMakeVisible (noteSpeedLabel);
+    addAndMakeVisible (noteSpeedCombo);
     addAndMakeVisible (articulationLabel);
     addAndMakeVisible (articulationCombo);
     addAndMakeVisible (prevButton);
@@ -71,16 +76,14 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     addAndMakeVisible (noteModeCombo);
     addAndMakeVisible (noteLabel);
     addAndMakeVisible (noteSlider);
+    addAndMakeVisible (scaleRootLabel);
+    addAndMakeVisible (scaleRootCombo);
     addAndMakeVisible (velocityLabel);
     addAndMakeVisible (velocitySlider);
-    addAndMakeVisible (legatoPatternLabel);
-    addAndMakeVisible (legatoPatternCombo);
     addAndMakeVisible (legatoIntervalLabel);
     addAndMakeVisible (legatoIntervalCombo);
     addAndMakeVisible (legatoDirectionLabel);
     addAndMakeVisible (legatoDirectionCombo);
-    addAndMakeVisible (bpmLabel);
-    addAndMakeVisible (bpmSlider);
     addAndMakeVisible (delayLabel);
     addAndMakeVisible (delaySlider);
     addAndMakeVisible (delayLabel2);
@@ -98,13 +101,16 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
                        &resetZero, &resetRec, &resetManual, &saveButton })
         btn->setWantsKeyboardFocus (false);
 
+    using Speed = audition::PhraseBuilderOptions::NoteSpeed;
+    noteSpeedCombo.addItem ("Eighths",     static_cast<int> (Speed::Eighth)  + 1);
+    noteSpeedCombo.addItem ("Quarters",    static_cast<int> (Speed::Quarter) + 1);
+    noteSpeedCombo.addItem ("Half notes",  static_cast<int> (Speed::Half)    + 1);
+    noteSpeedCombo.addItem ("Whole notes", static_cast<int> (Speed::Whole)   + 1);
+    noteSpeedCombo.setSelectedId (static_cast<int> (Speed::Quarter) + 1,
+                                   juce::dontSendNotification);
+    noteSpeedCombo.onChange = [this] { rebuildPhrase(); };
+
     using Mode = audition::PhraseBuilderOptions::NoteMode;
-    noteModeCombo.addItem ("Range centre",   static_cast<int> (Mode::RangeCentre)  + 1);
-    noteModeCombo.addItem ("Specific note",  static_cast<int> (Mode::SpecificNote) + 1);
-    noteModeCombo.addItem ("Walk range",     static_cast<int> (Mode::WalkRange)    + 1);
-    noteModeCombo.addItem ("Random",         static_cast<int> (Mode::Random)       + 1);
-    noteModeCombo.setSelectedId (static_cast<int> (Mode::RangeCentre) + 1,
-                                    juce::dontSendNotification);
     noteModeCombo.onChange = [this]
     {
         if (noteModeCombo.getSelectedId() == static_cast<int> (Mode::Random) + 1)
@@ -112,6 +118,9 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
         refreshControlVisibility();
         rebuildPhrase();
     };
+    refreshNoteModeCombo (/*resetToDefaultForType*/ true);
+
+    scaleRootCombo.onChange = [this] { rebuildPhrase(); };
 
     // Note inc-dec.  The valueToText hook renders "C4", "F#3" etc. instead
     // of the raw MIDI number so the user can see what they're picking.
@@ -140,17 +149,6 @@ AuditionPage::AuditionPage (audition::AuditionEngine& e, project::Project& p)
     velocitySlider.setColour (juce::Slider::textBoxBackgroundColourId, theme::surface());
     velocitySlider.setColour (juce::Slider::textBoxOutlineColourId,    theme::border());
     velocitySlider.onValueChange = [this] { rebuildPhrase(); };
-
-    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
-    legatoPatternCombo.addItem ("Two-note slur", static_cast<int> (Pattern::TwoNoteSlur) + 1);
-    legatoPatternCombo.addItem ("Single note",    static_cast<int> (Pattern::SingleNote)  + 1);
-    legatoPatternCombo.setSelectedId (static_cast<int> (Pattern::TwoNoteSlur) + 1,
-                                        juce::dontSendNotification);
-    legatoPatternCombo.onChange = [this]
-    {
-        refreshControlVisibility();
-        rebuildPhrase();
-    };
 
     legatoIntervalCombo.onChange = [this]
     {
@@ -258,6 +256,15 @@ void AuditionPage::resized()
 {
     auto bounds = getLocalBounds().reduced (16);
 
+    // Top row: BPM & Note speed (always visible at the top).
+    auto rowTempo = bounds.removeFromTop (32);
+    bpmLabel      .setBounds (rowTempo.removeFromLeft (90));
+    bpmSlider     .setBounds (rowTempo.removeFromLeft (130));
+    rowTempo.removeFromLeft (16);
+    noteSpeedLabel.setBounds (rowTempo.removeFromLeft (80));
+    noteSpeedCombo.setBounds (rowTempo.removeFromLeft (130));
+    bounds.removeFromTop (8);
+
     auto row1 = bounds.removeFromTop (32);
     const int comboW = juce::jlimit (220, 420,
                                      row1.getWidth() - 90 - 8 - 60 - 6 - 60 - 12 - 140);
@@ -273,13 +280,17 @@ void AuditionPage::resized()
 
     auto rowNote = bounds.removeFromTop (32);
     noteModeLabel.setBounds (rowNote.removeFromLeft (90));
-    noteModeCombo.setBounds (rowNote.removeFromLeft (160));
+    noteModeCombo.setBounds (rowNote.removeFromLeft (170));
     rowNote.removeFromLeft (12);
-    // Only takes layout space when the user has picked Specific note.
     if (noteSlider.isVisible())
     {
-        noteLabel .setBounds (rowNote.removeFromLeft (40));
+        noteLabel .setBounds (rowNote.removeFromLeft (44));
         noteSlider.setBounds (rowNote.removeFromLeft (120));
+    }
+    else if (scaleRootCombo.isVisible())
+    {
+        scaleRootLabel.setBounds (rowNote.removeFromLeft (72));
+        scaleRootCombo.setBounds (rowNote.removeFromLeft (100));
     }
     bounds.removeFromTop (8);
 
@@ -288,31 +299,19 @@ void AuditionPage::resized()
     velocitySlider.setBounds (rowVel.removeFromLeft (260));
     bounds.removeFromTop (8);
 
-    // Legato / Trill controls.
-    if (legatoPatternCombo.isVisible() || legatoIntervalCombo.isVisible())
+    // Trill interval / direction controls.
+    if (legatoIntervalCombo.isVisible())
     {
-        auto rowLeg = bounds.removeFromTop (32);
-        if (legatoPatternCombo.isVisible())
-        {
-            legatoPatternLabel.setBounds (rowLeg.removeFromLeft (90));
-            legatoPatternCombo.setBounds (rowLeg.removeFromLeft (140));
-            rowLeg.removeFromLeft (8);
-        }
-        if (legatoIntervalCombo.isVisible())
-        {
-            legatoIntervalLabel.setBounds (rowLeg.removeFromLeft (legatoPatternCombo.isVisible() ? 60 : 90));
-            legatoIntervalCombo.setBounds (rowLeg.removeFromLeft (90));
-            rowLeg.removeFromLeft (8);
-            legatoDirectionLabel.setBounds (rowLeg.removeFromLeft (70));
-            legatoDirectionCombo.setBounds (rowLeg.removeFromLeft (80));
-        }
+        auto rowTrill = bounds.removeFromTop (32);
+        legatoIntervalLabel .setBounds (rowTrill.removeFromLeft (90));
+        legatoIntervalCombo .setBounds (rowTrill.removeFromLeft (90));
+        rowTrill.removeFromLeft (12);
+        legatoDirectionLabel.setBounds (rowTrill.removeFromLeft (70));
+        legatoDirectionCombo.setBounds (rowTrill.removeFromLeft (80));
         bounds.removeFromTop (8);
     }
 
-    auto row2 = bounds.removeFromTop (32);
-    bpmLabel.setBounds (row2.removeFromLeft (60));
-    bpmSlider.setBounds (row2.removeFromLeft (140));
-    bounds.removeFromTop (12);
+    bounds.removeFromTop (4);
 
     delayLabel.setBounds (bounds.removeFromTop (20));
     delaySlider.setBounds (bounds.removeFromTop (32));
@@ -536,20 +535,11 @@ void AuditionPage::onArticulationChanged()
                             static_cast<double> (step));
     noteSlider.setValue ((lo + hi) / 2.0, juce::dontSendNotification);
 
-    // BPM is NOT touched here — the user picked it once and audition
-    // tempo carries across articulation switches so timing comparisons
-    // stay fair.
+    // BPM and note speed are NOT touched here — the user's tempo & speed
+    // carry across articulation switches so timing comparisons stay fair.
 
-    // Default pattern per type: Sustain → SingleNote (preserves the
-    // classic single-held-note shape); Legato → TwoNoteSlur.  The user
-    // can still pick either via the combo.
-    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
-    const auto defaultPattern = entry.data.type == schemas::ArticulationType::Legato
-                                    ? Pattern::TwoNoteSlur
-                                    : Pattern::SingleNote;
-    legatoPatternCombo.setSelectedId (static_cast<int> (defaultPattern) + 1,
-                                         juce::dontSendNotification);
-
+    refreshNoteModeCombo (/*resetToDefaultForType*/ true);
+    refreshScaleRootCombo();
     refreshLegatoIntervalCombo();
     refreshControlVisibility();
 
@@ -645,49 +635,81 @@ void AuditionPage::onArticulationChanged()
     updateAuditionOverview();
 }
 
+void AuditionPage::refreshNoteModeCombo (bool resetToDefaultForType)
+{
+    using Mode = audition::PhraseBuilderOptions::NoteMode;
+    const auto type = currentIndex >= 0
+                          ? articulations[static_cast<std::size_t> (currentIndex)].data.type
+                          : schemas::ArticulationType::Sustain;
+    const bool isLegato = (type == schemas::ArticulationType::Legato);
+
+    const int prevId = noteModeCombo.getSelectedId();
+    noteModeCombo.clear (juce::dontSendNotification);
+    if (isLegato)
+        noteModeCombo.addItem ("Scale (legato)", static_cast<int> (Mode::ScaleLegato) + 1);
+    noteModeCombo.addItem ("Range centre",       static_cast<int> (Mode::RangeCentre)  + 1);
+    noteModeCombo.addItem ("Specific note",      static_cast<int> (Mode::SpecificNote) + 1);
+    noteModeCombo.addItem ("Walk range",         static_cast<int> (Mode::WalkRange)    + 1);
+    noteModeCombo.addItem ("Random",             static_cast<int> (Mode::Random)       + 1);
+    noteModeCombo.addItem ("Scale (non-legato)", static_cast<int> (Mode::Scale)        + 1);
+
+    const int defaultId = isLegato
+                              ? (static_cast<int> (Mode::ScaleLegato) + 1)
+                              : (static_cast<int> (Mode::RangeCentre) + 1);
+    if (resetToDefaultForType || noteModeCombo.indexOfItemId (prevId) < 0)
+        noteModeCombo.setSelectedId (defaultId, juce::dontSendNotification);
+    else
+        noteModeCombo.setSelectedId (prevId, juce::dontSendNotification);
+}
+
+void AuditionPage::refreshScaleRootCombo()
+{
+    scaleRootCombo.clear (juce::dontSendNotification);
+    if (currentIndex < 0)
+        return;
+
+    const auto& range = articulations[static_cast<std::size_t> (currentIndex)].data.range;
+    const auto [minRoot, maxRoot] = audition::validScaleRootRange (range);
+    for (int n = minRoot; n <= maxRoot; ++n)
+    {
+        const auto name = juce::MidiMessage::getMidiNoteName (
+            n, /*useSharps*/ true, /*includeOctaveNum*/ true, /*octaveForMiddleC*/ 4);
+        scaleRootCombo.addItem (name, n + 1);  // id = midiNote + 1 (always >= 1)
+    }
+    const int defRoot = audition::defaultScaleRoot (range);
+    scaleRootCombo.setSelectedId (defRoot + 1, juce::dontSendNotification);
+}
+
 void AuditionPage::refreshControlVisibility()
 {
-    using Mode    = audition::PhraseBuilderOptions::NoteMode;
-    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
+    using Mode = audition::PhraseBuilderOptions::NoteMode;
 
     const auto mode = static_cast<Mode> (
         std::max (0, noteModeCombo.getSelectedId() - 1));
     const bool showSpecificNote = (mode == Mode::SpecificNote);
-    noteLabel .setVisible (showSpecificNote);
-    noteSlider.setVisible (showSpecificNote);
+    const bool showScaleRoot    = (mode == Mode::Scale || mode == Mode::ScaleLegato);
+    noteLabel     .setVisible (showSpecificNote);
+    noteSlider    .setVisible (showSpecificNote);
+    scaleRootLabel.setVisible (showScaleRoot);
+    scaleRootCombo.setVisible (showScaleRoot);
 
-    // Pattern controls are useful for both Legato (slurred transitions)
-    // AND Sustain (audition a held note with an interval partner, e.g.
-    // a 1-semitone neighbour tone).  Short articulations are always
-    // staccato hits, so the pattern controls stay hidden there.
     const auto type = currentIndex >= 0
                           ? articulations[static_cast<std::size_t> (currentIndex)].data.type
                           : schemas::ArticulationType::Sustain;
     const bool isTrill = (type == schemas::ArticulationType::Trill);
-    const bool patternApplies = type == schemas::ArticulationType::Legato
-                                    || type == schemas::ArticulationType::Sustain
-                                    || type == schemas::ArticulationType::FromPrefix;
-    legatoPatternLabel.setVisible (patternApplies);
-    legatoPatternCombo.setVisible (patternApplies);
+    legatoIntervalLabel .setVisible (isTrill);
+    legatoIntervalCombo .setVisible (isTrill);
+    legatoDirectionLabel.setVisible (isTrill);
+    legatoDirectionCombo.setVisible (isTrill);
 
-    const auto pattern = static_cast<Pattern> (
-        std::max (0, legatoPatternCombo.getSelectedId() - 1));
-    const bool showSlurControls = patternApplies && pattern == Pattern::TwoNoteSlur;
-    const bool showIntervalDir  = showSlurControls || isTrill;
-    legatoIntervalLabel .setVisible (showIntervalDir);
-    legatoIntervalCombo .setVisible (showIntervalDir);
-    legatoDirectionLabel.setVisible (showIntervalDir);
-    legatoDirectionCombo.setVisible (showIntervalDir);
-
-    // Note-2 delay slider only makes sense when there's a partner note
-    // in flight — hide it for SingleNote / non-pattern articulations.
-    const bool isLegatoSlur = (type == schemas::ArticulationType::Legato && showSlurControls);
-    delayLabel .setText (isLegatoSlur ? "Note 1 (attack) delay" : "Track delay (ms)",
+    // Show both Attack & Transition delay sliders when Scale (legato) is active.
+    const bool isScaleLegato = (type == schemas::ArticulationType::Legato
+                                && mode == Mode::ScaleLegato);
+    delayLabel .setText (isScaleLegato ? "Attack delay (ms)" : "Track delay (ms)",
                          juce::dontSendNotification);
-    delayLabel2.setText (isLegatoSlur ? "Note 2 (transition) delay" : "Note 2 offset (preview only)",
-                         juce::dontSendNotification);
-    delayLabel2 .setVisible (showSlurControls);
-    delaySlider2.setVisible (showSlurControls);
+    delayLabel2.setText ("Transition delay (ms)", juce::dontSendNotification);
+    delayLabel2 .setVisible (isScaleLegato);
+    delaySlider2.setVisible (isScaleLegato);
 
     resized();
 }
@@ -737,21 +759,24 @@ void AuditionPage::refreshLegatoIntervalCombo()
 audition::PhraseBuilderOptions AuditionPage::currentOptions() const
 {
     audition::PhraseBuilderOptions o;
-    using Mode    = audition::PhraseBuilderOptions::NoteMode;
-    using Pattern = audition::PhraseBuilderOptions::LegatoPattern;
-    o.noteMode = static_cast<Mode> (std::max (0, noteModeCombo.getSelectedId() - 1));
+    using Speed = audition::PhraseBuilderOptions::NoteSpeed;
+    using Mode  = audition::PhraseBuilderOptions::NoteMode;
+    o.noteSpeed = static_cast<Speed> (std::max (0, noteSpeedCombo.getSelectedId() - 1));
+    o.noteMode  = static_cast<Mode>  (std::max (0, noteModeCombo.getSelectedId() - 1));
     o.specificNote = juce::jlimit (0, 127,
                                      static_cast<int> (std::round (noteSlider.getValue())));
-    o.velocity     = juce::jlimit (1, 127,
-                                     static_cast<int> (std::round (velocitySlider.getValue())));
-    o.legatoPattern   = static_cast<Pattern> (
-        std::max (0, legatoPatternCombo.getSelectedId() - 1));
-    o.legatoInterval  = std::abs (legatoIntervalCombo.getSelectedId());
+    if (scaleRootCombo.getSelectedId() > 0)
+        o.scaleRootNote = juce::jlimit (0, 127, scaleRootCombo.getSelectedId() - 1);
+    else if (currentIndex >= 0)
+        o.scaleRootNote = audition::defaultScaleRoot (
+            articulations[static_cast<std::size_t> (currentIndex)].data.range);
+    o.velocity = juce::jlimit (1, 127,
+                                 static_cast<int> (std::round (velocitySlider.getValue())));
+    o.legatoInterval = std::abs (legatoIntervalCombo.getSelectedId());
     if (o.legatoInterval == 0) o.legatoInterval = 2;
     o.legatoDirectionUp = (legatoDirectionCombo.getSelectedId() != 2);
-    // Note-2 delay is encoded as a per-event offset from the master
-    // (note-1) delay so the engine just adds it; the engine's master
-    // delayMs continues to drive note-1's position.
+    // Transition delay is encoded as a per-event offset from the master
+    // (attack) delay so the engine adds it to notes 2-7 of Scale (legato).
     o.note2DelayOffsetMs = delaySlider2.getValue() - delaySlider.getValue();
     o.randomSeed         = randomSeed;
     return o;
@@ -789,6 +814,7 @@ void AuditionPage::togglePlay()
                 juce::dontSendNotification);
             return;
         }
+        engine.rewind();
         engine.play();
         playButton.setButtonText ("Pause");
     }
