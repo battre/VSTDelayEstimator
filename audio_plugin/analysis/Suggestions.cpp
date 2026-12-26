@@ -464,14 +464,31 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
                 s.severity   = SuggestionSeverity::Warn;
                 s.confidence = SuggestionConfidence::High;
                 s.title      = "Velocity " + zStr + " behaves like a different articulation";
-                s.detail     = "Transitions at v" + std::to_string (zc.velocity)
+                if (isLegatoTransition)
+                {
+                    const char* kindHint = (zc.medianMs >= primaryZone->medianMs)
+                                               ? "This is typically a slow / portamento transition. "
+                                               : "This behaves like a faster transition type. ";
+                    s.detail = "Transitions at v" + std::to_string (zc.velocity)
+                               + " take " + fmt0 (zc.medianMs) + " ms vs "
+                               + fmt0 (primaryZone->medianMs) + " ms in the main zone v"
+                               + pZone + " (gap " + fmt0 (zc.gapToPrimaryMs)
+                               + " ms; 95 % CIs " + zCi + " vs " + pCi + "). "
+                               + kindHint
+                               + "It is excluded from the headline delay; use the per-zone delay "
+                                 "if you play this zone, or set its timing by ear.";
+                }
+                else
+                {
+                    s.detail = "Notes at v" + std::to_string (zc.velocity)
                                + " take " + fmt0 (zc.medianMs) + " ms vs "
                                + fmt0 (primaryZone->medianMs) + " ms in the main zone v"
                                + pZone + " (gap " + fmt0 (zc.gapToPrimaryMs)
                                + " ms; 95 % CIs " + zCi + " vs " + pCi
-                               + "). This is typically a slow / portamento transition. "
-                                 "It is excluded from the headline delay; use the per-zone delay "
-                                 "if you play this zone, or set its timing by ear.";
+                               + "). This velocity range triggers a different attack layer and "
+                                 "is excluded from the headline delay; use the per-zone delay "
+                                 "if you play this zone.";
+                }
                 if (const auto s7It = s7RangeByVelocity.find (zc.velocity);
                     s7It != s7RangeByVelocity.end())
                 {
@@ -485,14 +502,17 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
                 s.id         = "differing_velocity_zone";
                 s.severity   = SuggestionSeverity::Info;
                 s.confidence = SuggestionConfidence::Medium;
+                s.evidence["primary_madn_ms"] = fmt1 (primaryZone->madnMs);
                 const char* dirWord = (zc.medianMs >= primaryZone->medianMs) ? "slower" : "faster";
+                const double combinedSpread = zc.madnMs + primaryZone->madnMs;
                 s.title      = "Velocity " + zStr + " is " + dirWord + " than the main zone";
                 s.detail     = "Median " + fmt0 (zc.medianMs) + " ms vs "
                                + fmt0 (primaryZone->medianMs) + " ms (gap "
                                + fmt0 (zc.gapToPrimaryMs)
-                               + " ms), but the spread within the zone is large ("
-                               + fmt0 (zc.madnMs)
-                               + " ms), so it is not treated as a separate transition type. "
+                               + " ms), which is within the combined note-to-note spread of both zones ("
+                               + fmt0 (zc.madnMs) + " ms + " + fmt0 (primaryZone->madnMs)
+                               + " ms = " + fmt0 (combinedSpread)
+                               + " ms), so it is not excluded from the headline delay. "
                                  "Consider the per-velocity delays.";
             }
             out.push_back (std::move (s));

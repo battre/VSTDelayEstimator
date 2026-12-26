@@ -3258,8 +3258,15 @@ juce::String buildReportHtml (const project::Project&  project,
                 if (zc.isPrimary)
                     html << "<span class=\"badge badge-zone\">primary</span>";
                 else if (isDist)
+                {
+                    const bool isTrans = (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack);
                     html << "<span class=\"badge badge-out\">distinct</span> "
-                         << "<span class=\"sub\" style=\"display:inline\">behaves like a different transition type (e.g. portamento); excluded from the headline</span>";
+                         << "<span class=\"sub\" style=\"display:inline\">"
+                         << (isTrans
+                                 ? "behaves like a different transition type (e.g. portamento); excluded from the headline"
+                                 : "behaves like a different attack layer; excluded from the headline")
+                         << "</span>";
+                }
                 else if (zc.distinctness == ZoneDistinctness::Differs)
                     html << "<span class=\"badge badge-type\">differs</span>";
                 else
@@ -3558,8 +3565,44 @@ juce::String buildReportHtml (const project::Project&  project,
                 if (! vzProf->zones.empty())
                     probeMeta << " &#8226; " << static_cast<int> (vzProf->zones.size())
                               << (vzProf->zones.size() == 1 ? " zone detected" : " zones detected");
-                html << "<p class=\"sub\" style=\"margin:0 0 6px\">" << probeMeta << "</p>\n"
-                     << stepSvg;
+                html << "<p class=\"sub\" style=\"margin:0 0 6px\">" << probeMeta << "</p>\n";
+
+                if (vzProf->zones.size() >= 2 && ! vzProf->points.empty())
+                {
+                    bool   checkedAnyZone = false;
+                    double maxWithinRange = 0.0;
+                    for (const auto& z : vzProf->zones)
+                    {
+                        double zMin = std::numeric_limits<double>::infinity();
+                        double zMax = -std::numeric_limits<double>::infinity();
+                        int    cnt  = 0;
+                        for (const auto& pt : vzProf->points)
+                        {
+                            if (pt.valid && std::isfinite (pt.delayMs)
+                                && pt.velocity >= z.minVelocity && pt.velocity <= z.maxVelocity)
+                            {
+                                zMin = std::min (zMin, pt.delayMs);
+                                zMax = std::max (zMax, pt.delayMs);
+                                ++cnt;
+                            }
+                        }
+                        if (cnt >= 2)
+                        {
+                            checkedAnyZone = true;
+                            maxWithinRange = std::max (maxWithinRange, zMax - zMin);
+                        }
+                    }
+                    if (checkedAnyZone && maxWithinRange <= 5.0)
+                    {
+                        const bool isTrans = (vzProf->startNote != vzProf->probeNote);
+                        html << "<p class=\"sub\" style=\"margin:0 0 6px\">"
+                             << "Timing is flat within each zone (discrete velocity-switched layers &#8212; "
+                             << "playing softer or harder inside a zone triggers the same "
+                             << (isTrans ? "transition" : "attack") << " speed)."
+                             << "</p>\n";
+                    }
+                }
+                html << stepSvg;
                 if (! vzProf->zones.empty())
                 {
                     html << "<table><thead><tr><th>Velocity Zone</th>"
