@@ -1133,7 +1133,9 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       vl.iqrMs = vb.iqrMs();
       vl.nValid = vb.n;
       for (const auto &zc : agg.zoneComparisons) {
-        if (zc.velocity == vb.velocity) {
+        if (zc.velocity == vb.velocity ||
+            (zc.minVelocity > 0 && zc.maxVelocity >= zc.minVelocity &&
+             vb.velocity >= zc.minVelocity && vb.velocity <= zc.maxVelocity)) {
           vl.distinctness = analysis::toString(zc.distinctness);
           vl.isPrimary = zc.isPrimary;
           break;

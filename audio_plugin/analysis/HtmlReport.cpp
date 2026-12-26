@@ -1587,7 +1587,8 @@ std::vector<CheatsheetCluster> buildCheatsheetClusters (
                 std::string velLbl = "v" + std::to_string (b.velocity);
                 for (const auto& zc : r.aggregate.zoneComparisons)
                 {
-                    if (zc.velocity == b.velocity && zc.minVelocity > 0 && zc.maxVelocity > zc.minVelocity)
+                    if (zc.minVelocity > 0 && zc.maxVelocity > zc.minVelocity
+                        && b.velocity >= zc.minVelocity && b.velocity <= zc.maxVelocity)
                     {
                         velLbl = "v" + std::to_string (zc.minVelocity) + "\xe2\x80\x93" + std::to_string (zc.maxVelocity);
                         break;

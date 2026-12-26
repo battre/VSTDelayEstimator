@@ -281,6 +281,49 @@ TEST (AggregateStratification, AsymmetricSpreadPortamentoIsDistinct)
     EXPECT_EQ (findZone (90).distinctness,  ZoneDistinctness::Differs);
 }
 
+TEST (AggregateStratification, MergesVelocitiesInSameZoneAndBreaksHalfSplitTieTowardV80)
+{
+    // Models CSS Legato Attack: 2 probed zones (v1-64 and v65-127), with 3
+    // sampled velocities (v32 in 1-64; v82 and v114 both in 65-127).
+    // 1) v82 and v114 must merge into a single v65-127 zone (2 rows total).
+    // 2) Because spans are nearly equal (63 vs 62), v65-127 (containing v80)
+    //    must win primary over v1-64.
+    std::vector<ArticulationSample> samples;
+    for (int i = 0; i < 12; ++i)
+    {
+        ArticulationSample low;
+        low.velocity = 32; low.midiNote = 60 + i;
+        low.ms = 41.0 + static_cast<double> ((i % 5) - 2) * 5.0;
+        samples.push_back (low);
+
+        ArticulationSample mid;
+        mid.velocity = 82; mid.midiNote = 60 + i;
+        mid.ms = 75.0 + static_cast<double> ((i % 3) - 1) * 3.0;
+        samples.push_back (mid);
+
+        ArticulationSample hi;
+        hi.velocity = 114; hi.midiNote = 60 + i;
+        hi.ms = 74.0 + static_cast<double> ((i % 3) - 1) * 3.0;
+        samples.push_back (hi);
+    }
+
+    const std::vector<VelocityZoneBound> bounds = {
+        {  1,  64 },
+        { 65, 127 },
+    };
+
+    const auto agg = aggregateArticulationSamples (samples, 10.0, bounds);
+    ASSERT_EQ (agg.zoneComparisons.size(), 2u);
+    EXPECT_EQ (agg.zoneComparisons[0].minVelocity, 1);
+    EXPECT_EQ (agg.zoneComparisons[0].maxVelocity, 64);
+    EXPECT_FALSE (agg.zoneComparisons[0].isPrimary);
+    EXPECT_EQ (agg.zoneComparisons[0].distinctness, ZoneDistinctness::Distinct);
+
+    EXPECT_EQ (agg.zoneComparisons[1].minVelocity, 65);
+    EXPECT_EQ (agg.zoneComparisons[1].maxVelocity, 127);
+    EXPECT_TRUE (agg.zoneComparisons[1].isPrimary);
+}
+
 TEST (AggregateStratification, PrimaryZoneWithoutBounds)
 {
     const auto samples = buildSinphonicaLikeSamples();

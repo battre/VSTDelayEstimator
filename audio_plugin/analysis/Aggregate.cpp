@@ -739,16 +739,57 @@ ArticulationAggregate aggregateArticulationSamples (
 
     // ── Step 5: Velocity-zone comparison ──────────────────────────────────────
     {
-        std::vector<VelocityZoneComparison> eligible;
+        // Group sampled velocities that fall into the same probed zone
+        // (e.g. Legato Attack with v82 and v114 both inside v65-127) so each
+        // probed velocity zone produces a single VelocityZoneComparison entry.
+        struct ZoneAccum
+        {
+            int                 minVel { 0 };
+            int                 maxVel { 0 };
+            std::vector<int>    velocities;
+            std::vector<double> inliers;
+            std::vector<double> stratumMadns;
+        };
+        std::map<std::pair<int, int>, ZoneAccum> byZone;
+
         for (const auto& b : out.perVelocity)
         {
+            int zMin = b.velocity;
+            int zMax = b.velocity;
+            for (const auto& zb : zoneBounds)
+            {
+                if (b.velocity >= zb.minVelocity && b.velocity <= zb.maxVelocity)
+                {
+                    zMin = zb.minVelocity;
+                    zMax = zb.maxVelocity;
+                    break;
+                }
+            }
+            auto& acc = byZone[{ zMin, zMax }];
+            acc.minVel = zMin;
+            acc.maxVel = zMax;
+            acc.velocities.push_back (b.velocity);
+            if (const auto inIt = velInliers.find (b.velocity); inIt != velInliers.end())
+                acc.inliers.insert (acc.inliers.end(), inIt->second.begin(), inIt->second.end());
+            if (const auto madIt = velStratumMadns.find (b.velocity); madIt != velStratumMadns.end())
+                acc.stratumMadns.insert (acc.stratumMadns.end(), madIt->second.begin(), madIt->second.end());
+        }
+
+        std::vector<VelocityZoneComparison> eligible;
+        for (auto& [zKey, acc] : byZone)
+        {
+            (void) zKey;
+            if (acc.inliers.empty())
+                continue;
+
+            std::set<int> velSet (acc.velocities.begin(), acc.velocities.end());
             std::set<GroupKey> velGroups;
             std::set<std::pair<int, int>> velNotes;
             bool velHasNote = false;
             int  velSampleCnt = 0;
             for (const auto& s : workingSamples)
             {
-                if (s.velocity != b.velocity)
+                if (velSet.count (s.velocity) == 0)
                     continue;
                 ++velSampleCnt;
                 if (s.midiNote.has_value() || s.startMidiNote.has_value())
@@ -769,35 +810,37 @@ ArticulationAggregate aggregateArticulationSamples (
             if (bucketUniqueN < aggregate_detail::kMinZoneUniqueN)
                 continue;
 
-            VelocityZoneComparison zc;
-            zc.velocity      = b.velocity;
-            zc.minVelocity   = b.velocity;
-            zc.maxVelocity   = b.velocity;
-            for (const auto& zb : zoneBounds)
+            // Pick the sampled velocity closest to the zone midpoint as the
+            // representative velocity for this zone.
+            const int midVel = (acc.minVel + acc.maxVel) / 2;
+            int repVel = acc.velocities.front();
+            for (const int v : acc.velocities)
             {
-                if (b.velocity >= zb.minVelocity && b.velocity <= zb.maxVelocity)
-                {
-                    zc.minVelocity = zb.minVelocity;
-                    zc.maxVelocity = zb.maxVelocity;
-                    break;
-                }
+                if (std::abs (v - midVel) < std::abs (repVel - midVel))
+                    repVel = v;
             }
-            zc.medianMs      = b.medianMs;
-            zc.ci95LowMs     = b.ci95LowMs;
-            zc.ci95HighMs    = b.ci95HighMs;
+
+            std::sort (acc.inliers.begin(), acc.inliers.end());
+            const auto [ciLo, ciHi] = aggregate_detail::medianCi95 (acc.inliers);
+
+            VelocityZoneComparison zc;
+            zc.velocity      = repVel;
+            zc.minVelocity   = acc.minVel;
+            zc.maxVelocity   = acc.maxVel;
+            zc.medianMs      = aggregate_detail::percentile (acc.inliers, 0.5);
+            zc.ci95LowMs     = ciLo;
+            zc.ci95HighMs    = ciHi;
             zc.uniqueN       = bucketUniqueN;
             zc.distinctNotes = bucketNotes;
 
-            auto madIt = velStratumMadns.find (b.velocity);
-            if (madIt != velStratumMadns.end() && ! madIt->second.empty())
+            if (! acc.stratumMadns.empty())
             {
-                auto madns = madIt->second;
-                std::sort (madns.begin(), madns.end());
-                zc.madnMs = aggregate_detail::percentile (madns, 0.5);
+                std::sort (acc.stratumMadns.begin(), acc.stratumMadns.end());
+                zc.madnMs = aggregate_detail::percentile (acc.stratumMadns, 0.5);
             }
             else
             {
-                zc.madnMs = aggregate_detail::computeMadn (velInliers[b.velocity]);
+                zc.madnMs = aggregate_detail::computeMadn (acc.inliers);
             }
             eligible.push_back (zc);
         }
@@ -830,12 +873,23 @@ ArticulationAggregate aggregateArticulationSamples (
                 {
                     const int curSpan  = cur.maxVelocity - cur.minVelocity;
                     const int bestSpan = best.maxVelocity - best.minVelocity;
-                    if (curSpan != bestSpan)
+                    if (std::abs (curSpan - bestSpan) > 5)
+                    {
                         better = (curSpan > bestSpan);
-                    else if (cur.uniqueN != best.uniqueN)
-                        better = (cur.uniqueN > best.uniqueN);
+                    }
                     else
-                        better = (cur.velocity > best.velocity);
+                    {
+                        // Nearly-equal spans (e.g. 50/50 split v1-64 vs v65-127):
+                        // prefer the zone containing normal playing velocity (v80).
+                        const bool curHas80  = (cur.minVelocity <= 80 && cur.maxVelocity >= 80);
+                        const bool bestHas80 = (best.minVelocity <= 80 && best.maxVelocity >= 80);
+                        if (curHas80 != bestHas80)
+                            better = curHas80;
+                        else if (cur.uniqueN != best.uniqueN)
+                            better = (cur.uniqueN > best.uniqueN);
+                        else
+                            better = (cur.velocity > best.velocity);
+                    }
                 }
                 else
                 {
