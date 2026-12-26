@@ -1537,7 +1537,7 @@ details.nested-table > table { border-top: 1px solid var(--border); }
   font-size: 12.5px;
 }
 .sugg-summary-label { font-weight: 700; color: var(--text-dim); text-transform: uppercase; font-size: 11px; letter-spacing: 0.04em; }
-.sugg-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--border); }
+.sugg-chip { display: inline-block; max-width: 100%; padding: 4px 10px; border-radius: 10px; background: var(--surface-alt); border: 1px solid var(--border); line-height: 1.5; }
 .sugg-chip a { color: var(--accent); text-decoration: none; font-weight: 600; }
 .sugg-chip a:hover { text-decoration: underline; }
 .report-footer {
@@ -2672,7 +2672,7 @@ juce::String buildReportHtml (const project::Project&  project,
         }
         if (! suggRowsById.empty())
         {
-            html << "<div class=\"sugg-summary\">\n"
+            html << "<div class=\"sugg-summary detail-only\">\n"
                  << "  <span class=\"sugg-summary-label\">Suggestions</span>\n";
             for (const auto& [sid, rowIdxs] : suggRowsById)
             {
