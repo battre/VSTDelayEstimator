@@ -2955,7 +2955,8 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
             transReport.lastProbedAt = nowUtcIso();
             art.roundRobinTransition = transReport;
 
-            suggestedReps = rrTrans.suggestedRepetitions;
+            suggestedReps =
+                std::max(rr.suggestedRepetitions, rrTrans.suggestedRepetitions);
             out << "  RR: " << rr.variantCount << "x attack (" << report.ordering
                 << "), " << rrTrans.variantCount << "x transition ("
                 << transReport.ordering << ")\n";
