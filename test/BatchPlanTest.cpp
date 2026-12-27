@@ -26,6 +26,7 @@
 #include "../audio_plugin/schemas/Articulation.h"
 #include "../audio_plugin/schemas/BatchPlan.h"
 #include "../audio_plugin/schemas/InstrumentSummary.h"
+#include "../audio_plugin/schemas/Manifest.h"
 #include "../cli/CliRunner.h"
 
 namespace
@@ -910,6 +911,126 @@ TEST (AdaptiveRepetitionsConfig, BuiltInProfilesAndYamlRoundTrip)
     const auto decodedPlan = batchPlanFromYaml (batchPlanToYaml (plan));
     ASSERT_EQ (decodedPlan.profiles.count ("custom_adapt"), 1u);
     EXPECT_EQ (decodedPlan.profiles.at ("custom_adapt").adaptiveRepetitions, true);
+}
+
+TEST (CliSync, ParseArgs)
+{
+    const auto p1 = parseCliArgs ({ "sync", "batch_plan.yaml", "--only", "vln1,vla",
+                                    "--dry-run", "--reprobe", "--no-probe", "--timeout-min", "45" });
+    EXPECT_EQ (p1.command, CliCommand::Sync);
+    EXPECT_EQ (p1.planPath, "batch_plan.yaml");
+    EXPECT_EQ (p1.onlyIds, (std::vector<std::string> { "vln1", "vla" }));
+    EXPECT_TRUE (p1.dryRun);
+    EXPECT_TRUE (p1.reprobe);
+    EXPECT_TRUE (p1.noProbe);
+    ASSERT_TRUE (p1.timeoutMin.has_value());
+    EXPECT_EQ (*p1.timeoutMin, 45);
+
+    const auto p2 = parseCliArgs ({ "run-one", "/tmp/proj", "--sync", "--reprobe", "--dry-run" });
+    EXPECT_EQ (p2.command, CliCommand::RunOne);
+    EXPECT_TRUE (p2.sync);
+    EXPECT_TRUE (p2.reprobe);
+    EXPECT_TRUE (p2.dryRun);
+
+    const auto pErr = parseCliArgs ({ "sync" });
+    EXPECT_EQ (pErr.command, CliCommand::Error);
+}
+
+TEST (CliSync, PruneObsoleteCellsAndRearmWarmups)
+{
+    ScopedTempDir tmp ("vstdelayest_sync_prune");
+    const auto runDir   = tmp.dir.getChildFile ("run1");
+    const auto audioDir = runDir.getChildFile ("audio");
+    const auto featDir  = runDir.getChildFile ("features");
+    ASSERT_TRUE (audioDir.createDirectory().wasOk());
+    ASSERT_TRUE (featDir.createDirectory().wasOk());
+
+    auto makeCell = [] (const std::string& art, int note, int vel, int rep, bool warmup)
+    {
+        vstdelayest::measure::Cell c;
+        c.articulationName = art;
+        c.midiNote         = note;
+        c.velocity         = vel;
+        c.cc1              = -1;
+        c.cc11             = 127;
+        c.repetitionIndex  = rep;
+        c.isWarmup         = warmup;
+        return c;
+    };
+
+    const auto warmupCell   = makeCell ("Spiccato", 60, 80, 0, true);
+    const auto keptCell     = makeCell ("Spiccato", 60, 80, 0, false);
+    const auto missingWav   = makeCell ("Spiccato", 64, 80, 0, false);
+    const auto newCell      = makeCell ("Spiccato", 67, 80, 0, false);
+    const auto obsoleteCell = makeCell ("Spiccato", 60, 40, 0, false);
+
+    const auto warmupId   = vstdelayest::measure::cellId (warmupCell);
+    const auto keptId     = vstdelayest::measure::cellId (keptCell);
+    const auto missingId  = vstdelayest::measure::cellId (missingWav);
+    const auto obsoleteId = vstdelayest::measure::cellId (obsoleteCell);
+
+    auto touchFile = [] (const juce::File& f, const std::string& content)
+    {
+        ASSERT_TRUE (f.replaceWithText (content));
+    };
+
+    touchFile (audioDir.getChildFile (warmupId + ".wav"), "wav");
+    touchFile (featDir .getChildFile (warmupId + ".yaml"), "metrics: {}\n");
+    touchFile (audioDir.getChildFile (keptId + ".wav"), "wav");
+    touchFile (featDir .getChildFile (keptId + ".yaml"), "metrics: {}\n");
+    // missingWav intentionally has NO audio WAV on disk
+    touchFile (featDir .getChildFile (missingId + ".yaml"), "metrics: {}\n");
+    touchFile (audioDir.getChildFile (obsoleteId + ".wav"), "wav");
+    touchFile (featDir .getChildFile (obsoleteId + ".yaml"), "manual_anchor_ms: 52.0\n");
+    // Orphan files not in manifest
+    touchFile (audioDir.getChildFile ("orphan__n55__v80__c11_127__r0.wav"), "wav");
+    touchFile (featDir .getChildFile ("orphan__n55__v80__c11_127__r0.yaml"), "metrics: {}\n");
+
+    Manifest manifest;
+    manifest.cells = {
+        { warmupId,   "audio/" + warmupId   + ".wav", "features/" + warmupId   + ".yaml", CellStatus::Done, {} },
+        { keptId,     "audio/" + keptId     + ".wav", "features/" + keptId     + ".yaml", CellStatus::Done, {} },
+        { missingId,  "audio/" + missingId  + ".wav", "features/" + missingId  + ".yaml", CellStatus::Done, {} },
+        { obsoleteId, "audio/" + obsoleteId + ".wav", "features/" + obsoleteId + ".yaml", CellStatus::Done, {} },
+    };
+    const auto manifestFile = runDir.getChildFile ("manifest.yaml");
+    vstdelayest::io::YamlIO::saveAtomic (manifestFile, YAML::convert<Manifest>::encode (manifest));
+
+    const std::vector<vstdelayest::measure::Cell> planned {
+        warmupCell, keptCell, missingWav, newCell
+    };
+
+    // Dry-run must report exact counts without deleting anything.
+    const auto dry = pruneObsoleteCellsInRunDir (runDir, planned, /*dryRun=*/true);
+    EXPECT_EQ (dry.prunedManifestCells, 1);
+    EXPECT_EQ (dry.prunedOrphanFiles,   2);
+    EXPECT_EQ (dry.prunedManualAnchors, 1);
+    EXPECT_EQ (dry.missingAudioDropped, 1);
+    EXPECT_EQ (dry.missingCells,        2);  // missingWav + newCell
+    EXPECT_EQ (dry.rearmedWarmups,      1);  // warmupCell re-armed because Spiccato has missing cells
+    EXPECT_EQ (dry.keptCells,           1);  // only keptCell
+    EXPECT_TRUE (audioDir.getChildFile (obsoleteId + ".wav").existsAsFile());
+    EXPECT_TRUE (audioDir.getChildFile ("orphan__n55__v80__c11_127__r0.wav").existsAsFile());
+
+    // Execute prune.
+    const auto exec = pruneObsoleteCellsInRunDir (runDir, planned, /*dryRun=*/false);
+    EXPECT_EQ (exec.prunedManifestCells, 1);
+    EXPECT_EQ (exec.prunedOrphanFiles,   2);
+    EXPECT_EQ (exec.prunedManualAnchors, 1);
+    EXPECT_EQ (exec.missingCells,        2);
+    EXPECT_EQ (exec.rearmedWarmups,      1);
+    EXPECT_EQ (exec.keptCells,           1);
+
+    EXPECT_TRUE  (audioDir.getChildFile (keptId + ".wav").existsAsFile());
+    EXPECT_TRUE  (featDir .getChildFile (keptId + ".yaml").existsAsFile());
+    EXPECT_FALSE (audioDir.getChildFile (obsoleteId + ".wav").existsAsFile());
+    EXPECT_FALSE (featDir .getChildFile (obsoleteId + ".yaml").existsAsFile());
+    EXPECT_FALSE (audioDir.getChildFile ("orphan__n55__v80__c11_127__r0.wav").existsAsFile());
+    EXPECT_FALSE (featDir .getChildFile ("orphan__n55__v80__c11_127__r0.yaml").existsAsFile());
+
+    const auto reloaded = vstdelayest::io::YamlIO::load (manifestFile).as<Manifest>();
+    ASSERT_EQ (reloaded.cells.size(), 1u);
+    EXPECT_EQ (reloaded.cells[0].cellId, keptId);
 }
 
 }  // namespace

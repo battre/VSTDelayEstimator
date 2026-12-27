@@ -18,11 +18,13 @@
 
 #include <iosfwd>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <juce_core/juce_core.h>
 
+#include "../audio_plugin/measure/Cell.h"
 #include "../audio_plugin/project/Project.h"
 #include "../audio_plugin/schemas/BatchPlan.h"
 #include "../audio_plugin/schemas/InstrumentSummary.h"
@@ -38,6 +40,7 @@ enum class CliCommand
     RunBatch,
     Report,
     Reanalyze,
+    Sync,
     Suggest,
     ProbeVelocity,
     Error
@@ -56,6 +59,8 @@ struct CliArgs
     std::string              instrumentId;
     bool                     dryRun       { false };
     bool                     noProbe      { false };
+    bool                     sync         { false };
+    bool                     reprobe      { false };
 
     // run-batch
     int                      maxPriority  { 4 };
@@ -130,6 +135,38 @@ void printUsage (std::ostream& out);
 [[nodiscard]] int runSuggest (const CliArgs& args,
                               std::ostream&  out,
                               std::ostream&  err);
+
+/** Summary of diffing an existing run directory against a freshly expanded
+ *  plan during `sync`. */
+struct SyncPruneStats
+{
+    int                   keptCells            { 0 };
+    int                   prunedManifestCells  { 0 };
+    int                   prunedOrphanFiles    { 0 };
+    int                   prunedManualAnchors  { 0 };
+    int                   missingAudioDropped  { 0 };
+    int                   missingCells         { 0 };
+    int                   rearmedWarmups       { 0 };
+    std::set<std::string> keptCellIds;
+};
+
+/** Diff @a plannedCells against an existing @a runDir (`manifest.yaml`,
+ *  `audio/`, `features/`).  Removes obsolete cells and orphan files (unless
+ *  @a dryRun is true), drops `Done` manifest entries whose WAV is missing,
+ *  and re-arms warmup cells for any articulation that has missing cells. */
+[[nodiscard]] SyncPruneStats pruneObsoleteCellsInRunDir (
+    const juce::File&                 runDir,
+    const std::vector<measure::Cell>& plannedCells,
+    bool                              dryRun);
+
+/** `vstdelayest-cli sync <batch_plan.yaml> [--only id1,id2] [--dry-run] [--reprobe] [--no-probe]`
+ *  Brings each instrument's latest run up to the current measurement plan and
+ *  detectors: updates missing/outdated probes, prunes obsolete cells, records
+ *  only missing cells, recomputes features for kept cells, and refreshes
+ *  reports and master_report.html. */
+[[nodiscard]] int runSync (const CliArgs& args,
+                           std::ostream&  out,
+                           std::ostream&  err);
 
 /** Top-level CLI dispatcher taking args excluding argv[0]. */
 [[nodiscard]] int runCli (const std::vector<std::string>& args,

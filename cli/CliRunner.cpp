@@ -552,6 +552,10 @@ CliArgs parseCliArgs(const std::vector<std::string> &args) {
         parsed.dryRun = true;
       } else if (flag == "--no-probe") {
         parsed.noProbe = true;
+      } else if (flag == "--sync") {
+        parsed.sync = true;
+      } else if (flag == "--reprobe") {
+        parsed.reprobe = true;
       } else if (flag == "--plan") {
         if (i + 1 >= args.size()) {
           parsed.command = CliCommand::Error;
@@ -739,6 +743,79 @@ CliArgs parseCliArgs(const std::vector<std::string> &args) {
     return parsed;
   }
 
+  if (cmd == "sync") {
+    parsed.command = CliCommand::Sync;
+    if (args.size() < 2) {
+      parsed.command = CliCommand::Error;
+      parsed.errorMessage =
+          "Usage: vstdelayest-cli sync <batch_plan.yaml> [--only id1,id2] "
+          "[--dry-run] [--reprobe] [--no-probe] [--timeout-min M]";
+      return parsed;
+    }
+    parsed.planPath = args[1];
+
+    for (std::size_t i = 2; i < args.size(); ++i) {
+      const auto &flag = args[i];
+      if (flag == "--dry-run") {
+        parsed.dryRun = true;
+      } else if (flag == "--reprobe") {
+        parsed.reprobe = true;
+      } else if (flag == "--no-probe") {
+        parsed.noProbe = true;
+      } else if (flag == "--timeout-min") {
+        if (i + 1 >= args.size()) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--timeout-min requires a positive integer";
+          return parsed;
+        }
+        int val = 0;
+        if (!parseIntStrict(args[++i], val) || val <= 0) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--timeout-min must be a positive integer";
+          return parsed;
+        }
+        parsed.timeoutMin = val;
+      } else if (flag == "--timeout-sec") {
+        if (i + 1 >= args.size()) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--timeout-sec requires a positive number";
+          return parsed;
+        }
+        double val = 0.0;
+        if (!parseDoubleStrict(args[++i], val) || val <= 0.0) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--timeout-sec must be a positive number";
+          return parsed;
+        }
+        parsed.timeoutSec = val;
+      } else if (flag == "--only") {
+        if (i + 1 >= args.size()) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--only requires a comma-separated list of ids";
+          return parsed;
+        }
+        parsed.onlyIds = splitCommaList(args[++i]);
+        if (parsed.onlyIds.empty()) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--only list must not be empty";
+          return parsed;
+        }
+      } else if (flag == "--cli-bin") {
+        if (i + 1 >= args.size()) {
+          parsed.command = CliCommand::Error;
+          parsed.errorMessage = "--cli-bin requires an executable path";
+          return parsed;
+        }
+        parsed.cliBin = args[++i];
+      } else {
+        parsed.command = CliCommand::Error;
+        parsed.errorMessage = "Unknown sync option: " + flag;
+        return parsed;
+      }
+    }
+    return parsed;
+  }
+
   if (cmd == "suggest") {
     parsed.command = CliCommand::Suggest;
     if (args.size() < 2) {
@@ -823,12 +900,15 @@ void printUsage(std::ostream &out) {
       << "  vstdelayest-cli --help | help\n"
       << "  vstdelayest-cli validate <batch_plan.yaml>\n"
       << "  vstdelayest-cli run-one <project-dir> [--plan <batch_plan.yaml> "
-         "--id <id>] [--dry-run] [--no-probe]\n"
+         "--id <id>] [--dry-run] [--no-probe] [--sync] [--reprobe]\n"
       << "  vstdelayest-cli run-batch <batch_plan.yaml> [--max-priority N] "
          "[--retry-failed] [--force]\n"
       << "                            [--timeout-min M] [--only id1,id2] "
          "[--dry-run]\n"
       << "                            [--no-probe] [--cli-bin <path>]\n"
+      << "  vstdelayest-cli sync <batch_plan.yaml> [--only id1,id2] "
+         "[--dry-run] [--reprobe] [--no-probe]\n"
+      << "                       [--timeout-min M] [--cli-bin <path>]\n"
       << "  vstdelayest-cli report <batch_plan.yaml> [--out "
          "<master_report.html>]\n"
       << "  vstdelayest-cli reanalyze <batch_plan.yaml> [--only id1,id2] "
@@ -1543,6 +1623,400 @@ void waitForSamplePreloadSettle(
   }
 }
 
+namespace {
+
+bool hasManualAnchorInFeatureFile(const juce::File &featFile) {
+  if (!featFile.existsAsFile())
+    return false;
+  const auto text = featFile.loadFileAsString();
+  return text.contains("manual_anchor_ms:") ||
+         text.contains("manual_attack_anchor_ms:");
+}
+
+int recomputeCellFeaturesForRun(project::Project &proj,
+                                const juce::File &runDir, bool force,
+                                const std::set<std::string> &skipCellIds) {
+  const auto manifestFile = runDir.getChildFile("manifest.yaml");
+  if (!runDir.isDirectory() || !manifestFile.existsAsFile())
+    return 0;
+
+  const auto manifest =
+      io::YamlIO::load(manifestFile).as<schemas::Manifest>();
+
+  std::unordered_map<std::string, schemas::Articulation> artByKey;
+  for (const auto &f : proj.articulationFiles()) {
+    try {
+      auto art = io::YamlIO::load(f).as<schemas::Articulation>();
+      if (art.name.empty())
+        art.name = f.getFileNameWithoutExtension().toStdString();
+      artByKey[measure::sanitiseArticulationKey(art.name)] = std::move(art);
+    } catch (...) {
+    }
+  }
+
+  struct RecomputeJob {
+    juce::File wavFile;
+    juce::File featFile;
+    schemas::ArticulationType type{schemas::ArticulationType::Legato};
+    int note1{0};
+    int note2{0};
+    int holdFirstMs{1000};
+    int soundingOffsetSemitones{0};
+    float sustainLevelDbfs{-20.0f};
+    bool recomputeShort{false};
+    bool recomputeLegato{false};
+    bool recomputeSustain{false};
+    schemas::ShortOnsetConfig targetShortCfg;
+    schemas::LegatoOnsetConfig targetLegatoCfg;
+    schemas::SustainOnsetConfig targetSustainCfg;
+  };
+
+  std::vector<RecomputeJob> jobs;
+  for (const auto &cell : manifest.cells) {
+    if (cell.status != schemas::CellStatus::Done)
+      continue;
+    if (skipCellIds.count(cell.cellId) > 0)
+      continue;
+    const auto parsed = measure::parseCellId(cell.cellId);
+    if (!parsed.has_value() || parsed->warmup)
+      continue;
+    const auto it = artByKey.find(parsed->articulationKey);
+    if (it == artByKey.end())
+      continue;
+
+    const auto type = it->second.type;
+    const bool isShort = (type == schemas::ArticulationType::Short);
+    const bool isLegato = (type == schemas::ArticulationType::Legato);
+    const bool isSustainLike =
+        (type == schemas::ArticulationType::Sustain ||
+         type == schemas::ArticulationType::Trill ||
+         type == schemas::ArticulationType::FromPrefix);
+    if (!isShort && !isLegato && !isSustainLike)
+      continue;
+    if (isLegato && !parsed->startNote.has_value())
+      continue;
+
+    const auto featFile = runDir.getChildFile(cell.featuresPath);
+    const auto wavFile = runDir.getChildFile(cell.audioPath);
+    if (!featFile.existsAsFile() || !wavFile.existsAsFile())
+      continue;
+
+    const auto read = analysis::readCellFeatures(featFile);
+    if (!read.has_value() || analysis::isSilentCell(*read))
+      continue;
+
+    const schemas::ShortOnsetConfig targetShortCfg =
+        it->second.shortOnset.value_or(schemas::ShortOnsetConfig{});
+    const schemas::LegatoOnsetConfig targetLegatoCfg =
+        it->second.legatoOnset.value_or(schemas::LegatoOnsetConfig{});
+    const schemas::SustainOnsetConfig targetSustainCfg =
+        it->second.sustainOnset.value_or(schemas::SustainOnsetConfig{});
+
+    const bool missingShortEarlyPeak =
+        (read->onsetByDetector.find("early_peak_threshold") ==
+         read->onsetByDetector.end());
+    const bool missingSustainEarlyPeak =
+        (read->sustainOnsetByDetector.find("early_peak_threshold") ==
+         read->sustainOnsetByDetector.end());
+    const bool doShort =
+        isShort && (force || missingShortEarlyPeak ||
+                    read->shortOnsetConfigSnapshot != targetShortCfg);
+    const bool doLegato =
+        isLegato &&
+        (force || read->legatoOnsetConfigSnapshot != targetLegatoCfg);
+    const bool doSustain =
+        (isLegato || isSustainLike) &&
+        (force || missingSustainEarlyPeak ||
+         read->sustainOnsetConfigSnapshot != targetSustainCfg);
+    if (!doShort && !doLegato && !doSustain)
+      continue;
+
+    const int holdFirstMs =
+        it->second.legato.has_value() ? it->second.legato->holdFirstMs : 1000;
+    const float sustainLvl =
+        read->sustainLevelDbfs.has_value()
+            ? static_cast<float>(*read->sustainLevelDbfs)
+            : -20.0f;
+    jobs.push_back({wavFile,
+                    featFile,
+                    type,
+                    parsed->startNote.value_or(parsed->note),
+                    parsed->note,
+                    holdFirstMs,
+                    it->second.soundingOffsetSemitones,
+                    sustainLvl,
+                    doShort,
+                    doLegato,
+                    doSustain,
+                    targetShortCfg,
+                    targetLegatoCfg,
+                    targetSustainCfg});
+  }
+
+  std::atomic<std::size_t> nextJob{0};
+  std::atomic<int> updatedCount{0};
+
+  if (!jobs.empty()) {
+    const unsigned int numThreads =
+        std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+    auto worker = [&]() {
+      juce::AudioFormatManager fm;
+      fm.registerBasicFormats();
+      while (true) {
+        const std::size_t idx =
+            nextJob.fetch_add(1, std::memory_order_relaxed);
+        if (idx >= jobs.size())
+          break;
+        const auto &job = jobs[idx];
+        try {
+          auto node = io::YamlIO::load(job.featFile);
+          const int pdcSamples =
+              node["pdc_samples"] ? node["pdc_samples"].as<int>() : 0;
+
+          std::unique_ptr<juce::AudioFormatReader> reader(
+              fm.createReaderFor(job.wavFile));
+          if (reader == nullptr || reader->sampleRate <= 0.0 ||
+              reader->lengthInSamples <= 0)
+            continue;
+
+          analysis::CachedCellAudio cached;
+          cached.sampleRate =
+              static_cast<int>(std::lround(reader->sampleRate));
+          cached.pdcSamples = pdcSamples;
+          cached.audio.setSize(static_cast<int>(reader->numChannels),
+                               static_cast<int>(reader->lengthInSamples));
+          reader->read(&cached.audio, 0, cached.audio.getNumSamples(), 0, true,
+                       true);
+
+          auto metricsNode = node["metrics"];
+          if (!metricsNode || !metricsNode.IsMap())
+            continue;
+
+          if (job.recomputeShort) {
+            const auto ocfg = analysis::toOnsetCfg(job.targetShortCfg);
+            const auto eptMs = analysis::recomputeShortOnsetMs(
+                cached, measure::OnsetDetectorKind::EarlyPeakThreshold, ocfg);
+
+            auto onsetNode = metricsNode["onset_ms"];
+            if (!onsetNode || !onsetNode.IsMap())
+              onsetNode = YAML::Node(YAML::NodeType::Map);
+
+            if (eptMs.has_value())
+              onsetNode["early_peak_threshold"] = *eptMs;
+            else
+              onsetNode.remove("early_peak_threshold");
+
+            metricsNode["onset_ms"] = onsetNode;
+            metricsNode["short_onset_config"] = job.targetShortCfg;
+          }
+
+          if (job.recomputeLegato) {
+            auto lcfg = analysis::toLegatoCfg(job.targetLegatoCfg);
+            lcfg.soundingOffsetSemitones = job.soundingOffsetSemitones;
+            const auto tsfMs = analysis::recomputeLegatoOnsetMs(
+                cached, measure::LegatoOnsetDetectorKind::TargetedSpectralFlux,
+                lcfg, job.note1, job.note2, job.holdFirstMs);
+            const auto hebMs = analysis::recomputeLegatoOnsetMs(
+                cached, measure::LegatoOnsetDetectorKind::HarmonicEnergyBalance,
+                lcfg, job.note1, job.note2, job.holdFirstMs);
+
+            auto legatoNode = metricsNode["legato_onset_ms"];
+            if (!legatoNode || !legatoNode.IsMap())
+              legatoNode = YAML::Node(YAML::NodeType::Map);
+
+            if (tsfMs.has_value())
+              legatoNode["targeted_spectral_flux"] = *tsfMs;
+            else
+              legatoNode.remove("targeted_spectral_flux");
+
+            if (hebMs.has_value())
+              legatoNode["harmonic_energy_balance"] = *hebMs;
+            else
+              legatoNode.remove("harmonic_energy_balance");
+
+            metricsNode["legato_onset_ms"] = legatoNode;
+            metricsNode["legato_onset_config"] = job.targetLegatoCfg;
+          }
+
+          if (job.recomputeSustain) {
+            const auto scfg = analysis::toSustainCfg(job.targetSustainCfg);
+            const auto eptMs =
+                (job.type == schemas::ArticulationType::Legato)
+                    ? analysis::recomputeLegatoAttackOnsetMs(
+                          cached,
+                          measure::SustainOnsetDetectorKind::EarlyPeakThreshold,
+                          scfg, job.note1, job.holdFirstMs)
+                    : analysis::recomputeSustainOnsetMs(
+                          cached,
+                          measure::SustainOnsetDetectorKind::EarlyPeakThreshold,
+                          scfg, job.note2, job.sustainLevelDbfs);
+
+            auto sustainNode = metricsNode["sustain_onset_ms"];
+            if (!sustainNode || !sustainNode.IsMap())
+              sustainNode = YAML::Node(YAML::NodeType::Map);
+
+            if (eptMs.has_value())
+              sustainNode["early_peak_threshold"] = *eptMs;
+            else
+              sustainNode.remove("early_peak_threshold");
+
+            metricsNode["sustain_onset_ms"] = sustainNode;
+            metricsNode["sustain_onset_config"] = job.targetSustainCfg;
+          }
+
+          node["metrics"] = metricsNode;
+          io::YamlIO::saveAtomic(job.featFile, node);
+          updatedCount.fetch_add(1, std::memory_order_relaxed);
+        } catch (...) {
+          // Non-fatal: keep existing feature file on error.
+        }
+      }
+    };
+
+    const unsigned int nWorkers =
+        std::min(numThreads, static_cast<unsigned int>(jobs.size()));
+    std::vector<std::thread> pool;
+    pool.reserve(nWorkers);
+    for (unsigned int t = 0; t < nWorkers; ++t)
+      pool.emplace_back(worker);
+    for (auto &th : pool)
+      th.join();
+  }
+
+  return updatedCount.load(std::memory_order_relaxed);
+}
+
+} // namespace
+
+SyncPruneStats pruneObsoleteCellsInRunDir(
+    const juce::File &runDir, const std::vector<measure::Cell> &plannedCells,
+    bool dryRun) {
+  SyncPruneStats stats;
+  const auto manifestFile = runDir.getChildFile("manifest.yaml");
+  const auto audioDir = runDir.getChildFile("audio");
+  const auto featuresDir = runDir.getChildFile("features");
+
+  std::set<std::string> wantedIds;
+  for (const auto &c : plannedCells)
+    wantedIds.insert(measure::cellId(c));
+
+  schemas::Manifest manifest;
+  bool hasManifest = false;
+  if (manifestFile.existsAsFile()) {
+    manifest = io::YamlIO::load(manifestFile).as<schemas::Manifest>();
+    hasManifest = true;
+  }
+
+  std::set<std::string> seenManifestIds;
+  std::vector<schemas::ManifestCell> keptManifestCells;
+  keptManifestCells.reserve(manifest.cells.size());
+
+  for (const auto &mc : manifest.cells) {
+    seenManifestIds.insert(mc.cellId);
+    const auto wavFile =
+        mc.audioPath.empty()
+            ? audioDir.getChildFile(juce::String(mc.cellId) + ".wav")
+            : runDir.getChildFile(mc.audioPath);
+    const auto featFile =
+        mc.featuresPath.empty()
+            ? featuresDir.getChildFile(juce::String(mc.cellId) + ".yaml")
+            : runDir.getChildFile(mc.featuresPath);
+
+    if (wantedIds.count(mc.cellId) == 0) {
+      ++stats.prunedManifestCells;
+      if (hasManualAnchorInFeatureFile(featFile))
+        ++stats.prunedManualAnchors;
+      if (!dryRun) {
+        if (wavFile.existsAsFile())
+          wavFile.deleteFile();
+        if (featFile.existsAsFile())
+          featFile.deleteFile();
+      }
+      continue;
+    }
+
+    if (mc.status == schemas::CellStatus::Done) {
+      if (!wavFile.existsAsFile()) {
+        ++stats.missingAudioDropped;
+        if (!dryRun && featFile.existsAsFile())
+          featFile.deleteFile();
+        continue;
+      }
+      keptManifestCells.push_back(mc);
+      stats.keptCellIds.insert(mc.cellId);
+    } else if (mc.status == schemas::CellStatus::Pruned) {
+      keptManifestCells.push_back(mc);
+      stats.keptCellIds.insert(mc.cellId);
+    }
+    // Failed / Pending cells are dropped so Pipeline retries them cleanly.
+  }
+
+  // Sweep orphan audio / feature files not in wantedIds (and not already
+  // accounted for in manifest.cells).
+  if (audioDir.isDirectory()) {
+    for (const auto &f :
+         audioDir.findChildFiles(juce::File::findFiles, false, "*.wav")) {
+      const auto stem = f.getFileNameWithoutExtension().toStdString();
+      if (wantedIds.count(stem) == 0 && seenManifestIds.count(stem) == 0) {
+        ++stats.prunedOrphanFiles;
+        if (!dryRun)
+          f.deleteFile();
+      }
+    }
+  }
+  if (featuresDir.isDirectory()) {
+    for (const auto &f :
+         featuresDir.findChildFiles(juce::File::findFiles, false, "*.yaml")) {
+      const auto stem = f.getFileNameWithoutExtension().toStdString();
+      if (wantedIds.count(stem) == 0 && seenManifestIds.count(stem) == 0) {
+        ++stats.prunedOrphanFiles;
+        if (hasManualAnchorInFeatureFile(f))
+          ++stats.prunedManualAnchors;
+        if (!dryRun)
+          f.deleteFile();
+      }
+    }
+  }
+
+  // Count missing non-warmup cells and identify articulations that will record
+  // new cells so we can re-arm their warmup cell(s).
+  std::set<std::string> artsWithMissing;
+  for (const auto &c : plannedCells) {
+    if (c.isWarmup)
+      continue;
+    if (stats.keptCellIds.count(measure::cellId(c)) == 0) {
+      ++stats.missingCells;
+      artsWithMissing.insert(measure::sanitiseArticulationKey(c.articulationName));
+    }
+  }
+
+  if (!artsWithMissing.empty()) {
+    std::vector<schemas::ManifestCell> finalKept;
+    finalKept.reserve(keptManifestCells.size());
+    for (auto &mc : keptManifestCells) {
+      const auto parsed = measure::parseCellId(mc.cellId);
+      if (parsed.has_value() && parsed->warmup &&
+          artsWithMissing.count(parsed->articulationKey) > 0) {
+        ++stats.rearmedWarmups;
+        stats.keptCellIds.erase(mc.cellId);
+        continue;
+      }
+      finalKept.push_back(std::move(mc));
+    }
+    keptManifestCells = std::move(finalKept);
+  }
+
+  stats.keptCells = static_cast<int>(stats.keptCellIds.size());
+
+  if (!dryRun && hasManifest) {
+    manifest.cells = std::move(keptManifestCells);
+    io::YamlIO::saveAtomic(
+        manifestFile, YAML::convert<schemas::Manifest>::encode(manifest));
+  }
+
+  return stats;
+}
+
 int runValidate(const juce::File &planFile, std::ostream &out,
                 std::ostream &err) {
   schemas::BatchPlan plan;
@@ -1656,8 +2130,9 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
       activeProfile = *resolved;
   }
 
-  // Dry-run mode: validate setup and exit cleanly without loading any plugin.
-  if (args.dryRun) {
+  // Dry-run mode (non-sync): validate setup and exit cleanly without loading any plugin.
+  // Sync dry-run runs further down after diffing the existing run directory.
+  if (args.dryRun && !args.sync) {
     out << "[run-one] DRY RUN for "
         << (batchInst != nullptr ? batchInst->id
                                  : projectDir.getFileName().toStdString())
@@ -1743,6 +2218,220 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
     err << "[run-one] Error: " << msg << "\n";
     writeFailureSummary(projectDir, batchInst, elapsedSec(), msg);
     return 1;
+  }
+
+  // Sync mode: inspect existing latest run, determine which probes and cells
+  // are actually needed, handle --dry-run, and skip loading the plugin
+  // altogether when only pruning + feature recomputation are needed.
+  juce::File syncRunDir;
+  std::unordered_map<std::string, measure::VelocityZoneProfile> existingVelByKey;
+  std::unordered_map<std::string, measure::Cc1ZoneProfile> existingCc1ByKey;
+  struct SyncArtNeed {
+    bool range{false};
+    bool rr{false};
+    bool dynamics{false};
+    bool velZones{false};
+    bool cc1Zones{false};
+    bool legatoHold{false};
+  };
+  std::unordered_map<std::string, SyncArtNeed> syncNeedByKey;
+
+  const bool planDoRangeProbe =
+      !args.noProbe && (batchInst == nullptr || batchInst->probeRange);
+  const bool planDoRrProbe =
+      !args.noProbe && (batchInst == nullptr || batchInst->probeRoundRobins);
+  const bool planDoDynamicsProbe =
+      !args.noProbe && (batchInst == nullptr || batchInst->probeDynamics);
+  const bool planDoVelZoneProbe =
+      !args.noProbe && (batchInst == nullptr || batchInst->probeVelocityZones);
+
+  auto syncArticulationToCurrentDefaults =
+      [&](schemas::Articulation &art) -> bool {
+    bool changed = false;
+    if (art.type == schemas::ArticulationType::Legato &&
+        art.legato.has_value()) {
+      const schemas::LegatoConfig defLeg;
+      const auto &wantIntervals = !activeProfile.legatoIntervals.empty()
+                                      ? activeProfile.legatoIntervals
+                                      : defLeg.intervals;
+      const auto &wantDirections = !activeProfile.legatoDirections.empty()
+                                       ? activeProfile.legatoDirections
+                                       : defLeg.directions;
+      if (art.legato->intervals != wantIntervals) {
+        art.legato->intervals = wantIntervals;
+        changed = true;
+      }
+      if (art.legato->directions != wantDirections) {
+        art.legato->directions = wantDirections;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  if (args.sync) {
+    syncRunDir = proj->lastRunDir();
+    if (!syncRunDir.isDirectory() ||
+        !syncRunDir.getChildFile("manifest.yaml").existsAsFile()) {
+      out << "[sync] No existing run for '"
+          << (batchInst != nullptr ? batchInst->id
+                                   : projectDir.getFileName().toStdString())
+          << "' — skipping.\n";
+      return 0;
+    }
+
+    const auto velZonesFile = syncRunDir.getChildFile("velocity_zones.yaml");
+    const auto cc1ZonesFile = syncRunDir.getChildFile("cc1_zones.yaml");
+    const bool hasVelZonesFile = velZonesFile.existsAsFile();
+    const bool hasCc1ZonesFile = cc1ZonesFile.existsAsFile();
+
+    for (auto &prof : measure::loadVelocityZonesFile(velZonesFile))
+      existingVelByKey[prof.articulationKey] = std::move(prof);
+    for (auto &prof : measure::loadCc1ZonesFile(cc1ZonesFile))
+      existingCc1ByKey[prof.articulationKey] = std::move(prof);
+
+    std::vector<std::pair<juce::File, schemas::Articulation>> preArts;
+    std::vector<schemas::Articulation> preArtList;
+    int probesNeededCount = 0;
+
+    for (const auto &artFile : proj->articulationFiles()) {
+      auto art = io::YamlIO::load(artFile).as<schemas::Articulation>();
+      if (art.name.empty())
+        art.name = artFile.getFileNameWithoutExtension().toStdString();
+      if (batchInst != nullptr && !schemas::matchesArticulationFilters(
+                                      art.name, batchInst->articulationInclude,
+                                      batchInst->articulationExclude)) {
+        continue;
+      }
+      syncArticulationToCurrentDefaults(art);
+
+      const auto key = measure::sanitiseArticulationKey(art.name);
+      SyncArtNeed need;
+      const bool hasValidRange =
+          art.range.low >= 0 && art.range.high > art.range.low;
+      need.range = planDoRangeProbe && (args.reprobe || !hasValidRange);
+      need.rr = planDoRrProbe &&
+                (args.reprobe || !art.roundRobin.has_value() ||
+                 (art.type == schemas::ArticulationType::Legato &&
+                  !art.roundRobinTransition.has_value()));
+      need.dynamics = planDoDynamicsProbe && args.reprobe;
+
+      if (planDoVelZoneProbe) {
+        const auto vit = existingVelByKey.find(key);
+        const bool isLegato = (art.type == schemas::ArticulationType::Legato);
+        // Non-legato adaptive velocity/CC1 probes only write a profile when
+        // >= 2 zones or a ramp are detected; if velocity_zones.yaml /
+        // cc1_zones.yaml already exists in the run, unlisted non-legato
+        // articulations were already probed and found flat.  Legato always
+        // writes a profile, so missing profile or missing attack_points/zones
+        // indicates a pre-update run.
+        const bool missingLegatoProfile =
+            isLegato && (vit == existingVelByKey.end() ||
+                         (vit->second.attackPoints.empty() &&
+                          vit->second.attackZones.empty()));
+        const auto &effVels = art.velocitiesOverride.has_value()
+                                  ? *art.velocitiesOverride
+                                  : proj->data().measurementDefaults.velocities;
+        const bool canVel = isLegato || effVels.size() > 1;
+        need.velZones =
+            canVel && (args.reprobe || !hasVelZonesFile || missingLegatoProfile);
+
+        const auto &effCc1 = art.cc1Override.has_value()
+                                 ? *art.cc1Override
+                                 : proj->data().measurementDefaults.cc1Values;
+        const bool isCc1Driven =
+            (isLegato || art.type == schemas::ArticulationType::Sustain);
+        const bool canCc1 =
+            !effCc1.empty() && (effCc1.size() > 1 || isCc1Driven) &&
+            std::none_of(effCc1.begin(), effCc1.end(),
+                         [](int v) { return v < 0; });
+        need.cc1Zones = canCc1 && (args.reprobe || !hasCc1ZonesFile);
+      }
+
+      need.legatoHold = !args.noProbe && args.reprobe &&
+                        art.type == schemas::ArticulationType::Legato &&
+                        art.legato.has_value();
+
+      if (need.range || need.rr || need.dynamics || need.velZones ||
+          need.cc1Zones || need.legatoHold) {
+        ++probesNeededCount;
+      }
+      syncNeedByKey[key] = need;
+      preArtList.push_back(art);
+      preArts.emplace_back(artFile, std::move(art));
+    }
+
+    const auto prePlanned =
+        measure::expandArticulations(preArtList, proj->data().measurementDefaults);
+    const auto preStats =
+        pruneObsoleteCellsInRunDir(syncRunDir, prePlanned, /*dryRun=*/true);
+
+    const std::string label =
+        batchInst != nullptr ? batchInst->id
+                             : projectDir.getFileName().toStdString();
+    out << "[sync] '" << label << "' ("
+        << syncRunDir.getFileName().toStdString() << "): kept="
+        << preStats.keptCells << ", prune=" << preStats.prunedManifestCells
+        << " (+" << preStats.prunedOrphanFiles << " orphans), missing="
+        << preStats.missingCells << ", probes_needed=" << probesNeededCount
+        << (preStats.prunedManualAnchors > 0
+                ? (", WARNING: " + std::to_string(preStats.prunedManualAnchors) +
+                   " pruned manual anchor(s)")
+                : std::string())
+        << "\n";
+    out.flush();
+
+    if (args.dryRun)
+      return 0;
+
+    if (probesNeededCount == 0 && preStats.missingCells == 0) {
+      for (const auto &[artFile, art] : preArts)
+        io::YamlIO::saveAtomic(artFile, YAML::Node(art));
+
+      const auto pruneStats =
+          pruneObsoleteCellsInRunDir(syncRunDir, prePlanned, /*dryRun=*/false);
+      out << "[sync] No probes or missing cells needed — skipped loading plugin"
+          << " (pruned " << pruneStats.prunedManifestCells << " cell(s), "
+          << pruneStats.prunedOrphanFiles << " orphan(s)).\n";
+
+      const int updated = recomputeCellFeaturesForRun(
+          *proj, syncRunDir, /*force=*/true, {});
+      out << "[sync] Recomputed features for " << updated << " kept cell(s).\n";
+
+      std::string pluginNameForSummary =
+          batchInst != nullptr ? batchInst->pluginName : std::string();
+      const auto latestSummaryFile =
+          proj->root().getChildFile("latest_summary.yaml");
+      if (pluginNameForSummary.empty() && latestSummaryFile.existsAsFile()) {
+        try {
+          pluginNameForSummary =
+              schemas::loadInstrumentSummary(latestSummaryFile).pluginName;
+        } catch (...) {
+        }
+      }
+
+      const auto reportFile = syncRunDir.getChildFile("report.html");
+      const auto htmlRes = analysis::writeHtmlReport(*proj, syncRunDir, reportFile);
+      if (!htmlRes.ok)
+        out << "[sync] Warning: HTML report generation failed: "
+            << htmlRes.errorMessage.toStdString() << "\n";
+
+      const auto summary = analyzeAndSummarizeRun(
+          *proj, syncRunDir, batchInst, elapsedSec(), reportFile,
+          pluginNameForSummary);
+      schemas::saveInstrumentSummary(syncRunDir.getChildFile("summary.yaml"),
+                                     summary);
+      schemas::saveInstrumentSummary(latestSummaryFile, summary);
+      if (htmlRes.ok)
+        proj->data().lastReport =
+            reportFile.getRelativePathFrom(proj->root()).toStdString();
+      project::ProjectIO::save(*proj);
+
+      out << "[sync] Done in " << std::fixed << std::setprecision(1)
+          << elapsedSec() << "s (" << summary.articulations.size()
+          << " articulation(s) summarized).\n";
+      return 0;
+    }
   }
 
   // Load plugin & patch (or VST3 preset).
@@ -2088,7 +2777,8 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
   std::vector<schemas::Articulation> articulations;
   std::vector<measure::VelocityZoneProfile> velocityZoneProfiles;
   std::vector<measure::Cc1ZoneProfile> cc1ZoneProfiles;
-  const auto runDir = makeUniqueRunDir(*proj);
+  const auto runDir = args.sync ? syncRunDir : makeUniqueRunDir(*proj);
+  std::set<std::string> newlyRecordedCellIds;
   try {
     std::vector<std::pair<juce::File, schemas::Articulation>> loadedArts;
     for (const auto &artFile : proj->articulationFiles()) {
@@ -2114,7 +2804,25 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
     int probeArtIdx = 0;
     for (auto &[artFile, art] : loadedArts) {
       ++probeArtIdx;
-      if (doRangeProbe || doRrProbe || doDynamicsProbe || doVelocityZoneProbe) {
+      const auto artKey = measure::sanitiseArticulationKey(art.name);
+      const SyncArtNeed artNeed =
+          (args.sync && syncNeedByKey.count(artKey) > 0)
+              ? syncNeedByKey.at(artKey)
+              : SyncArtNeed{doRangeProbe, doRrProbe, doDynamicsProbe,
+                            doVelocityZoneProbe, doVelocityZoneProbe,
+                            !args.noProbe};
+
+      const bool artDoRange = args.sync ? artNeed.range : doRangeProbe;
+      const bool artDoRr = args.sync ? artNeed.rr : doRrProbe;
+      const bool artDoDynamics = args.sync ? artNeed.dynamics : doDynamicsProbe;
+      const bool artDoVelZones =
+          args.sync ? artNeed.velZones : doVelocityZoneProbe;
+      const bool artDoCc1Zones =
+          args.sync ? artNeed.cc1Zones : doVelocityZoneProbe;
+      const bool artDoLegatoHold = args.sync ? artNeed.legatoHold : !args.noProbe;
+
+      if (artDoRange || artDoRr || artDoDynamics || artDoVelZones ||
+          artDoCc1Zones) {
         out << "[run-one] Probing articulation " << probeArtIdx << "/"
             << totalLoadedArts << " '" << art.name << "' ("
             << schemas::toString(art.type) << ")...\n";
@@ -2122,9 +2830,12 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
       }
 
       bool modified = false;
-      bool rangeFound = !doRangeProbe;
+      if (args.sync && syncArticulationToCurrentDefaults(art))
+        modified = true;
 
-      if (doRangeProbe) {
+      bool rangeFound = !artDoRange;
+
+      if (artDoRange) {
         out << "[run-one] Probing range for '" << art.name << "'...\n";
         measure::RangeProber::Options ropts;
         ropts.sampleRate = sampleRate;
@@ -2183,7 +2894,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
-      if (batchInst != nullptr) {
+      if (batchInst != nullptr && (!args.sync || args.reprobe)) {
         const auto artBefore = art;
         const bool cc1Locked = measure::prefixSetsController(art.prefix, 1) ||
                                (batchInst->cc1OffForShorts &&
@@ -2203,7 +2914,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
           modified = true;
       }
 
-      if (doRrProbe && rangeFound) {
+      if (artDoRr && rangeFound) {
         out << "[run-one] Probing round-robins for '" << art.name << "'...\n";
         try {
           check::RoundRobinCheck::Options rrOpts;
@@ -2262,7 +2973,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
-      if (doDynamicsProbe && rangeFound) {
+      if (artDoDynamics && rangeFound) {
         const auto &effVels = art.velocitiesOverride.has_value()
                                   ? *art.velocitiesOverride
                                   : proj->data().measurementDefaults.velocities;
@@ -2313,7 +3024,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
-      if (doVelocityZoneProbe &&
+      if (artDoVelZones &&
           art.type != schemas::ArticulationType::Legato && rangeFound) {
         const auto &effVels = art.velocitiesOverride.has_value()
                                   ? *art.velocitiesOverride
@@ -2390,7 +3101,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
-      if (doVelocityZoneProbe &&
+      if (artDoVelZones &&
           art.type == schemas::ArticulationType::Legato && rangeFound) {
         out << "[run-one] Probing velocity zones for '" << art.name << "'...\n";
         try {
@@ -2478,7 +3189,13 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
-      if (doVelocityZoneProbe && rangeFound) {
+      if (args.sync && !artDoVelZones) {
+        if (const auto vit = existingVelByKey.find(artKey);
+            vit != existingVelByKey.end())
+          velocityZoneProfiles.push_back(vit->second);
+      }
+
+      if (artDoCc1Zones && rangeFound) {
         const auto &effCc1 = art.cc1Override.has_value()
                                  ? *art.cc1Override
                                  : proj->data().measurementDefaults.cc1Values;
@@ -2580,12 +3297,18 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
+      if (args.sync && !artDoCc1Zones) {
+        if (const auto cit = existingCc1ByKey.find(artKey);
+            cit != existingCc1ByKey.end())
+          cc1ZoneProfiles.push_back(cit->second);
+      }
+
       // Adaptive note-2 hold duration for Legato: probe one worst-case
       // transition (slowest velocity + wide leap) with a generous 4.5 s hold,
       // then size hold_second_ms = clamp(ceil_100(onset + 800 ms), 1000, 4500).
       // Cuts render time on fast/normal legatos while preventing truncation on
       // multi-second glissandos/portamentos.
-      if (!args.noProbe && rangeFound &&
+      if (artDoLegatoHold && rangeFound &&
           art.type == schemas::ArticulationType::Legato &&
           art.legato.has_value()) {
         try {
@@ -2756,6 +3479,25 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
     settings.pluginPath = restore.description.fileOrIdentifier.toStdString();
 
     measure::Pipeline pipeline(std::move(settings), manager);
+    if (args.sync) {
+      const auto pruneStats =
+          pruneObsoleteCellsInRunDir(runDir, pipeline.cells(), /*dryRun=*/false);
+      out << "[sync] Pruned " << pruneStats.prunedManifestCells << " cell(s) (+"
+          << pruneStats.prunedOrphanFiles << " orphan(s)), kept "
+          << pruneStats.keptCells << ", recording " << pruneStats.missingCells
+          << " missing cell(s)"
+          << (pruneStats.rearmedWarmups > 0
+                  ? (" (re-armed " + std::to_string(pruneStats.rearmedWarmups) +
+                     " warmup(s))")
+                  : std::string())
+          << (pruneStats.prunedManualAnchors > 0
+                  ? (" [WARNING: pruned " +
+                     std::to_string(pruneStats.prunedManualAnchors) +
+                     " manual anchor(s)]")
+                  : std::string())
+          << ".\n";
+      out.flush();
+    }
     const int totalCells = static_cast<int>(pipeline.cells().size());
     std::map<std::string, std::string> cellIdToArt;
     std::map<std::string, int> cellsPerArt;
@@ -2771,6 +3513,8 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
     pipeline.onCellComplete = [&](const std::string &cellId,
                                   schemas::CellStatus status) {
       ++completedCells;
+      if (status == schemas::CellStatus::Done)
+        newlyRecordedCellIds.insert(cellId);
       if (status == schemas::CellStatus::Pruned)
         ++prunedCellsCount;
       std::string finishedArtName;
@@ -2813,6 +3557,14 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
     out.flush();
     pipeline.runSynchronously();
     manager.unloadPlugin(restore.pluginId);
+    if (args.sync) {
+      const int updated = recomputeCellFeaturesForRun(
+          *proj, runDir, /*force=*/true, newlyRecordedCellIds);
+      out << "[sync] Recomputed features for " << updated
+          << " kept cell(s) (skipped " << newlyRecordedCellIds.size()
+          << " newly recorded cell(s)).\n";
+      out.flush();
+    }
   } catch (const std::exception &e) {
     manager.unloadPlugin(restore.pluginId);
     const std::string msg = std::string("Measurement failed: ") + e.what();
@@ -3267,8 +4019,6 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
   }
 
   const std::set<std::string> onlySet(args.onlyIds.begin(), args.onlyIds.end());
-  const unsigned int numThreads =
-      std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
 
   int totalUpdatedCells = 0;
   int totalReanalyzed = 0;
@@ -3295,246 +4045,8 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
     if (!runDir.isDirectory() || !manifestFile.existsAsFile())
       continue;
 
-    const auto manifest =
-        io::YamlIO::load(manifestFile).as<schemas::Manifest>();
-
-    std::unordered_map<std::string, schemas::Articulation> artByKey;
-    for (const auto &f : proj.articulationFiles()) {
-      try {
-        auto art = io::YamlIO::load(f).as<schemas::Articulation>();
-        if (art.name.empty())
-          art.name = f.getFileNameWithoutExtension().toStdString();
-        artByKey[measure::sanitiseArticulationKey(art.name)] = std::move(art);
-      } catch (...) {
-      }
-    }
-
-    struct RecomputeJob {
-      juce::File wavFile;
-      juce::File featFile;
-      schemas::ArticulationType type{schemas::ArticulationType::Legato};
-      int note1{0};
-      int note2{0};
-      int holdFirstMs{1000};
-      int soundingOffsetSemitones{0};
-      float sustainLevelDbfs{-20.0f};
-      bool recomputeShort{false};
-      bool recomputeLegato{false};
-      bool recomputeSustain{false};
-      schemas::ShortOnsetConfig targetShortCfg;
-      schemas::LegatoOnsetConfig targetLegatoCfg;
-      schemas::SustainOnsetConfig targetSustainCfg;
-    };
-
-    std::vector<RecomputeJob> jobs;
-    for (const auto &cell : manifest.cells) {
-      if (cell.status != schemas::CellStatus::Done)
-        continue;
-      const auto parsed = measure::parseCellId(cell.cellId);
-      if (!parsed.has_value() || parsed->warmup)
-        continue;
-      const auto it = artByKey.find(parsed->articulationKey);
-      if (it == artByKey.end())
-        continue;
-
-      const auto type = it->second.type;
-      const bool isShort = (type == schemas::ArticulationType::Short);
-      const bool isLegato = (type == schemas::ArticulationType::Legato);
-      const bool isSustainLike =
-          (type == schemas::ArticulationType::Sustain ||
-           type == schemas::ArticulationType::Trill ||
-           type == schemas::ArticulationType::FromPrefix);
-      if (!isShort && !isLegato && !isSustainLike)
-        continue;
-      if (isLegato && !parsed->startNote.has_value())
-        continue;
-
-      const auto featFile = runDir.getChildFile(cell.featuresPath);
-      const auto wavFile = runDir.getChildFile(cell.audioPath);
-      if (!featFile.existsAsFile() || !wavFile.existsAsFile())
-        continue;
-
-      const auto read = analysis::readCellFeatures(featFile);
-      if (!read.has_value() || analysis::isSilentCell(*read))
-        continue;
-
-      const schemas::ShortOnsetConfig targetShortCfg =
-          it->second.shortOnset.value_or(schemas::ShortOnsetConfig{});
-      const schemas::LegatoOnsetConfig targetLegatoCfg =
-          it->second.legatoOnset.value_or(schemas::LegatoOnsetConfig{});
-      const schemas::SustainOnsetConfig targetSustainCfg =
-          it->second.sustainOnset.value_or(schemas::SustainOnsetConfig{});
-
-      const bool missingShortEarlyPeak =
-          (read->onsetByDetector.find("early_peak_threshold") ==
-           read->onsetByDetector.end());
-      const bool missingSustainEarlyPeak =
-          (read->sustainOnsetByDetector.find("early_peak_threshold") ==
-           read->sustainOnsetByDetector.end());
-      const bool doShort =
-          isShort &&
-          (args.force || missingShortEarlyPeak ||
-           read->shortOnsetConfigSnapshot != targetShortCfg);
-      const bool doLegato =
-          isLegato &&
-          (args.force || read->legatoOnsetConfigSnapshot != targetLegatoCfg);
-      const bool doSustain =
-          (isLegato || isSustainLike) &&
-          (args.force || missingSustainEarlyPeak ||
-           read->sustainOnsetConfigSnapshot != targetSustainCfg);
-      if (!doShort && !doLegato && !doSustain)
-        continue;
-
-      const int holdFirstMs =
-          it->second.legato.has_value() ? it->second.legato->holdFirstMs : 1000;
-      const float sustainLvl =
-          read->sustainLevelDbfs.has_value()
-              ? static_cast<float>(*read->sustainLevelDbfs)
-              : -20.0f;
-      jobs.push_back({wavFile,
-                      featFile,
-                      type,
-                      parsed->startNote.value_or(parsed->note),
-                      parsed->note,
-                      holdFirstMs,
-                      it->second.soundingOffsetSemitones,
-                      sustainLvl,
-                      doShort,
-                      doLegato,
-                      doSustain,
-                      targetShortCfg,
-                      targetLegatoCfg,
-                      targetSustainCfg});
-    }
-
-    std::atomic<std::size_t> nextJob{0};
-    std::atomic<int> updatedCount{0};
-
-    if (!jobs.empty()) {
-      auto worker = [&]() {
-        juce::AudioFormatManager fm;
-        fm.registerBasicFormats();
-        while (true) {
-          const std::size_t idx =
-              nextJob.fetch_add(1, std::memory_order_relaxed);
-          if (idx >= jobs.size())
-            break;
-          const auto &job = jobs[idx];
-          try {
-            auto node = io::YamlIO::load(job.featFile);
-            const int pdcSamples =
-                node["pdc_samples"] ? node["pdc_samples"].as<int>() : 0;
-
-            std::unique_ptr<juce::AudioFormatReader> reader(
-                fm.createReaderFor(job.wavFile));
-            if (reader == nullptr || reader->sampleRate <= 0.0 ||
-                reader->lengthInSamples <= 0)
-              continue;
-
-            analysis::CachedCellAudio cached;
-            cached.sampleRate =
-                static_cast<int>(std::lround(reader->sampleRate));
-            cached.pdcSamples = pdcSamples;
-            cached.audio.setSize(static_cast<int>(reader->numChannels),
-                                 static_cast<int>(reader->lengthInSamples));
-            reader->read(&cached.audio, 0, cached.audio.getNumSamples(), 0,
-                         true, true);
-
-            auto metricsNode = node["metrics"];
-            if (!metricsNode || !metricsNode.IsMap())
-              continue;
-
-            if (job.recomputeShort) {
-              const auto ocfg = analysis::toOnsetCfg(job.targetShortCfg);
-              const auto eptMs = analysis::recomputeShortOnsetMs(
-                  cached, measure::OnsetDetectorKind::EarlyPeakThreshold, ocfg);
-
-              auto onsetNode = metricsNode["onset_ms"];
-              if (!onsetNode || !onsetNode.IsMap())
-                onsetNode = YAML::Node(YAML::NodeType::Map);
-
-              if (eptMs.has_value())
-                onsetNode["early_peak_threshold"] = *eptMs;
-              else
-                onsetNode.remove("early_peak_threshold");
-
-              metricsNode["onset_ms"] = onsetNode;
-              metricsNode["short_onset_config"] = job.targetShortCfg;
-            }
-
-            if (job.recomputeLegato) {
-              auto lcfg = analysis::toLegatoCfg(job.targetLegatoCfg);
-              lcfg.soundingOffsetSemitones = job.soundingOffsetSemitones;
-              const auto tsfMs = analysis::recomputeLegatoOnsetMs(
-                  cached, measure::LegatoOnsetDetectorKind::TargetedSpectralFlux,
-                  lcfg, job.note1, job.note2, job.holdFirstMs);
-              const auto hebMs = analysis::recomputeLegatoOnsetMs(
-                  cached, measure::LegatoOnsetDetectorKind::HarmonicEnergyBalance,
-                  lcfg, job.note1, job.note2, job.holdFirstMs);
-
-              auto legatoNode = metricsNode["legato_onset_ms"];
-              if (!legatoNode || !legatoNode.IsMap())
-                legatoNode = YAML::Node(YAML::NodeType::Map);
-
-              if (tsfMs.has_value())
-                legatoNode["targeted_spectral_flux"] = *tsfMs;
-              else
-                legatoNode.remove("targeted_spectral_flux");
-
-              if (hebMs.has_value())
-                legatoNode["harmonic_energy_balance"] = *hebMs;
-              else
-                legatoNode.remove("harmonic_energy_balance");
-
-              metricsNode["legato_onset_ms"] = legatoNode;
-              metricsNode["legato_onset_config"] = job.targetLegatoCfg;
-            }
-
-            if (job.recomputeSustain) {
-              const auto scfg = analysis::toSustainCfg(job.targetSustainCfg);
-              const auto eptMs =
-                  (job.type == schemas::ArticulationType::Legato)
-                      ? analysis::recomputeLegatoAttackOnsetMs(
-                            cached,
-                            measure::SustainOnsetDetectorKind::EarlyPeakThreshold,
-                            scfg, job.note1, job.holdFirstMs)
-                      : analysis::recomputeSustainOnsetMs(
-                            cached,
-                            measure::SustainOnsetDetectorKind::EarlyPeakThreshold,
-                            scfg, job.note2, job.sustainLevelDbfs);
-
-              auto sustainNode = metricsNode["sustain_onset_ms"];
-              if (!sustainNode || !sustainNode.IsMap())
-                sustainNode = YAML::Node(YAML::NodeType::Map);
-
-              if (eptMs.has_value())
-                sustainNode["early_peak_threshold"] = *eptMs;
-              else
-                sustainNode.remove("early_peak_threshold");
-
-              metricsNode["sustain_onset_ms"] = sustainNode;
-              metricsNode["sustain_onset_config"] = job.targetSustainCfg;
-            }
-
-            node["metrics"] = metricsNode;
-
-            io::YamlIO::saveAtomic(job.featFile, node);
-            updatedCount.fetch_add(1, std::memory_order_relaxed);
-          } catch (...) {
-            // Non-fatal: keep existing feature file on error.
-          }
-        }
-      };
-
-      const unsigned int nWorkers =
-          std::min(numThreads, static_cast<unsigned int>(jobs.size()));
-      std::vector<std::thread> pool;
-      pool.reserve(nWorkers);
-      for (unsigned int t = 0; t < nWorkers; ++t)
-        pool.emplace_back(worker);
-      for (auto &th : pool)
-        th.join();
-    }
+    const int updated =
+        recomputeCellFeaturesForRun(proj, runDir, args.force, {});
 
     double prevDuration = 0.0;
     std::string prevPluginName = inst.pluginName;
@@ -3555,10 +4067,9 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
           proj, runDir, &inst, prevDuration, reportHtml, prevPluginName);
       schemas::saveInstrumentSummary(latestSummaryFile, summary);
       (void)analysis::writeHtmlReport(proj, runDir, reportHtml);
-      totalUpdatedCells += updatedCount.load(std::memory_order_relaxed);
+      totalUpdatedCells += updated;
       ++totalReanalyzed;
-      out << "[reanalyze] " << inst.id << ": recomputed "
-          << updatedCount.load(std::memory_order_relaxed)
+      out << "[reanalyze] " << inst.id << ": recomputed " << updated
           << " cell(s), regenerated report & summary.\n";
     } catch (const std::exception &e) {
       err << "[reanalyze] Failed for '" << inst.id << "': " << e.what() << "\n";
@@ -3568,6 +4079,172 @@ int runReanalyze(const CliArgs &args, std::ostream &out, std::ostream &err) {
   out << "[reanalyze] Done: " << totalReanalyzed << " instrument(s), "
       << totalUpdatedCells << " cell(s) recomputed.\n";
   return runReport(args, out, err);
+}
+
+int runSync(const CliArgs &args, std::ostream &out, std::ostream &err) {
+  const auto planFile = resolveRelativePath(
+      args.planPath, juce::File::getCurrentWorkingDirectory());
+  if (!planFile.existsAsFile()) {
+    err << "[sync] Batch plan not found: "
+        << planFile.getFullPathName().toStdString() << "\n";
+    return 1;
+  }
+
+  schemas::BatchPlan plan;
+  try {
+    plan = schemas::loadBatchPlan(planFile);
+  } catch (const std::exception &e) {
+    err << "[sync] Failed to parse batch plan: " << e.what() << "\n";
+    return 1;
+  }
+
+  const auto cliBin =
+      args.cliBin.empty()
+          ? juce::File::getSpecialLocation(juce::File::currentExecutableFile)
+                .getFullPathName()
+          : juce::String(args.cliBin);
+
+  const std::set<std::string> onlySet(args.onlyIds.begin(), args.onlyIds.end());
+
+  std::vector<std::size_t> indices;
+  int skippedNoRun = 0;
+  for (std::size_t i = 0; i < plan.instruments.size(); ++i) {
+    const auto &inst = plan.instruments[i];
+    if (!onlySet.empty() && onlySet.count(inst.id) == 0)
+      continue;
+    const auto projDir = resolveProjectDir(plan, inst, planFile);
+    if (!projDir.getChildFile("project.yaml").existsAsFile()) {
+      ++skippedNoRun;
+      continue;
+    }
+    try {
+      const auto proj = project::ProjectIO::load(projDir);
+      const auto runDir = proj.lastRunDir();
+      if (!runDir.isDirectory() ||
+          !runDir.getChildFile("manifest.yaml").existsAsFile()) {
+        ++skippedNoRun;
+        continue;
+      }
+    } catch (...) {
+      ++skippedNoRun;
+      continue;
+    }
+    indices.push_back(i);
+  }
+
+  const int totalToSync = static_cast<int>(indices.size());
+  out << "[sync] Plan '" << plan.name << "': " << totalToSync
+      << " instrument(s) with existing runs to sync"
+      << (skippedNoRun > 0
+              ? (" (" + std::to_string(skippedNoRun) + " without runs skipped)")
+              : std::string())
+      << (args.dryRun ? " [DRY-RUN]" : "") << ".\n";
+  out.flush();
+
+  int syncedOk = 0;
+  int syncedFailed = 0;
+  int currentIdx = 0;
+
+  for (const auto idx : indices) {
+    ++currentIdx;
+    auto &inst = plan.instruments[idx];
+    const auto projDir = resolveProjectDir(plan, inst, planFile);
+
+    if (args.dryRun) {
+      CliArgs oneArgs;
+      oneArgs.command = CliCommand::RunOne;
+      oneArgs.projectDir = projDir.getFullPathName().toStdString();
+      oneArgs.planPath = planFile.getFullPathName().toStdString();
+      oneArgs.instrumentId = inst.id;
+      oneArgs.sync = true;
+      oneArgs.dryRun = true;
+      oneArgs.reprobe = args.reprobe;
+      oneArgs.noProbe = args.noProbe;
+      if (runOne(oneArgs, out, err) == 0)
+        ++syncedOk;
+      else
+        ++syncedFailed;
+      continue;
+    }
+
+    const int timeoutMs =
+        args.timeoutSec.has_value()
+            ? std::max(100, static_cast<int>(std::lround(*args.timeoutSec * 1000.0)))
+            : std::max(1, args.timeoutMin.value_or(plan.defaultTimeoutMin)) *
+                  60 * 1000;
+
+    out << "[sync] [" << currentIdx << "/" << totalToSync << "] Syncing '"
+        << inst.id << "' -> " << projDir.getFullPathName().toStdString()
+        << "\n";
+    out.flush();
+
+    juce::StringArray cmd;
+    cmd.add(cliBin);
+    cmd.add("run-one");
+    cmd.add(projDir.getFullPathName());
+    cmd.add("--sync");
+    cmd.add("--plan");
+    cmd.add(planFile.getFullPathName());
+    cmd.add("--id");
+    cmd.add(juce::String(inst.id));
+    if (args.reprobe)
+      cmd.add("--reprobe");
+    if (args.noProbe)
+      cmd.add("--no-probe");
+
+    const auto itemStart = std::chrono::steady_clock::now();
+    const auto subRes = runSubprocessWithWatchdog(cmd, timeoutMs, &out);
+    const double durSec = std::chrono::duration<double>(
+                              std::chrono::steady_clock::now() - itemStart)
+                              .count();
+
+    if (subRes.started && !subRes.timedOut && !subRes.signaled &&
+        subRes.exitCode == 0) {
+      ++syncedOk;
+      out << "[sync] [" << currentIdx << "/" << totalToSync << "] Synced '"
+          << inst.id << "' in " << std::fixed << std::setprecision(1) << durSec
+          << "s (" << syncedOk << " ok, " << syncedFailed << " failed).\n";
+      out.flush();
+    } else {
+      ++syncedFailed;
+      err << "[sync] [" << currentIdx << "/" << totalToSync << "] Failed '"
+          << inst.id << "'"
+          << (subRes.timedOut
+                  ? " (timed out)"
+                  : (subRes.signaled
+                         ? (" (signal " + std::to_string(subRes.signalNum) + ")")
+                         : (" (exit " + std::to_string(subRes.exitCode) + ")")))
+          << ".\n";
+    }
+
+    try {
+      const auto reportOut =
+          planFile.getParentDirectory().getChildFile("master_report.html");
+      const auto reportData = analysis::loadMasterReportFromBatchPlan(planFile);
+      (void)analysis::writeMasterReport(reportData, reportOut);
+    } catch (...) {
+    }
+  }
+
+  out << "\nSync Summary:\n"
+      << "  synced:       " << syncedOk << "\n"
+      << "  failed:       " << syncedFailed << "\n"
+      << "  no run yet:   " << skippedNoRun << "\n";
+
+  if (!args.dryRun) {
+    try {
+      const auto reportOut =
+          planFile.getParentDirectory().getChildFile("master_report.html");
+      const auto reportData = analysis::loadMasterReportFromBatchPlan(planFile);
+      if (analysis::writeMasterReport(reportData, reportOut).ok) {
+        out << "  master report: "
+            << reportOut.getFullPathName().toStdString() << "\n";
+      }
+    } catch (...) {
+    }
+  }
+
+  return syncedFailed > 0 ? 1 : 0;
 }
 
 int runSuggest(const CliArgs &args, std::ostream &out, std::ostream &err) {
@@ -3862,6 +4539,9 @@ int runCli(const std::vector<std::string> &args, std::ostream &out,
 
   case CliCommand::Reanalyze:
     return runReanalyze(parsed, out, err);
+
+  case CliCommand::Sync:
+    return runSync(parsed, out, err);
 
   case CliCommand::Suggest:
     return runSuggest(parsed, out, err);
