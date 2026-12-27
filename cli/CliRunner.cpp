@@ -1396,7 +1396,10 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       as.typeLabel = "Legato Transition";
     as.detector = effectiveDetectorName(entry.art);
     as.nTotal = totalCellsByKey[key];
-    if (entry.art.roundRobin.has_value())
+    if (entry.art.type == schemas::ArticulationType::Legato
+        && entry.art.roundRobinTransition.has_value())
+      as.rrCount = entry.art.roundRobinTransition->count;
+    else if (entry.art.roundRobin.has_value())
       as.rrCount = entry.art.roundRobin->count;
 
     if (const auto confIt = yinConfByKey.find(key);
@@ -2964,7 +2967,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
           if (batchInst != nullptr && activeProfile.maxRepetitions > 0) {
             art.repetitionsOverride =
                 std::clamp(suggestedReps, 1, activeProfile.maxRepetitions);
-          } else if (!art.repetitionsOverride.has_value()) {
+          } else if (!art.repetitionsOverride.has_value() || args.reprobe) {
             art.repetitionsOverride = suggestedReps;
           }
           modified = true;
