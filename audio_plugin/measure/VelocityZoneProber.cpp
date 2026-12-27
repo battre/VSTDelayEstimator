@@ -209,8 +209,9 @@ std::vector<VelocityZoneBand> detectVelocityZones (
 
     struct Cluster
     {
-        std::vector<int>    velocities;
-        std::vector<double> delays;
+        std::vector<int>                 velocities;
+        std::vector<double>              delays;
+        std::vector<std::vector<double>> pairDelays;
     };
 
     std::vector<Cluster> clusters;
@@ -218,7 +219,7 @@ std::vector<VelocityZoneBand> detectVelocityZones (
     {
         if (clusters.empty())
         {
-            clusters.push_back (Cluster { { p.velocity }, { p.delayMs } });
+            clusters.push_back (Cluster { { p.velocity }, { p.delayMs }, { p.pairDelaysMs } });
             continue;
         }
 
@@ -230,12 +231,13 @@ std::vector<VelocityZoneBand> detectVelocityZones (
 
         if (stepFromPrev || stepFromMed)
         {
-            clusters.push_back (Cluster { { p.velocity }, { p.delayMs } });
+            clusters.push_back (Cluster { { p.velocity }, { p.delayMs }, { p.pairDelaysMs } });
         }
         else
         {
             cur.velocities.push_back (p.velocity);
             cur.delays.push_back (p.delayMs);
+            cur.pairDelays.push_back (p.pairDelaysMs);
         }
     }
 
@@ -255,6 +257,9 @@ std::vector<VelocityZoneBand> detectVelocityZones (
             dst.delays.insert (dst.delays.end(),
                                clusters[k].delays.begin(),
                                clusters[k].delays.end());
+            dst.pairDelays.insert (dst.pairDelays.end(),
+                                   clusters[k].pairDelays.begin(),
+                                   clusters[k].pairDelays.end());
         }
         clusters.erase (clusters.begin() + static_cast<std::ptrdiff_t> (first + 1),
                         clusters.begin() + static_cast<std::ptrdiff_t> (lastInclusive + 1));
@@ -353,9 +358,10 @@ std::vector<VelocityZoneBand> detectVelocityZones (
         {
             const double d = c.delays[k];
             const int    v = c.velocities[k];
+            const auto&  pd = c.pairDelays[k];
             if (runs.empty())
             {
-                runs.push_back (Cluster { { v }, { d } });
+                runs.push_back (Cluster { { v }, { d }, { pd } });
                 runMin = runMax = d;
                 continue;
             }
@@ -366,12 +372,13 @@ std::vector<VelocityZoneBand> detectVelocityZones (
             {
                 runs.back().velocities.push_back (v);
                 runs.back().delays.push_back (d);
+                runs.back().pairDelays.push_back (pd);
                 runMin = candMin;
                 runMax = candMax;
             }
             else
             {
-                runs.push_back (Cluster { { v }, { d } });
+                runs.push_back (Cluster { { v }, { d }, { pd } });
                 runMin = runMax = d;
             }
         }
@@ -382,9 +389,52 @@ std::vector<VelocityZoneBand> detectVelocityZones (
             continue;
         }
 
+        // Cross-pair consistency check: when per-pair delays are available
+        // (numPairs >= 2), require a majority of probed pitch pairs to shift
+        // by >= plateauStepThreshold in the same direction.  Prevents a single
+        // jittery pitch pair from creating a phantom sub-30 ms velocity zone
+        // while the other pitch pairs stay completely flat.
+        auto pairsAgreeOnStep = [plateauStepThreshold] (const Cluster& a,
+                                                        const Cluster& b,
+                                                        double         dirSign) -> bool
+        {
+            std::size_t numPairs = 0;
+            for (const auto& v : a.pairDelays)
+                if (v.size() >= 2)
+                    numPairs = (numPairs == 0) ? v.size() : std::min (numPairs, v.size());
+            for (const auto& v : b.pairDelays)
+                if (v.size() >= 2)
+                    numPairs = (numPairs == 0) ? v.size() : std::min (numPairs, v.size());
+            if (numPairs < 2)
+                return true;  // no multi-pair telemetry available
+
+            std::size_t agreeing = 0;
+            std::size_t validPairs = 0;
+            for (std::size_t pIdx = 0; pIdx < numPairs; ++pIdx)
+            {
+                std::vector<double> aVals;
+                std::vector<double> bVals;
+                for (const auto& v : a.pairDelays)
+                    if (pIdx < v.size() && std::isfinite (v[pIdx]))
+                        aVals.push_back (v[pIdx]);
+                for (const auto& v : b.pairDelays)
+                    if (pIdx < v.size() && std::isfinite (v[pIdx]))
+                        bVals.push_back (v[pIdx]);
+                if (aVals.empty() || bVals.empty())
+                    continue;
+                ++validPairs;
+                const double diff = velocity_zone_detail::computeMedian (bVals)
+                                    - velocity_zone_detail::computeMedian (aVals);
+                if (diff * dirSign >= plateauStepThreshold)
+                    ++agreeing;
+            }
+            return validPairs < 2 || (agreeing * 2 > validPairs);
+        };
+
         // Only split at boundaries where BOTH adjacent runs are multi-point
-        // plateaus (size >= 2) AND both the direct boundary jump and the
-        // run-to-run median shift are >= plateauStepThreshold.
+        // plateaus (size >= 2), both the direct boundary jump and the
+        // run-to-run median shift are >= plateauStepThreshold, AND a majority
+        // of probed pitch pairs agree on the step.
         std::vector<Cluster> subClusters;
         subClusters.push_back (runs[0]);
         for (std::size_t r = 1; r < runs.size(); ++r)
@@ -394,10 +444,12 @@ std::vector<VelocityZoneBand> detectVelocityZones (
             const double      prevRunMed   = velocity_zone_detail::computeMedian (prevRun.delays);
             const double      curRunMed    = velocity_zone_detail::computeMedian (curRun.delays);
             const double      boundaryStep = std::abs (curRun.delays.front() - prevRun.delays.back());
+            const double      dirSign      = (curRunMed >= prevRunMed) ? 1.0 : -1.0;
 
             if (prevRun.delays.size() >= 2 && curRun.delays.size() >= 2
                 && boundaryStep >= plateauStepThreshold
-                && std::abs (curRunMed - prevRunMed) >= plateauStepThreshold)
+                && std::abs (curRunMed - prevRunMed) >= plateauStepThreshold
+                && pairsAgreeOnStep (prevRun, curRun, dirSign))
             {
                 subClusters.push_back (curRun);
             }
@@ -410,6 +462,9 @@ std::vector<VelocityZoneBand> detectVelocityZones (
                 dst.delays.insert (dst.delays.end(),
                                    curRun.delays.begin(),
                                    curRun.delays.end());
+                dst.pairDelays.insert (dst.pairDelays.end(),
+                                       curRun.pairDelays.begin(),
+                                       curRun.pairDelays.end());
             }
         }
 

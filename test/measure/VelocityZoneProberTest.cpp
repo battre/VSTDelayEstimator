@@ -587,3 +587,48 @@ TEST (VelocityZoneProber, DisambiguateRampVsZonesSeparatesStepFromTrueRamp)
         EXPECT_EQ (refined.kind, VelocityModelKind::LinearRamp);
     }
 }
+
+TEST (VelocityZoneProber, PlateauRefinementRequiresCrossPairAgreement)
+{
+    // Exact Audio Imperia Solo Violin case: v1..63 is Rebowed (all 3 pairs at
+    // ~110..127 ms), v64..127 is Slurred where 2 of 3 pairs stay completely
+    // flat (158.7 and 217.3 ms) while only pair 0 shifts (148 -> 185 ms).
+    // Must produce 2 zones (v1-63 and v64-127), NOT a phantom v64-70 split.
+    const std::vector<VelocityZonePoint> soloViolin {
+        {   3, 121.3, true, { 121.3, 126.7, 110.7 } },
+        {  30, 121.3, true, { 121.3, 126.7, 110.7 } },
+        {  60, 121.3, true, { 121.3, 126.7, 110.7 } },
+        {  62, 121.3, true, { 121.3, 126.7, 110.7 } },
+        {  63, 121.3, true, { 121.3, 126.7, 110.7 } },
+        {  64, 158.7, true, { 148.0, 158.7, 217.3 } },
+        {  65, 158.7, true, { 148.0, 158.7, 217.3 } },
+        {  75, 190.7, true, { 190.7, 158.7, 217.3 } },
+        {  85, 185.3, true, { 185.3, 158.7, 217.3 } },
+        {  95, 185.3, true, { 185.3, 158.7, 217.3 } },
+        { 115, 185.3, true, { 185.3, 158.7, 217.3 } },
+        { 127, 185.3, true, { 185.3, 158.7, 217.3 } },
+    };
+
+    const auto zones = detectVelocityZones (soloViolin, 30.0);
+    ASSERT_EQ (zones.size(), 2u);
+    EXPECT_EQ (zones[0].minVelocity, 1);
+    EXPECT_EQ (zones[0].maxVelocity, 63);
+    EXPECT_EQ (zones[1].minVelocity, 64);
+    EXPECT_EQ (zones[1].maxVelocity, 127);
+
+    // Conversely, when >= 2 of 3 pairs genuinely shift by >= 10 ms in the same
+    // direction, the sub-30 ms plateau split MUST still fire.
+    const std::vector<VelocityZonePoint> realThreeZones {
+        {   3, 121.3, true, { 121.3, 126.7, 110.7 } },
+        {  63, 121.3, true, { 121.3, 126.7, 110.7 } },
+        {  64, 158.7, true, { 148.0, 158.7, 190.0 } },
+        {  65, 158.7, true, { 148.0, 158.7, 190.0 } },
+        {  85, 185.3, true, { 185.3, 180.0, 217.3 } },
+        { 115, 185.3, true, { 185.3, 180.0, 217.3 } },
+    };
+    const auto zones3 = detectVelocityZones (realThreeZones, 30.0);
+    ASSERT_EQ (zones3.size(), 3u);
+    EXPECT_EQ (zones3[0].maxVelocity, 63);
+    EXPECT_EQ (zones3[1].minVelocity, 64);
+    EXPECT_EQ (zones3[2].maxVelocity, 127);
+}
