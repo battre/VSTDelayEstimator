@@ -436,6 +436,71 @@ TEST (Suggestions, S7IntervalScaling)
     ASSERT_NE (s7, nullptr);
     EXPECT_EQ (s7->evidence.at ("velocity"), "2");
     EXPECT_NE (s7->title.find ("v2"), std::string::npos);
+    EXPECT_EQ (s7->severity, SuggestionSeverity::Warn);
+}
+
+// ── S8: bimodal_distribution ─────────────────────────────────────────────────
+
+TEST (Suggestions, S8BimodalDistributionWarnsOnTwoClustersAndIgnoresUnimodal)
+{
+    Articulation art;
+    art.name = "Test Sustain";
+    art.type = ArticulationType::Sustain;
+
+    auto mk = [] (const std::string& id, int note, double msVal)
+    {
+        ArticulationSample s;
+        s.cellId     = id;
+        s.midiNote   = note;
+        s.velocity   = 80;
+        s.cc1        = 80;
+        s.cc11       = 127;
+        s.repetition = 0;
+        s.ms         = msVal;
+        return s;
+    };
+
+    // 1. Clear bimodal split: 10 cells around ~20 ms, 14 cells around ~115 ms.
+    std::vector<ArticulationSample> bimodal;
+    for (int i = 0; i < 10; ++i)
+        bimodal.push_back (mk ("c_lo_" + std::to_string (i), 48 + i,
+                               18.0 + static_cast<double> (i % 5)));
+    for (int i = 0; i < 14; ++i)
+        bimodal.push_back (mk ("c_hi_" + std::to_string (i), 60 + i,
+                               112.0 + static_cast<double> (i % 6)));
+
+    const auto aggBi = aggregateArticulationSamples (bimodal);
+    const auto recBi = computeRecommendation (aggBi, {}, art.type, "early_peak_threshold");
+    SuggestionInput inBi;
+    inBi.art            = &art;
+    inBi.activeDetector = "early_peak_threshold";
+    inBi.samples        = &bimodal;
+    inBi.agg            = &aggBi;
+    inBi.rec            = &recBi;
+
+    const auto resBi = computeSuggestions (inBi);
+    const auto* s8   = findById (resBi, "bimodal_distribution");
+    ASSERT_NE (s8, nullptr);
+    EXPECT_EQ (s8->severity, SuggestionSeverity::Warn);
+    EXPECT_NE (s8->title.find ("20 ms"), std::string::npos);
+    EXPECT_NE (s8->title.find ("114 ms"), std::string::npos);
+
+    // 2. Smooth uniform ramp (20..120 ms) is NOT bimodal -> no S8.
+    std::vector<ArticulationSample> uniform;
+    for (int i = 0; i < 24; ++i)
+        uniform.push_back (mk ("u_" + std::to_string (i), 48 + i,
+                               20.0 + (100.0 * static_cast<double> (i) / 23.0)));
+
+    const auto aggUni = aggregateArticulationSamples (uniform);
+    const auto recUni = computeRecommendation (aggUni, {}, art.type, "early_peak_threshold");
+    SuggestionInput inUni;
+    inUni.art            = &art;
+    inUni.activeDetector = "early_peak_threshold";
+    inUni.samples        = &uniform;
+    inUni.agg            = &aggUni;
+    inUni.rec            = &recUni;
+
+    EXPECT_EQ (findById (computeSuggestions (inUni), "bimodal_distribution"), nullptr);
 }
 
 }  // namespace

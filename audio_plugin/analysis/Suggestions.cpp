@@ -336,16 +336,19 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
 
                 Suggestion s;
                 s.id             = "interval_scaling";
-                s.severity       = SuggestionSeverity::Info;
-                s.confidence     = SuggestionConfidence::Medium;
+                s.severity       = (span >= 50.0) ? SuggestionSeverity::Warn
+                                                  : SuggestionSeverity::Info;
+                s.confidence     = (span >= 70.0) ? SuggestionConfidence::High
+                                                  : SuggestionConfidence::Medium;
                 s.autoApplicable = false;
                 s.title          = "Transition time depends on interval at v" + std::to_string (vel);
                 s.detail         = "Median " + fmt0 (minSt->medianMs) + " ms at "
                                    + std::to_string (*minSt->absInterval) + " st vs "
                                    + fmt0 (maxSt->medianMs) + " ms at "
                                    + std::to_string (*maxSt->absInterval)
-                                   + " st \xe2\x80\x94 typical of portamento / glide transitions. "
-                                     "This is real timing behaviour, not measurement noise.";
+                                   + " st \xe2\x80\x94 typical of portamento / glide or scale-run transitions. "
+                                     "This is real timing behaviour, not measurement noise"
+                                   + (span >= 50.0 ? "; a single track delay will miss one mode." : ".");
                 s.evidence["velocity"] = std::to_string (vel);
                 for (const auto* st : strata)
                     s.evidence["interval_" + std::to_string (*st->absInterval) + "_st_ms"] = fmt1 (st->medianMs);
@@ -1036,6 +1039,110 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
             s.evidence["probe_note"] = probeStr;
             s.evidence["start_note"] = startStr;
             out.push_back (std::move (s));
+        }
+    }
+
+    // ── S8: bimodal_distribution ─────────────────────────────────────────────
+    // Warn when valid measurements split into two well-separated modes that are
+    // not already explained by velocity zones or interval_scaling.
+    const bool alreadyExplainedBimodal =
+        (in.rec != nullptr && in.rec->velocityTiered)
+        || ! s7RangeByVelocity.empty();
+
+    if (! alreadyExplainedBimodal && uniqueSamples.size() >= 16)
+    {
+        std::vector<double> vals;
+        vals.reserve (uniqueSamples.size());
+        for (const auto* sp : uniqueSamples)
+            if (std::isfinite (sp->ms))
+                vals.push_back (sp->ms);
+
+        if (vals.size() >= 16)
+        {
+            std::sort (vals.begin(), vals.end());
+            const std::size_t n       = vals.size();
+            const std::size_t minSide = std::max<std::size_t> (4, n / 5);
+
+            std::vector<double> ps (n + 1, 0.0);
+            std::vector<double> ps2 (n + 1, 0.0);
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                ps[i + 1]  = ps[i] + vals[i];
+                ps2[i + 1] = ps2[i] + vals[i] * vals[i];
+            }
+
+            const double totalMean = ps[n] / static_cast<double> (n);
+            const double totalSse  = std::max (0.0, ps2[n] - static_cast<double> (n) * totalMean * totalMean);
+
+            if (totalSse > 1.0e-6)
+            {
+                std::size_t bestSplit = 0;
+                double      bestSse   = std::numeric_limits<double>::infinity();
+                for (std::size_t k = minSide; k + minSide <= n; ++k)
+                {
+                    const double n1  = static_cast<double> (k);
+                    const double n2  = static_cast<double> (n - k);
+                    const double s1  = ps[k];
+                    const double s2  = ps[n] - ps[k];
+                    const double sse = (ps2[k] - (s1 * s1) / n1)
+                                       + ((ps2[n] - ps2[k]) - (s2 * s2) / n2);
+                    if (sse < bestSse)
+                    {
+                        bestSse   = sse;
+                        bestSplit = k;
+                    }
+                }
+
+                const double eta2 = 1.0 - (bestSse / totalSse);
+                if (bestSplit >= minSide && eta2 >= 0.72)
+                {
+                    auto sliceStats = [&] (std::size_t lo, std::size_t hi)
+                    {
+                        const std::size_t m = hi - lo;
+                        const double med = (m % 2 == 1)
+                            ? vals[lo + m / 2]
+                            : 0.5 * (vals[lo + m / 2 - 1] + vals[lo + m / 2]);
+                        const double q1  = vals[lo + m / 4];
+                        const double q3  = vals[lo + (3 * m) / 4];
+                        return std::pair<double, double> { med, std::max (0.0, q3 - q1) };
+                    };
+
+                    const auto [medLo, iqrLo] = sliceStats (0, bestSplit);
+                    const auto [medHi, iqrHi] = sliceStats (bestSplit, n);
+                    const double gap          = medHi - medLo;
+                    const double withinSpread = std::max ({ iqrLo, iqrHi, 10.0 });
+                    const double ratio        = gap / withinSpread;
+
+                    if (gap >= 50.0 && ratio >= 2.5)
+                    {
+                        const int pctLo = static_cast<int> (std::lround (100.0 * static_cast<double> (bestSplit) / static_cast<double> (n)));
+                        const int pctHi = 100 - pctLo;
+
+                        Suggestion s;
+                        s.id             = "bimodal_distribution";
+                        s.severity       = SuggestionSeverity::Warn;
+                        s.confidence     = (gap >= 80.0 && ratio >= 3.5)
+                                               ? SuggestionConfidence::High
+                                               : SuggestionConfidence::Medium;
+                        s.autoApplicable = false;
+                        s.title          = "Bimodal delay distribution (" + fmt0 (medLo)
+                                           + " ms vs " + fmt0 (medHi) + " ms)";
+                        s.detail         = "Measurements split into two distinct clusters: ~"
+                                           + fmt0 (medLo) + " ms (" + std::to_string (pctLo)
+                                           + "%, IQR " + fmt0 (iqrLo) + " ms) and ~"
+                                           + fmt0 (medHi) + " ms (" + std::to_string (pctHi)
+                                           + "%, IQR " + fmt0 (iqrHi)
+                                           + " ms). A single track delay will miss one mode \xe2\x80\x94 "
+                                             "inspect the histogram and pitch/CC1/interval breakdown in report.html.";
+                        s.evidence["mode_low_ms"]  = fmt1 (medLo);
+                        s.evidence["mode_high_ms"] = fmt1 (medHi);
+                        s.evidence["mode_low_pct"] = std::to_string (pctLo);
+                        s.evidence["mode_high_pct"] = std::to_string (pctHi);
+                        s.evidence["gap_ms"]       = fmt1 (gap);
+                        out.push_back (std::move (s));
+                    }
+                }
+            }
         }
     }
 

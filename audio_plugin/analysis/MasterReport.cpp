@@ -1326,6 +1326,24 @@ const char* renderScript()
             + escHtml(msg.slice(idx)) + '</span></span>';
         }
 
+        const bimodalSg = (r.suggestions || []).find(function(sg) {
+          return sg && sg.id === 'bimodal_distribution';
+        });
+        const intervalWarnSg = (r.suggestions || []).find(function(sg) {
+          return sg && sg.id === 'interval_scaling' && sg.severity === 'warn';
+        });
+        let bimodalDetailHtml = '';
+        if (bimodalSg) {
+          bimodalDetailHtml = '<span class="sub"><span class="vel-line">'
+            + escHtml(bimodalSg.title) + '</span></span>';
+        } else if (intervalWarnSg) {
+          const dtxt = intervalWarnSg.detail || '';
+          const dashIdx = dtxt.indexOf(' —');
+          const summary = dashIdx > 0 ? dtxt.slice(0, dashIdx) : (intervalWarnSg.title || dtxt);
+          bimodalDetailHtml = '<span class="sub"><span class="vel-line">'
+            + escHtml('Interval-dependent: ' + summary) + '</span></span>';
+        }
+
         const iqrCellHtml = r.iqrMs != null
           ? (fmtNum(r.iqrMs, digits) + ' ms' + velIqrHtml)
           : '—';
@@ -1339,11 +1357,13 @@ const char* renderScript()
           '<td><strong>' + escHtml(r.articulation) + '</strong>'
             + (r.velocityTiered ? ' <span class="pill pill-info">Velocity-tiered</span>' : '')
             + (cc1Dependent ? ' <span class="pill pill-info">CC1-dependent</span>' : '')
+            + (bimodalSg ? ' <span class="pill pill-warn">Bimodal</span>' : '')
+            + (!bimodalSg && intervalWarnSg ? ' <span class="pill pill-warn">Interval-dependent</span>' : '')
             + (r.detector ? '<span class="sub details-only">' + escHtml(r.detector) + '</span>' : '') + '</td>' +
           '<td>' + (r.type ? '<span class="pill pill-info">' + escHtml(r.type) + '</span>' : '—') + '</td>' +
           '<td class="num mono">' + (r.rrCount != null ? (r.rrCount + 'x') : '—') + '</td>' +
           '<td class="num mono delay-col">' + escHtml(fmtDelay(r.recommendedTrackDelayMs))
-            + velDelaysHtml + cc1DetailHtml + '</td>' +
+            + velDelaysHtml + cc1DetailHtml + bimodalDetailHtml + '</td>' +
           '<td class="num details-only">' + (r.medianMs != null ? fmtNum(r.medianMs, digits) + ' ms' + velMedianHtml : '—') + '</td>' +
           '<td class="num">' + escHtml(ciStr) + velCiHtml + '</td>' +
           '<td class="num">' + iqrCellHtml + '</td>' +
