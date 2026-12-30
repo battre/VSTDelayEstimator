@@ -2368,6 +2368,10 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
   // are actually needed, handle --dry-run, and skip loading the plugin
   // altogether when only pruning + feature recomputation are needed.
   juce::File syncRunDir;
+  // Host settings of the run being synced, so newly recorded cells match the
+  // run's existing cells (e.g. a GUI run at 44.1 kHz / 512).
+  int syncSampleRate = 0;
+  int syncBlockSize = 0;
   std::unordered_map<std::string, measure::VelocityZoneProfile> existingVelByKey;
   std::unordered_map<std::string, measure::Cc1ZoneProfile> existingCc1ByKey;
   struct SyncArtNeed {
@@ -2422,6 +2426,18 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                                    : projectDir.getFileName().toStdString())
           << "' — skipping.\n";
       return 0;
+    }
+
+    try {
+      const auto runManifest =
+          io::YamlIO::load(syncRunDir.getChildFile("manifest.yaml"))
+              .as<schemas::Manifest>();
+      if (runManifest.sampleRate > 0 && runManifest.blockSize > 0) {
+        syncSampleRate = runManifest.sampleRate;
+        syncBlockSize = runManifest.blockSize;
+      }
+    } catch (...) {
+      // Unreadable manifest: fall back to the CLI defaults.
     }
 
     const auto velZonesFile = syncRunDir.getChildFile("velocity_zones.yaml");
@@ -2586,6 +2602,12 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
 
   // Load plugin & patch (or VST3 preset).
   hosting::HostedPluginManager manager;
+  if (args.sync && syncSampleRate > 0 && syncBlockSize > 0) {
+    // Prepare before loading so the plugin is created at the run's rate.
+    manager.prepareToPlay(static_cast<double>(syncSampleRate), syncBlockSize);
+    out << "[sync] Using run host settings " << syncSampleRate << " Hz / "
+        << syncBlockSize << " samples (from manifest.yaml).\n";
+  }
   project::PluginLoader::RestoreResult restore;
 
   if (batchInst != nullptr &&
