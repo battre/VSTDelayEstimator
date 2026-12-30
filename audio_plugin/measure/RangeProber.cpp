@@ -23,6 +23,7 @@
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
+#include "../io/AudioIO.h"
 #include "LegatoOnsetDetector.h"
 #include "MidiBuilders.h"
 #include "OfflineRenderer.h"
@@ -426,6 +427,98 @@ Result probe (hosting::HostedPluginManager& manager,
         }
     }
     return result;
+}
+
+PolyphonyProbeResult probeLegatoPolyphony (
+    hosting::HostedPluginManager& manager,
+    std::uint32_t                 pluginId,
+    const schemas::Articulation&  art,
+    const Options&                opts)
+{
+    PolyphonyProbeResult out;
+    auto* inst = manager.getPluginInstance (pluginId);
+    if (inst == nullptr)
+        return out;
+
+    const int sampleRate  = std::max (8'000, opts.sampleRate);
+    const int blockSize   = std::max (32, opts.blockSize);
+    const int numChannels = std::min (2, std::max (1, inst->getTotalNumOutputChannels()));
+    const int velocity    = std::clamp (opts.velocity, 1, 127);
+
+    const int lo = std::clamp (art.range.low, 12, 115);
+    const int hi = std::clamp (art.range.high, lo, 120);
+    if (hi - lo < 5)
+        return out;
+
+    // Pick a mid-range tritone (6 semitones — zero shared low harmonics).
+    const int mid   = (lo + hi) / 2;
+    const int note1 = (mid + 6 <= hi) ? mid : std::max (lo, hi - 6);
+    const int note2 = std::min (hi, note1 + 6);
+    if (note2 == note1 || opts.excludedNotes.count (note1) > 0 || opts.excludedNotes.count (note2) > 0)
+        return out;
+
+    const bool emitCc1  = (opts.cc1  >= 0 && ! measure::prefixSetsController (art.prefix, 1));
+    const bool emitCc11 = (opts.cc11 >= 0 && ! measure::prefixSetsController (art.prefix, 11));
+    juce::MidiBuffer midi;
+    measure::appendPanic (midi, 0, /*resetControllers*/ opts.cc1 >= 0 && opts.cc11 >= 0);
+
+    const int ccStart     = (20 * sampleRate) / 1000;
+    if (emitCc1)
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 1,  std::clamp (opts.cc1,  0, 127)), ccStart);
+    if (emitCc11)
+        midi.addEvent (juce::MidiMessage::controllerEvent (1, 11, std::clamp (opts.cc11, 0, 127)), ccStart);
+
+    const int prefixStart = ccStart + (20 * sampleRate) / 1000;
+    const int note1On     = measure::appendPrefix (midi, art, prefixStart, sampleRate)
+                            + (50 * sampleRate) / 1000;
+    const int note2On     = note1On + (900 * sampleRate) / 1000;
+    const int bothOff     = note2On + (1'400 * sampleRate) / 1000;
+    const int pdcBefore   = std::max (0, inst->getLatencySamples());
+    const int totalSamples = bothOff + (100 * sampleRate) / 1000 + pdcBefore;
+
+    midi.addEvent (juce::MidiMessage::noteOn  (1, note1, static_cast<juce::uint8> (velocity)), note1On);
+    midi.addEvent (juce::MidiMessage::noteOn  (1, note2, static_cast<juce::uint8> (velocity)), note2On);
+    midi.addEvent (juce::MidiMessage::noteOff (1, note1), bothOff);
+    midi.addEvent (juce::MidiMessage::noteOff (1, note2), bothOff);
+
+    OfflineRenderer::Options renderOpts;
+    renderOpts.sampleRate  = static_cast<double> (sampleRate);
+    renderOpts.blockSize   = blockSize;
+    renderOpts.numChannels = numChannels;
+
+    const auto buf = OfflineRenderer::render (manager, pluginId, midi, totalSamples, renderOpts);
+    const int pdcAfter = std::max (0, inst->getLatencySamples());
+    const auto analyzed = analyzeHeldNotePolyphony (
+        buf, note1, note2, note1On + pdcAfter, note2On + pdcAfter, sampleRate);
+
+    out.probed         = analyzed.audible;
+    out.isPolyphonic   = analyzed.isPolyphonic;
+    out.note1          = note1;
+    out.note2          = note2;
+    out.note1Retention = analyzed.note1Retention;
+    out.note2Ratio     = analyzed.note2Ratio;
+
+    if (analyzed.isPolyphonic && opts.polyphonyDumpWavFile != juce::File())
+    {
+        try
+        {
+            io::AudioIO::writeWav (opts.polyphonyDumpWavFile, buf, static_cast<double> (sampleRate));
+        }
+        catch (...)
+        {
+        }
+    }
+
+    OfflineRenderer::FlushOptions flushOpts;
+    flushOpts.sampleRate    = static_cast<double> (sampleRate);
+    flushOpts.blockSize     = blockSize;
+    flushOpts.numChannels   = numChannels;
+    flushOpts.thresholdDbfs = std::min (opts.silenceThresholdDbfs - 5.0f, -65.0f);
+    flushOpts.holdMs        = 20.0;
+    flushOpts.maxFlushMs    = 1500.0;
+    OfflineRenderer::flushTail (manager, pluginId, flushOpts);
+
+    return out;
 }
 
 }  // namespace vstdelayest::measure::RangeProber

@@ -17,10 +17,49 @@
 #include "OfflineRenderer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+
+#include "../hosting/KontaktNkiLoader.h"
 
 namespace vstdelayest::measure
 {
+
+namespace
+{
+std::atomic<bool> gPumpMessageLoopBeforeRenders { false };
+
+/** Per-render message-loop slice: long enough to drain plugin callbacks
+ *  queued during the previous render, short enough to be negligible across
+ *  thousands of cells. */
+constexpr int kPerRenderPumpMs = 2;
+
+/** In-render pumping after MIDI events (see render()). */
+constexpr double kMidiPumpWindowMs   = 150.0;
+constexpr double kMidiPumpIntervalMs = 10.0;
+constexpr int    kMidiPumpSliceMs    = 1;
+
+void maybePumpBeforeRender()
+{
+    if (gPumpMessageLoopBeforeRenders.load (std::memory_order_relaxed))
+        OfflineRenderer::pumpMessageLoopIfOnMessageThread (kPerRenderPumpMs);
+}
+}  // namespace
+
+void OfflineRenderer::setPumpMessageLoopBeforeRenders (bool enabled) noexcept
+{
+    gPumpMessageLoopBeforeRenders.store (enabled, std::memory_order_relaxed);
+}
+
+void OfflineRenderer::pumpMessageLoopIfOnMessageThread (int milliseconds)
+{
+    if (milliseconds <= 0)
+        return;
+    auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+    if (mm == nullptr || ! mm->isThisTheMessageThread())
+        return;
+    hosting::KontaktNkiLoader::pumpDispatchLoopUntil (milliseconds);
+}
 
 namespace offline_renderer_detail
 {
@@ -162,6 +201,8 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
     if (options.blockSize <= 0)
         throw OfflineRenderError ("OfflineRenderer::render: blockSize must be > 0");
 
+    maybePumpBeforeRender();
+
     // Lock out the audio-thread idle drive so we own the instance for the
     // whole render — without this, PluginProcessor::processBlock would race
     // us on the same instance and the rendered audio would be corrupted.
@@ -228,6 +269,20 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
     int          quietSamples     = 0;
     int          renderedSamples  = 0;
 
+    // Headless message-thread pumping (CLI only): after any block carrying
+    // MIDI, give the plugin's message thread a few short slices over the next
+    // ~150 ms of audio so asynchronous handlers (e.g. Opus switching its
+    // TRUE LEGATO / mono mode on a CC32 articulation change) run before the
+    // following notes, as they would in real time in the GUI.
+    const bool pumpDuringRender =
+        gPumpMessageLoopBeforeRenders.load (std::memory_order_relaxed)
+        && juce::MessageManager::getInstanceWithoutCreating() != nullptr
+        && juce::MessageManager::getInstanceWithoutCreating()->isThisTheMessageThread();
+    const int pumpWindowSamples   = static_cast<int> (options.sampleRate * kMidiPumpWindowMs / 1000.0);
+    const int pumpIntervalSamples = std::max (1, static_cast<int> (options.sampleRate * kMidiPumpIntervalMs / 1000.0));
+    int       pumpWindowEnd       = -1;
+    int       nextPumpAt          = 0;
+
     for (int sampleStart = 0; sampleStart < totalSamples; sampleStart += options.blockSize)
     {
         const int n = std::min (options.blockSize, totalSamples - sampleStart);
@@ -261,6 +316,20 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
                              0, n);
 
         renderedSamples = sampleStart + n;
+
+        if (pumpDuringRender)
+        {
+            if (! blockMidi.isEmpty())
+            {
+                pumpWindowEnd = renderedSamples + pumpWindowSamples;
+                nextPumpAt    = renderedSamples;
+            }
+            if (renderedSamples <= pumpWindowEnd && renderedSamples >= nextPumpAt)
+            {
+                hosting::KontaktNkiLoader::pumpDispatchLoopUntil (kMidiPumpSliceMs);
+                nextPumpAt = renderedSamples + pumpIntervalSamples;
+            }
+        }
 
         if (earlyStopEnabled)
         {
@@ -316,6 +385,8 @@ int OfflineRenderer::flushTail (hosting::HostedPluginManager& manager,
 
     if (options.blockSize <= 0)
         throw OfflineRenderError ("OfflineRenderer::flushTail: blockSize must be > 0");
+
+    maybePumpBeforeRender();
 
     auto processLock = manager.acquireProcessLock();
 

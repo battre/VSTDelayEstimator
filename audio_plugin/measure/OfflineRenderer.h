@@ -140,6 +140,20 @@ public:
         hosting::HostedPluginManager& manager,
         std::uint32_t                  pluginId,
         const FlushOptions&            options);
+
+    /** Headless hosts (vstdelayest-cli) render on the message thread and never
+     *  run a JUCE dispatch loop, so plugins that apply state asynchronously
+     *  on the message thread (e.g. EastWest Opus script parameters such as
+     *  TRUE LEGATO) would never see those updates.  When enabled,
+     *  `render()` / `flushTail()` briefly pump the message loop before each
+     *  render if (and only if) they are called on the message thread.
+     *  Off by default so the GUI (which renders on a worker thread while the
+     *  real message loop runs) is unaffected. */
+    static void setPumpMessageLoopBeforeRenders (bool enabled) noexcept;
+
+    /** Pump the JUCE / Cocoa message loop for @a milliseconds if called on
+     *  the message thread; no-op otherwise. */
+    static void pumpMessageLoopIfOnMessageThread (int milliseconds);
 };
 
 }  // namespace vstdelayest::measure

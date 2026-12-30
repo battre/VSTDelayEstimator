@@ -76,6 +76,11 @@ namespace vstdelayest::cli {
 
 namespace {
 
+/** Message-loop pump after loading a plugin + applying its state so plugins
+ *  that finish restoring asynchronously on the message thread settle before
+ *  the first render. */
+constexpr int kPluginStateSettleMs = 1000;
+
 std::string nowUtcIso() {
   return juce::Time::getCurrentTime().toISO8601(true).toStdString();
 }
@@ -1405,6 +1410,22 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
     return out;
   };
 
+  std::unordered_map<std::string, std::string> polyphonicWarningByKey;
+  {
+    const auto polyFile = runDir.getChildFile("polyphonic_legato.yaml");
+    if (polyFile.existsAsFile()) {
+      try {
+        const auto node = io::YamlIO::load(polyFile);
+        if (node && node.IsMap()) {
+          for (const auto &kv : node)
+            polyphonicWarningByKey[kv.first.as<std::string>()] =
+                kv.second.as<std::string>();
+        }
+      } catch (...) {
+      }
+    }
+  }
+
   const int projDefaultReps = project.data().measurementDefaults.repetitions;
 
   for (const auto &key : orderedKeys) {
@@ -1553,6 +1574,19 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
           as.adaptiveRepetitions->decision == "reduced";
       as.suggestions = convertSuggestions(analysis::computeSuggestions(sin));
 
+      if (const auto pit = polyphonicWarningByKey.find(key);
+          pit != polyphonicWarningByKey.end()) {
+        as.warnings.push_back(pit->second);
+        schemas::SuggestionSummary polySg;
+        polySg.id = "polyphonic_legato";
+        polySg.severity = "warn";
+        polySg.confidence = "high";
+        polySg.autoApplicable = false;
+        polySg.title = "Polyphonic patch classified as legato — switch type to sustain";
+        polySg.detail = pit->second;
+        as.suggestions.insert(as.suggestions.begin(), std::move(polySg));
+      }
+
       for (const auto &w : agg.axisSpreadWarnings) {
         if (w.axis == "legato_direction") {
           as.upDownSpreadMs = w.spreadMs;
@@ -1627,7 +1661,14 @@ bool probeArticulationAudible(hosting::HostedPluginManager &manager,
 }
 
 void pumpSettleDelayMs(int durationMs) {
-  if (durationMs > 0)
+  if (durationMs <= 0)
+    return;
+  // Pump the message loop (instead of sleeping) so plugins that finish
+  // loading / applying state on the message thread make progress.
+  if (auto *mm = juce::MessageManager::getInstanceWithoutCreating();
+      mm != nullptr && mm->isThisTheMessageThread())
+    measure::OfflineRenderer::pumpMessageLoopIfOnMessageThread(durationMs);
+  else
     std::this_thread::sleep_for(std::chrono::milliseconds(durationMs));
 }
 
@@ -2840,6 +2881,13 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
 
   const std::string pluginName = restore.description.name.toStdString();
 
+  // Let the plugin finish applying its state on the message thread (the CLI
+  // never runs a JUCE dispatch loop on its own).  Without this, EastWest Opus
+  // ignores script parameters such as TRUE LEGATO and renders legato patches
+  // polyphonically.
+  measure::OfflineRenderer::pumpMessageLoopIfOnMessageThread(
+      kPluginStateSettleMs);
+
   // Persist a patch.yaml + binary state snapshot if the patch was loaded via
   // vstpreset / kontakt_nki_dnd / opus_oib so opening this project in the
   // Standalone GUI restores the exact loaded instrument immediately.
@@ -3482,6 +3530,61 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         if (const auto cit = existingCc1ByKey.find(artKey);
             cit != existingCc1ByKey.end())
           cc1ZoneProfiles.push_back(cit->second);
+      }
+
+      // Single-render held-note polyphony check for Legato articulations:
+      // detects polyphonic sustains misclassified as `type: legato` where Note 1
+      // stays sustained alongside Note 2 instead of being cut off.
+      if (artDoLegatoHold && rangeFound &&
+          art.type == schemas::ArticulationType::Legato) {
+        measure::RangeProber::Options popts;
+        popts.sampleRate = sampleRate;
+        popts.blockSize = std::max(64, blockSize);
+        popts.excludedNotes = keyswitchNotes;
+        const auto polyWavFile =
+            runDir.getChildFile("polyphonic_legato_" + artKey + ".wav");
+        popts.polyphonyDumpWavFile = polyWavFile;
+        const auto poly = measure::RangeProber::probeLegatoPolyphony(
+            manager, restore.pluginId, art, popts);
+        const auto polyFile = runDir.getChildFile("polyphonic_legato.yaml");
+        YAML::Node polyMap(YAML::NodeType::Map);
+        if (polyFile.existsAsFile()) {
+          try {
+            const auto loaded = io::YamlIO::load(polyFile);
+            if (loaded && loaded.IsMap())
+              polyMap = loaded;
+          } catch (...) {
+          }
+        }
+        if (poly.probed && poly.isPolyphonic) {
+          const int retPct = static_cast<int>(
+              std::lround(100.0 * static_cast<double>(poly.note1Retention)));
+          const int n2Pct = static_cast<int>(
+              std::lround(100.0 * static_cast<double>(poly.note2Ratio)));
+          const std::string msg =
+              "Polyphonic patch classified as legato (Note 1 stayed at " +
+              std::to_string(retPct) +
+              "% while Note 2 played) — switch type to sustain";
+          out << "  ERROR: " << msg << " [n1=" << poly.note1
+              << "->n2=" << poly.note2 << ", n2=" << n2Pct << "%, wav="
+              << polyWavFile.getFullPathName().toStdString() << "]\n";
+          out.flush();
+          polyMap[artKey] = msg;
+          try {
+            io::YamlIO::saveAtomic(polyFile, polyMap);
+          } catch (...) {
+          }
+        } else if (poly.probed) {
+          if (polyWavFile.existsAsFile())
+            polyWavFile.deleteFile();
+          if (polyMap[artKey]) {
+            polyMap.remove(artKey);
+            try {
+              io::YamlIO::saveAtomic(polyFile, polyMap);
+            } catch (...) {
+            }
+          }
+        }
       }
 
       // Adaptive note-2 hold duration for Legato: probe one worst-case
@@ -4627,6 +4730,8 @@ int runProbeVelocity(const CliArgs &args, std::ostream &out,
         << restore.errorMessage.toStdString() << "\n";
     return 1;
   }
+  measure::OfflineRenderer::pumpMessageLoopIfOnMessageThread(
+      kPluginStateSettleMs);
 
   std::vector<std::pair<juce::File, schemas::Articulation>> loadedArts;
   std::set<int> keyswitchNotes;

@@ -21,6 +21,7 @@
 #include <juce_events/juce_events.h>
 
 #include "CliRunner.h"
+#include "../audio_plugin/measure/OfflineRenderer.h"
 
 int main (int argc, char** argv)
 {
@@ -33,6 +34,12 @@ int main (int argc, char** argv)
     // initialisation so plugins and MessageManager singletons initialise and
     // tear down cleanly without leak assertions.
     const juce::ScopedJuceInitialiser_GUI juceInit;
+
+    // The CLI renders on the message thread without ever running a dispatch
+    // loop; pump it briefly before each offline render so plugins that apply
+    // state asynchronously (e.g. EastWest Opus script parameters such as
+    // TRUE LEGATO) behave the same as in the GUI.
+    vstdelayest::measure::OfflineRenderer::setPumpMessageLoopBeforeRenders (true);
 
     std::vector<std::string> args;
     if (argc > 1)

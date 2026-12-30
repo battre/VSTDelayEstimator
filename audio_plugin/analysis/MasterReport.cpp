@@ -1669,6 +1669,10 @@ void evaluateMasterReport (MasterReportData&       data,
 
             auto classifyDetectorWarningSeverity = [&] (const std::string& w) -> std::string
             {
+                // 0. Misclassified polyphonic legato patch is an ERROR.
+                if (w.rfind ("Polyphonic patch classified as legato", 0) == 0)
+                    return "error";
+
                 // 1. Outlier count ("N outlier filtered" / "N outliers filtered"):
                 //    downgrade to "info" (FYI) when < 10% of measured cells.
                 if (w.find ("outlier filtered") != std::string::npos

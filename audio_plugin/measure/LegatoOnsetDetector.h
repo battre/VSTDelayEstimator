@@ -232,4 +232,24 @@ struct LegatoTraceFrame
     int                               sampleRate,
     const LegatoOnsetDetectorConfig&  cfg);
 
+/** Result of `analyzeHeldNotePolyphony`: detects whether a patch classified as
+ *  `type: legato` is actually polyphonic (Note 1 stays sustained at full volume
+ *  500–750 ms after Note 2 begins while MIDI Note 1 is held continuously). */
+struct HeldNotePolyphonyResult
+{
+    bool  audible        { false };
+    bool  isPolyphonic   { false };
+    float note1Retention { 0.0f };  ///< RMS amplitude ratio e1_held / e1_pre
+    float note2Ratio     { 0.0f };  ///< RMS amplitude ratio e2_held / e1_pre
+    float note2RiseRatio { 0.0f };  ///< RMS amplitude ratio e2_held / e2_pre
+};
+
+[[nodiscard]] HeldNotePolyphonyResult analyzeHeldNotePolyphony (
+    const juce::AudioBuffer<float>& buf,
+    int                             note1,
+    int                             note2,
+    int                             note1OnSample,
+    int                             note2OnSample,
+    int                             sampleRate);
+
 }  // namespace vstdelayest::measure

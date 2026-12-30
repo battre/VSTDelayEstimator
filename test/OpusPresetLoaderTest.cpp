@@ -228,3 +228,25 @@ TEST (OpusPresetLoader, BatchPlanRoundTripsOpusOibLoaderAndDisableReverb)
     EXPECT_EQ (roundTripped.instruments[0].loader, BatchLoaderType::OpusOib);
     EXPECT_FALSE (roundTripped.instruments[0].disableReverb);
 }
+
+TEST (OpusPresetLoader, NormalizesNonChannel1MidiChannelToChannel1)
+{
+    using namespace vstdelayest::hosting;
+
+    const auto oib = makeSyntheticOib (
+        R"({"class":"Instrument","name":"BS KS Master AC","midiChannel":5,"active":true})");
+
+    VstPresetData preset;
+    std::string   err;
+    ASSERT_TRUE (parseOpusOibBytes (oib.data(), oib.size(), preset, err)) << err;
+    ASSERT_GT (preset.componentState.size(), 20u);
+
+    juce::MemoryInputStream  gzIn (preset.componentState.data() + 20,
+                                   preset.componentState.size() - 20,
+                                   false);
+    juce::GZIPDecompressorInputStream decomp (&gzIn, false,
+                                              juce::GZIPDecompressorInputStream::gzipFormat);
+    const std::string perfJson = decomp.readEntireStreamAsString().toStdString();
+    EXPECT_NE (perfJson.find (R"("midiChannel":1)"), std::string::npos);
+    EXPECT_EQ (perfJson.find (R"("midiChannel":5)"), std::string::npos);
+}

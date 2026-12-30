@@ -2754,3 +2754,135 @@ TEST (LegatoBenchmark, EvaluateManualAnnotations)
         std::cout << "\n";
     }
 }
+
+TEST (LegatoOnsetDetector, HeldNotePolyphonyDetectsPolyphonicSustainAndRejectsMonophonicLegato)
+{
+    using namespace vstdelayest::measure;
+
+    constexpr int sr        = 48'000;
+    constexpr int n1        = 60;  // C4
+    constexpr int n2        = 66;  // F#4 (tritone)
+    const double  f1        = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double  f2        = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+    const int     n1On      = (sr * 100) / 1'000;
+    const int     n2On      = n1On + (sr * 400) / 1'000;
+    const int     total     = n1On + (sr * 1'350) / 1'000;
+    const double  d1        = 2.0 * juce::MathConstants<double>::pi * f1 / sr;
+    const double  d2        = 2.0 * juce::MathConstants<double>::pi * f2 / sr;
+
+    // 1. Polyphonic sustain: Note 1 stays at full volume while Note 2 plays.
+    {
+        juce::AudioBuffer<float> buf (1, total);
+        buf.clear();
+        auto* x = buf.getWritePointer (0);
+        double ph1 = 0.0, ph2 = 0.0;
+        for (int i = n1On; i < total; ++i)
+        {
+            const float s1 = 0.4f * (std::sin (static_cast<float> (ph1)) + 0.4f * std::sin (2.0f * static_cast<float> (ph1)));
+            const float s2 = (i >= n2On)
+                ? 0.4f * (std::sin (static_cast<float> (ph2)) + 0.4f * std::sin (2.0f * static_cast<float> (ph2)))
+                : 0.0f;
+            x[i] = s1 + s2;
+            ph1 += d1;
+            ph2 += d2;
+        }
+        const auto res = analyzeHeldNotePolyphony (buf, n1, n2, n1On, n2On, sr);
+        EXPECT_TRUE (res.audible);
+        EXPECT_TRUE (res.isPolyphonic);
+        EXPECT_GT (res.note1Retention, 0.85f);
+        EXPECT_GT (res.note2Ratio, 0.70f);
+    }
+
+    // 2. Monophonic legato (with slow 300 ms crossfade / decay): Note 1 fades
+    //    out after Note 2 begins, so 500–750 ms later Note 1 is gone.
+    {
+        juce::AudioBuffer<float> buf (1, total);
+        buf.clear();
+        auto* x = buf.getWritePointer (0);
+        const int xfadeLen = (sr * 300) / 1'000;
+        double ph1 = 0.0, ph2 = 0.0;
+        for (int i = n1On; i < total; ++i)
+        {
+            float e1 = 0.4f;
+            float e2 = 0.0f;
+            if (i >= n2On)
+            {
+                const float u = std::min (1.0f, static_cast<float> (i - n2On) / static_cast<float> (xfadeLen));
+                e1 = 0.4f * (1.0f - u);
+                e2 = 0.4f * u;
+            }
+            x[i] = e1 * (std::sin (static_cast<float> (ph1)) + 0.4f * std::sin (2.0f * static_cast<float> (ph1)))
+                 + e2 * (std::sin (static_cast<float> (ph2)) + 0.4f * std::sin (2.0f * static_cast<float> (ph2)));
+            ph1 += d1;
+            ph2 += d2;
+        }
+        const auto res = analyzeHeldNotePolyphony (buf, n1, n2, n1On, n2On, sr);
+        EXPECT_TRUE (res.audible);
+        EXPECT_FALSE (res.isPolyphonic);
+        EXPECT_LT (res.note1Retention, 0.15f);
+    }
+
+    // 3. Slow-attack (550 ms) monophonic legato with 900 ms hold and a much
+    //    louder Note 2 leaving small bleed into Note 1's bins: must NOT flag.
+    {
+        const int slowN2On  = n1On + (sr * 900) / 1'000;
+        const int slowTotal = slowN2On + (sr * 950) / 1'000;
+        const int attackLen = (sr * 550) / 1'000;
+        const int xfadeLen  = (sr * 250) / 1'000;
+        juce::AudioBuffer<float> buf (1, slowTotal);
+        buf.clear();
+        auto* x = buf.getWritePointer (0);
+        double ph1 = 0.0, ph2 = 0.0;
+        for (int i = n1On; i < slowTotal; ++i)
+        {
+            const float atk = std::min (1.0f, static_cast<float> (i - n1On) / static_cast<float> (attackLen));
+            float e1 = 0.25f * atk;
+            float e2 = 0.0f;
+            if (i >= slowN2On)
+            {
+                const float u = std::min (1.0f, static_cast<float> (i - slowN2On) / static_cast<float> (xfadeLen));
+                e1 = 0.25f * (1.0f - 0.85f * u);  // 15% tail/bleed left over
+                e2 = 0.80f * u;                    // Note 2 much louder than Note 1
+            }
+            x[i] = e1 * (std::sin (static_cast<float> (ph1)) + 0.4f * std::sin (2.0f * static_cast<float> (ph1)))
+                 + e2 * (std::sin (static_cast<float> (ph2)) + 0.4f * std::sin (2.0f * static_cast<float> (ph2)));
+            ph1 += d1;
+            ph2 += d2;
+        }
+        const auto res = analyzeHeldNotePolyphony (buf, n1, n2, n1On, slowN2On, sr);
+        EXPECT_TRUE (res.audible);
+        EXPECT_FALSE (res.isPolyphonic);
+        EXPECT_LT (res.note1Retention, 0.25f);
+    }
+
+    // 4. Slow exponential release tail (monophonic legato whose Note 1 takes
+    //    ~1 s to fade out in a wet hall): still ~65 % at +625 ms, but decays
+    //    clearly by +1,175 ms -> must NOT flag as polyphonic.
+    {
+        const int slowN2On  = n1On + (sr * 900) / 1'000;
+        const int slowTotal = slowN2On + (sr * 1'450) / 1'000;
+        juce::AudioBuffer<float> buf (1, slowTotal);
+        buf.clear();
+        auto* x = buf.getWritePointer (0);
+        double ph1 = 0.0, ph2 = 0.0;
+        for (int i = n1On; i < slowTotal; ++i)
+        {
+            float e1 = 0.4f;
+            float e2 = 0.0f;
+            if (i >= slowN2On)
+            {
+                const float dtSec = static_cast<float> (i - slowN2On) / static_cast<float> (sr);
+                // ~70% at 0.625 s, ~38% at 1.175 s (decaying release/reverb tail)
+                e1 = 0.4f * std::exp (-dtSec / 1.1f);
+                e2 = 0.4f * std::min (1.0f, dtSec / 0.15f);
+            }
+            x[i] = e1 * (std::sin (static_cast<float> (ph1)) + 0.4f * std::sin (2.0f * static_cast<float> (ph1)))
+                 + e2 * (std::sin (static_cast<float> (ph2)) + 0.4f * std::sin (2.0f * static_cast<float> (ph2)));
+            ph1 += d1;
+            ph2 += d2;
+        }
+        const auto res = analyzeHeldNotePolyphony (buf, n1, n2, n1On, slowN2On, sr);
+        EXPECT_TRUE (res.audible);
+        EXPECT_FALSE (res.isPolyphonic);
+    }
+}

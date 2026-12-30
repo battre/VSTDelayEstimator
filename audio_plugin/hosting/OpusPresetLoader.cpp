@@ -219,6 +219,16 @@ std::string extractTopLevelStringField (const std::string& json, const char* key
     return {};
 }
 
+/** Force top-level `"midiChannel"` to 1 so `.oib` presets exported from
+ *  multi-channel Opus slots (e.g. Babylon Waves Art Conductor presets saved
+ *  with `"midiChannel": 5`) respond to Channel 1 MIDI during measurement. */
+void normalizeMidiChannelInInstrumentJson (std::string& instrumentJson)
+{
+    std::size_t vs = 0, ve = 0;
+    if (findTopLevelValueSpan (instrumentJson, "midiChannel", vs, ve) && ve > vs)
+        instrumentJson.replace (vs, ve - vs, "1");
+}
+
 /** Disable reverb FX channels, reverb insert processors, and reverb sends
  *  inside the top-level `"mixer"` object of an Opus Instrument JSON string.
  *  Leaves the rest of the multi-megabyte JSON untouched byte-for-byte. */
@@ -408,8 +418,12 @@ bool parseOpusOibBytes (const void*           data,
     }
 
     int reverbDisabled = 0;
-    if (options.disableReverb && cls == "Instrument")
-        reverbDisabled = disableReverbInInstrumentJson (instrumentJson);
+    if (cls == "Instrument")
+    {
+        normalizeMidiChannelInInstrumentJson (instrumentJson);
+        if (options.disableReverb)
+            reverbDisabled = disableReverbInInstrumentJson (instrumentJson);
+    }
 
     if (infoOut != nullptr)
     {
@@ -427,7 +441,7 @@ bool parseOpusOibBytes (const void*           data,
     {
         static constexpr const char* kPrefix =
             "{\"class\":\"Performance\",\"name\":\"\",\"active\":true,\"userLock\":false,"
-            "\"locator\":\"\",\"tempo\":1.0,\"tsNumerator\":4,\"tsDenominator\":0,"
+            "\"locator\":\"\",\"tempo\":120.0,\"tsNumerator\":4,\"tsDenominator\":1,"
             "\"zones\":[{\"class\":\"InstrumentZone\",\"keyMin\":0,\"keyMax\":127,"
             "\"velMin\":1,\"velMax\":127,\"octave\":0,\"groupIndex\":0,\"instrument\":";
         static constexpr const char* kSuffix =

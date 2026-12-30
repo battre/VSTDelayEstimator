@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <set>
 
+#include <juce_core/juce_core.h>
+
 #include "../hosting/HostedPluginManager.h"
 #include "../schemas/Articulation.h"
 
@@ -46,6 +48,10 @@ struct Options
 
     /** Optional cancellation flag polled between renders. */
     std::atomic<bool>* cancelFlag { nullptr };
+
+    /** Optional WAV path to dump the held-note polyphony probe audio when
+     *  polyphony is detected (useful for manual listening/inspection). */
+    juce::File polyphonyDumpWavFile;
 };
 
 struct Result
@@ -66,5 +72,27 @@ struct Result
                             std::uint32_t                  pluginId,
                             const schemas::Articulation&   art,
                             const Options&                 opts = {});
+
+struct PolyphonyProbeResult
+{
+    bool  probed         { false };
+    bool  isPolyphonic   { false };
+    int   note1          { 0 };
+    int   note2          { 0 };
+    float note1Retention { 0.0f };
+    float note2Ratio     { 0.0f };
+};
+
+/** Single-render held-note polyphony check for `type: legato` articulations.
+ *  Holds Note 1 continuously for 2,300 ms while triggering Note 2 (a tritone
+ *  away) at +900 ms; if Note 1 remains sustained and non-decaying at >= 55 %
+ *  amplitude in the late window (+1,050..+1,300 ms after Note 2 begins) while
+ *  Note 2 is also sounding, the patch is polyphonic (not monophonic legato)
+ *  and should be classified as `type: sustain`. */
+[[nodiscard]] PolyphonyProbeResult probeLegatoPolyphony (
+    hosting::HostedPluginManager& manager,
+    std::uint32_t                 pluginId,
+    const schemas::Articulation&  art,
+    const Options&                opts = {});
 
 }  // namespace vstdelayest::measure::RangeProber

@@ -1863,4 +1863,140 @@ computeHarmonicEnergyBalance(const juce::AudioBuffer<float> &buf, int note1,
   return out;
 }
 
+HeldNotePolyphonyResult analyzeHeldNotePolyphony(
+    const juce::AudioBuffer<float> &buf, int note1, int note2,
+    int note1OnSample, int note2OnSample, int sampleRate) {
+  HeldNotePolyphonyResult res;
+  if (sampleRate <= 0 || note1 == note2 || note2OnSample <= note1OnSample)
+    return res;
+
+  const auto mono = foldToMono(buf);
+  const int n = mono.getNumSamples();
+  constexpr int kFftSize = 2048;
+  constexpr int kHopSize = 256;
+  if (n < kFftSize || note2OnSample + (sampleRate * 650) / 1000 > n)
+    return res;
+
+  const int order = static_cast<int>(std::round(std::log2(kFftSize)));
+  const double f1 = analysis::ArrivalDetector::midiNoteToHz(note1);
+  const double f2 = analysis::ArrivalDetector::midiNoteToHz(note2);
+
+  bool ov1 = false;
+  bool ov2 = false;
+  auto bins1 =
+      collectHarmonicBins(f1, f2, 5, 50.0f, kFftSize, sampleRate, ov1);
+  auto bins2 =
+      collectHarmonicBins(f2, f1, 5, 50.0f, kFftSize, sampleRate, ov2);
+  if (bins1.empty() || bins2.empty())
+    return res;
+
+  const float *x = mono.getReadPointer(0);
+  const int peakStart = std::max(0, note1OnSample);
+  float peakAmp = 0.0f;
+  for (int i = peakStart; i < n; ++i)
+    peakAmp = std::max(peakAmp, std::abs(x[i]));
+  if (peakAmp < 1.0e-5f)
+    return res;
+  const float invPeak = 1.0f / peakAmp;
+
+  juce::dsp::FFT fft(order);
+  const auto window = makeHannWindow(kFftSize);
+  std::vector<float> work(static_cast<std::size_t>(kFftSize) * 2u, 0.0f);
+
+  const int preStart =
+      std::max(note1OnSample + (sampleRate * 180) / 1000,
+               note2OnSample - (sampleRate * 300) / 1000);
+  const int preEnd = note2OnSample - (sampleRate * 30) / 1000;
+  const int earlyStart = note2OnSample + (sampleRate * 500) / 1000;
+  const int earlyEnd =
+      std::min(n, note2OnSample + (sampleRate * 750) / 1000);
+  const bool hasLateWindow =
+      (n >= note2OnSample + (sampleRate * 1'250) / 1000);
+  const int lateStart = note2OnSample + (sampleRate * 1'050) / 1000;
+  const int lateEnd =
+      std::min(n, note2OnSample + (sampleRate * 1'300) / 1000);
+  const int scanEnd = hasLateWindow ? lateEnd : earlyEnd;
+  if (preEnd <= preStart || earlyEnd <= earlyStart)
+    return res;
+
+  std::vector<float> e1PreVals, e2PreVals;
+  std::vector<float> e1EarlyVals, e2EarlyVals;
+  std::vector<float> e1LateVals, e2LateVals;
+  for (int start = std::max(0, preStart - kFftSize / 2);
+       start + kFftSize <= n; start += kHopSize) {
+    const int centre = start + kFftSize / 2;
+    const bool inPre = (centre >= preStart && centre <= preEnd);
+    const bool inEarly = (centre >= earlyStart && centre <= earlyEnd);
+    const bool inLate =
+        hasLateWindow && (centre >= lateStart && centre <= lateEnd);
+    if (!inPre && !inEarly && !inLate) {
+      if (centre > scanEnd)
+        break;
+      continue;
+    }
+
+    for (int i = 0; i < kFftSize; ++i)
+      work[static_cast<std::size_t>(i)] =
+          x[start + i] * invPeak * window[static_cast<std::size_t>(i)];
+    std::fill(work.begin() + kFftSize, work.end(), 0.0f);
+    fft.performRealOnlyForwardTransform(work.data());
+
+    float p1 = 0.0f;
+    for (int k : bins1) {
+      const float m = computeBinMagnitude(work, k);
+      p1 += m * m;
+    }
+    float p2 = 0.0f;
+    for (int k : bins2) {
+      const float m = computeBinMagnitude(work, k);
+      p2 += m * m;
+    }
+    const float a1 = std::sqrt(p1);
+    const float a2 = std::sqrt(p2);
+    if (inPre) {
+      e1PreVals.push_back(a1);
+      e2PreVals.push_back(a2);
+    } else if (inEarly) {
+      e1EarlyVals.push_back(a1);
+      e2EarlyVals.push_back(a2);
+    } else {
+      e1LateVals.push_back(a1);
+      e2LateVals.push_back(a2);
+    }
+  }
+
+  const auto &e1EvalVals =
+      (hasLateWindow && !e1LateVals.empty()) ? e1LateVals : e1EarlyVals;
+  const auto &e2EvalVals =
+      (hasLateWindow && !e2LateVals.empty()) ? e2LateVals : e2EarlyVals;
+  if (e1PreVals.empty() || e1EvalVals.empty())
+    return res;
+
+  const float e1Pre = legatoPercentileValue(e1PreVals, 50);
+  const float e2Pre = legatoPercentileValue(e2PreVals, 50);
+  const float e1Held = legatoPercentileValue(e1EvalVals, 50);
+  const float e2Held = legatoPercentileValue(e2EvalVals, 50);
+  if (e1Pre < 1.0e-4f)
+    return res;
+
+  bool nonDecaying = true;
+  if (hasLateWindow && !e1EarlyVals.empty() && !e1LateVals.empty()) {
+    const float e1Early = legatoPercentileValue(e1EarlyVals, 50);
+    // A true polyphonic sustain stays flat or swells between +625 ms and
+    // +1,175 ms, whereas a slow monophonic release/reverb tail decays.
+    nonDecaying = (e1Held >= 0.70f * e1Early);
+  }
+
+  res.audible = true;
+  res.note1Retention = e1Held / e1Pre;
+  res.note2Ratio = e2Held / e1Pre;
+  res.note2RiseRatio = e2Held / std::max(e2Pre, 1.0e-5f);
+  const float note1ToNote2 = e1Held / std::max(e2Held, 1.0e-5f);
+  res.isPolyphonic = (res.note1Retention >= 0.55f) &&
+                     (res.note2Ratio >= 0.25f) &&
+                     (res.note2RiseRatio >= 3.0f) &&
+                     (note1ToNote2 >= 0.30f) && nonDecaying;
+  return res;
+}
+
 } // namespace vstdelayest::measure
