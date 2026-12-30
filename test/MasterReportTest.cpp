@@ -855,4 +855,83 @@ TEST (MasterReportHtml, RendersSuggestionsColumnAndTriageFlags)
     EXPECT_TRUE (html.contains ("distinct_velocity_zone"));
 }
 
+TEST (MasterReportLoaders, UsesPooledHeadlineValuesAndOmitsMainBadge)
+{
+    ScopedTempDir tmp ("vstdelay_master_pooled");
+
+    const auto projDir = tmp.dir.getChildFile ("csb_solo_horn");
+    projDir.createDirectory();
+
+    InstrumentSummary sum;
+    sum.id         = "csb_solo_horn";
+    sum.library    = "Cinematic Studio Brass";
+    sum.instrument = "CSB Solo Horn";
+    sum.status     = BatchItemStatus::Done;
+
+    ArticulationSummary leg;
+    leg.name                    = "Legato";
+    leg.type                    = ArticulationType::Legato;
+    leg.typeLabel               = "Legato Transition";
+    leg.detector                = "targeted_spectral_flux";
+    // Primary-zone values stored in summary.yaml for report.html / recommendation
+    leg.medianMs                = 127.0;
+    leg.recommendedTrackDelayMs = -127;
+    leg.ciLowMs                 = 121.0;
+    leg.ciHighMs                = 132.0;
+    // Aggregated (pooled) values used by master_report.html
+    leg.pooledMedianMs          = 168.0;
+    leg.pooledTrackDelayMs      = -168;
+    leg.pooledCiLowMs           = 152.0;
+    leg.pooledCiHighMs          = 186.0;
+    leg.headlineBasis           = "velocity_zone";
+    leg.iqrMs                   = 80.0;
+    leg.velocityTiered          = true;
+    leg.withinVelocityIqrMs     = 20.0;
+    leg.nValid                  = 288;
+    leg.nTotal                  = 288;
+    leg.warnings                = {
+        "Headline uses velocity zone 65\xe2\x80\x93" "127 (v96); zone(s) v1\xe2\x80\x93" "64 behave like a different transition type and are excluded"
+    };
+    leg.velocityLayers = {
+        VelocityLayerSummary { 32, 1,  64, -207, 207.0, 201.0, 217.0, 24.0, 144, "distinct", false },
+        VelocityLayerSummary { 96, 65, 127, -127, 127.0, 121.0, 132.0, 16.0, 144, "none",     true  }
+    };
+    sum.articulations.push_back (leg);
+
+    const std::string yaml = instrumentSummaryToYaml (sum);
+    EXPECT_NE (yaml.find ("pooled_ci_low_ms:"), std::string::npos);
+    EXPECT_NE (yaml.find ("pooled_ci_high_ms:"), std::string::npos);
+    EXPECT_EQ (instrumentSummaryFromYaml (yaml), sum);
+
+    saveInstrumentSummary (projDir.getChildFile ("latest_summary.yaml"), sum);
+
+    BatchPlan plan;
+    plan.name = "CSB Batch";
+    BatchInstrument bi;
+    bi.id         = "csb_solo_horn";
+    bi.library    = "Cinematic Studio Brass";
+    bi.instrument = "CSB Solo Horn";
+    bi.projectDir = "csb_solo_horn";
+    bi.status     = BatchItemStatus::Done;
+    plan.instruments.push_back (bi);
+    const auto planFile = tmp.dir.getChildFile ("batch_plan.yaml");
+    saveBatchPlan (planFile, plan);
+
+    const MasterReportData data = loadMasterReportFromBatchPlan (planFile);
+    ASSERT_EQ (data.instruments.size(), 1u);
+    ASSERT_EQ (data.instruments[0].articulations.size(), 1u);
+    const auto& row = data.instruments[0].articulations[0];
+    EXPECT_DOUBLE_EQ (row.medianMs, 168.0);
+    EXPECT_EQ        (row.recommendedTrackDelayMs, -168);
+    EXPECT_DOUBLE_EQ (row.ciLowMs, 152.0);
+    EXPECT_DOUBLE_EQ (row.ciHighMs, 186.0);
+    // Primary-zone headline note is suppressed on master_report.html
+    EXPECT_TRUE (row.warnings.empty());
+
+    const juce::String html = generateMasterReportHtml (data);
+    EXPECT_FALSE (html.contains ("vel-tag-main"));
+    EXPECT_TRUE  (html.contains ("\"recommendedTrackDelayMs\":-168"));
+    EXPECT_TRUE  (html.contains ("\"medianMs\":168"));
+}
+
 }  // namespace

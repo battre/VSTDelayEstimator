@@ -985,6 +985,12 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       auto art = io::YamlIO::load(f).as<schemas::Articulation>();
       if (art.name.empty())
         art.name = f.getFileNameWithoutExtension().toStdString();
+      if (batchInst != nullptr &&
+          !schemas::matchesArticulationFilters(art.name,
+                                               batchInst->articulationInclude,
+                                               batchInst->articulationExclude)) {
+        continue;
+      }
       const auto key = measure::sanitiseArticulationKey(art.name);
       if (byKey.find(key) == byKey.end())
         orderedKeys.push_back(key);
@@ -1107,6 +1113,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
   // CC1-dependent summary layers carry their detected MIDI [min, max] bounds.
   std::unordered_map<std::string, std::vector<measure::Cc1ZoneBand>>
       cc1ZonesByKey;
+  std::unordered_map<std::string, std::vector<measure::Cc1ZoneBand>>
+      attackCc1ZonesByKey;
   {
     auto czFile = runDir.getChildFile("cc1_zones.yaml");
     if (!czFile.existsAsFile())
@@ -1115,6 +1123,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       for (const auto &prof : measure::loadCc1ZonesFile(czFile)) {
         if (prof.zones.size() >= 2)
           cc1ZonesByKey[prof.articulationKey] = prof.zones;
+        if (prof.attackZones.size() >= 2)
+          attackCc1ZonesByKey[prof.articulationKey] = prof.attackZones;
       }
     }
   }
@@ -1122,18 +1132,11 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
   auto buildCc1Layers =
       [&](const std::string &artKey,
           const std::vector<analysis::ArticulationSample> &samps,
-          const analysis::ArticulationAggregate &agg)
+          const analysis::ArticulationAggregate &agg,
+          bool isLegatoAttack = false)
       -> std::vector<schemas::Cc1LayerSummary> {
     std::vector<schemas::Cc1LayerSummary> layers;
-    bool hasCc1Spread = (cc1ZonesByKey.count(artKey) > 0);
-    if (!hasCc1Spread) {
-      for (const auto &w : agg.axisSpreadWarnings)
-        if (w.axis == "cc1") {
-          hasCc1Spread = true;
-          break;
-        }
-    }
-    if (!hasCc1Spread)
+    if (!agg.hasDistinctCc1)
       return layers;
 
     std::map<int, std::vector<analysis::ArticulationSample>> byCc1;
@@ -1144,22 +1147,52 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
     if (byCc1.size() < 2)
       return layers;
 
-    const auto zIt = cc1ZonesByKey.find(artKey);
+    const auto &zMap = isLegatoAttack ? attackCc1ZonesByKey : cc1ZonesByKey;
+    const auto zIt = zMap.find(artKey);
+
+    // When probed CC1 zones exist, emit ONE merged layer per zone so multiple
+    // measured CC1 values falling inside the same zone never produce duplicate
+    // range rows.
+    if (zIt != zMap.end() && zIt->second.size() >= 2) {
+      layers.reserve(zIt->second.size());
+      for (const auto &band : zIt->second) {
+        std::vector<int> matchedCc1s;
+        std::vector<analysis::ArticulationSample> zoneSamples;
+        for (const auto &[ccVal, group] : byCc1) {
+          if (ccVal >= band.minCc1 && ccVal <= band.maxCc1) {
+            matchedCc1s.push_back(ccVal);
+            zoneSamples.insert(zoneSamples.end(), group.begin(), group.end());
+          }
+        }
+        if (zoneSamples.empty())
+          continue;
+        const auto subAgg = analysis::aggregateArticulationSamples(zoneSamples);
+        if (subAgg.totalN <= 0)
+          continue;
+        schemas::Cc1LayerSummary cl;
+        cl.cc1 = matchedCc1s[matchedCc1s.size() / 2];
+        cl.minCc1 = band.minCc1;
+        cl.maxCc1 = band.maxCc1;
+        cl.recommendedTrackDelayMs =
+            -static_cast<int>(std::lround(subAgg.overallMedianMs));
+        cl.medianMs = subAgg.overallMedianMs;
+        cl.ciLowMs = subAgg.overallCi95LowMs;
+        cl.ciHighMs = subAgg.overallCi95HighMs;
+        cl.iqrMs = subAgg.overallIqrMs();
+        cl.nValid = subAgg.totalN;
+        layers.push_back(cl);
+      }
+      if (layers.size() >= 2)
+        return layers;
+      layers.clear();
+    }
+
     for (const auto &[ccVal, group] : byCc1) {
       const auto subAgg = analysis::aggregateArticulationSamples(group);
       if (subAgg.totalN <= 0)
         continue;
       schemas::Cc1LayerSummary cl;
       cl.cc1 = ccVal;
-      if (zIt != cc1ZonesByKey.end()) {
-        for (const auto &band : zIt->second) {
-          if (ccVal >= band.minCc1 && ccVal <= band.maxCc1) {
-            cl.minCc1 = band.minCc1;
-            cl.maxCc1 = band.maxCc1;
-            break;
-          }
-        }
-      }
       cl.recommendedTrackDelayMs =
           -static_cast<int>(std::lround(subAgg.overallMedianMs));
       cl.medianMs = subAgg.overallMedianMs;
@@ -1173,6 +1206,7 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
   };
 
   auto buildVelocityLayers = [&](const std::string &artKey,
+                                 const std::vector<analysis::ArticulationSample> &samps,
                                  const analysis::ArticulationAggregate &agg,
                                  const analysis::Recommendation &rec,
                                  bool isLegatoAttack = false)
@@ -1186,22 +1220,86 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
             ? attackZonesByKey
             : zonesByKey;
     const auto zIt = zMap.find(artKey);
+
+    // When probed velocity zones exist, emit ONE merged layer per zone so
+    // multiple measured velocities falling in the same zone (e.g. a Legato
+    // Transition with 2 zones measured at the 4 velocities required by its
+    // 4-zone Legato Attack) never produce duplicate range rows.
+    if (zIt != zMap.end() && zIt->second.size() >= 2) {
+      layers.reserve(zIt->second.size());
+      for (const auto &band : zIt->second) {
+        std::vector<const analysis::VelocityBucket *> matchedBuckets;
+        for (const auto &vb : agg.perVelocity) {
+          if (vb.n > 0 && vb.velocity >= band.minVelocity &&
+              vb.velocity <= band.maxVelocity)
+            matchedBuckets.push_back(&vb);
+        }
+        if (matchedBuckets.empty())
+          continue;
+
+        schemas::VelocityLayerSummary vl;
+        vl.minVelocity = band.minVelocity;
+        vl.maxVelocity = band.maxVelocity;
+
+        if (matchedBuckets.size() == 1) {
+          const auto &vb = *matchedBuckets.front();
+          vl.velocity = vb.velocity;
+          const auto dit =
+              rec.recommendedTrackDelayMsByVelocity.find(vb.velocity);
+          vl.recommendedTrackDelayMs =
+              (dit != rec.recommendedTrackDelayMsByVelocity.end())
+                  ? dit->second
+                  : -static_cast<int>(std::lround(vb.medianMs));
+          vl.medianMs = vb.medianMs;
+          vl.ciLowMs = vb.ci95LowMs;
+          vl.ciHighMs = vb.ci95HighMs;
+          vl.iqrMs = vb.iqrMs();
+          vl.nValid = vb.n;
+        } else {
+          std::vector<analysis::ArticulationSample> zoneSamples;
+          for (const auto &s : samps) {
+            if (s.velocity >= band.minVelocity &&
+                s.velocity <= band.maxVelocity)
+              zoneSamples.push_back(s);
+          }
+          if (zoneSamples.empty())
+            continue;
+          const auto subAgg =
+              analysis::aggregateArticulationSamples(zoneSamples);
+          vl.velocity = matchedBuckets[matchedBuckets.size() / 2]->velocity;
+          vl.recommendedTrackDelayMs =
+              -static_cast<int>(std::lround(subAgg.overallMedianMs));
+          vl.medianMs = subAgg.overallMedianMs;
+          vl.ciLowMs = subAgg.overallCi95LowMs;
+          vl.ciHighMs = subAgg.overallCi95HighMs;
+          vl.iqrMs = subAgg.overallIqrMs();
+          vl.nValid = subAgg.totalN;
+        }
+
+        for (const auto &zc : agg.zoneComparisons) {
+          if ((zc.minVelocity == band.minVelocity &&
+               zc.maxVelocity == band.maxVelocity) ||
+              (zc.velocity >= band.minVelocity &&
+               zc.velocity <= band.maxVelocity)) {
+            vl.velocity = zc.velocity;
+            vl.distinctness = analysis::toString(zc.distinctness);
+            vl.isPrimary = zc.isPrimary;
+            break;
+          }
+        }
+        layers.push_back(vl);
+      }
+      if (layers.size() < 2)
+        layers.clear();
+      return layers;
+    }
+
     layers.reserve(agg.perVelocity.size());
     for (const auto &vb : agg.perVelocity) {
       if (vb.n <= 0)
         continue;
       schemas::VelocityLayerSummary vl;
       vl.velocity = vb.velocity;
-      if (zIt != zMap.end()) {
-        for (const auto &band : zIt->second) {
-          if (vb.velocity >= band.minVelocity &&
-              vb.velocity <= band.maxVelocity) {
-            vl.minVelocity = band.minVelocity;
-            vl.maxVelocity = band.maxVelocity;
-            break;
-          }
-        }
-      }
       const auto dit = rec.recommendedTrackDelayMsByVelocity.find(vb.velocity);
       vl.recommendedTrackDelayMs =
           (dit != rec.recommendedTrackDelayMsByVelocity.end())
@@ -1213,9 +1311,7 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       vl.iqrMs = vb.iqrMs();
       vl.nValid = vb.n;
       for (const auto &zc : agg.zoneComparisons) {
-        if (zc.velocity == vb.velocity ||
-            (zc.minVelocity > 0 && zc.maxVelocity >= zc.minVelocity &&
-             vb.velocity >= zc.minVelocity && vb.velocity <= zc.maxVelocity)) {
+        if (zc.velocity == vb.velocity) {
           vl.distinctness = analysis::toString(zc.distinctness);
           vl.isPrimary = zc.isPrimary;
           break;
@@ -1248,6 +1344,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
          const analysis::Recommendation &rec) {
         dst.pooledMedianMs = agg.pooledMedianMs;
         dst.pooledTrackDelayMs = rec.pooledTrackDelayMs;
+        dst.pooledCiLowMs = agg.overallCi95LowMs;
+        dst.pooledCiHighMs = agg.overallCi95HighMs;
         dst.headlineBasis =
             (rec.headlineBasis == analysis::HeadlineBasis::PrimaryVelocityZone)
                 ? "velocity_zone"
@@ -1357,9 +1455,10 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
         atkSum.withinVelocityIqrMs = atkAgg.withinVelocityIqrMs;
         atkSum.velocityTrackDelaysMs = atkRec.recommendedTrackDelayMsByVelocity;
         if (atkAgg.velocityTiered)
-          atkSum.velocityLayers =
-              buildVelocityLayers(key, atkAgg, atkRec, /*isLegatoAttack*/ true);
-        atkSum.cc1Layers = buildCc1Layers(key, atkIt->second, atkAgg);
+          atkSum.velocityLayers = buildVelocityLayers(
+              key, atkIt->second, atkAgg, atkRec, /*isLegatoAttack*/ true);
+        atkSum.cc1Layers =
+            buildCc1Layers(key, atkIt->second, atkAgg, /*isLegatoAttack*/ true);
         atkSum.nValid = atkAgg.totalN;
         atkSum.warnings = atkRec.warnings;
         populateWpASummaryFields(atkSum, atkAgg, atkRec);
@@ -1428,9 +1527,8 @@ analyzeAndSummarizeRun(project::Project &project, const juce::File &runDir,
       as.velocityTiered = agg.velocityTiered;
       as.withinVelocityIqrMs = agg.withinVelocityIqrMs;
       as.velocityTrackDelaysMs = rec.recommendedTrackDelayMsByVelocity;
-      if (entry.art.type == schemas::ArticulationType::Legato ||
-          agg.velocityTiered)
-        as.velocityLayers = buildVelocityLayers(key, agg, rec);
+      if (agg.velocityTiered)
+        as.velocityLayers = buildVelocityLayers(key, it->second, agg, rec);
       as.cc1Layers = buildCc1Layers(key, it->second, agg);
       as.nValid = agg.totalN;
       as.warnings = rec.warnings;
@@ -1939,7 +2037,9 @@ SyncPruneStats pruneObsoleteCellsInRunDir(
     }
 
     if (mc.status == schemas::CellStatus::Done) {
-      if (!wavFile.existsAsFile()) {
+      const auto parsedMc = measure::parseCellId(mc.cellId);
+      const bool isWarmupCell = parsedMc.has_value() && parsedMc->warmup;
+      if (!isWarmupCell && !wavFile.existsAsFile()) {
         ++stats.missingAudioDropped;
         if (!dryRun && featFile.existsAsFile())
           featFile.deleteFile();
@@ -2348,7 +2448,13 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
             !effCc1.empty() && (effCc1.size() > 1 || isCc1Driven) &&
             std::none_of(effCc1.begin(), effCc1.end(),
                          [](int v) { return v < 0; });
-        need.cc1Zones = canCc1 && (args.reprobe || !hasCc1ZonesFile);
+        const auto cit = existingCc1ByKey.find(key);
+        const bool missingLegatoCc1Attack =
+            isLegato && cit != existingCc1ByKey.end() &&
+            cit->second.attackPoints.empty() && cit->second.attackZones.empty();
+        need.cc1Zones =
+            canCc1 &&
+            (args.reprobe || !hasCc1ZonesFile || missingLegatoCc1Attack);
       }
 
       need.legatoHold = !args.noProbe && args.reprobe &&
@@ -2617,7 +2723,8 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
               : resolveRelativePath(batchInst->snapshotPath, planDir);
       if (!hosting::loadKontaktNkiIntoPlugin(*instance, patchFile,
                                              kDefaultSettleTimeoutMs, nkiErr,
-                                             15000, snapshotFile)) {
+                                             15000, snapshotFile,
+                                             /*pumpAudioBlocks=*/true)) {
         manager.unloadPlugin(restore.pluginId);
         const std::string msg =
             "Failed to load Kontakt NKI via drag-and-drop: " + nkiErr;
@@ -2803,6 +2910,15 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                                  blockSize, out);
     }
 
+    const std::string instLabel =
+        (batchInst != nullptr && !batchInst->instrument.empty())
+            ? batchInst->instrument
+            : (!proj->data().name.empty()
+                   ? proj->data().name
+                   : projectDir.getFileName().toStdString());
+    const std::string runTag =
+        instLabel.empty() ? "[run-one] " : ("[run-one: " + instLabel + "] ");
+
     const int totalLoadedArts = static_cast<int>(loadedArts.size());
     int probeArtIdx = 0;
     for (auto &[artFile, art] : loadedArts) {
@@ -2826,7 +2942,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
 
       if (artDoRange || artDoRr || artDoDynamics || artDoVelZones ||
           artDoCc1Zones) {
-        out << "[run-one] Probing articulation " << probeArtIdx << "/"
+        out << runTag << "Probing articulation " << probeArtIdx << "/"
             << totalLoadedArts << " '" << art.name << "' ("
             << schemas::toString(art.type) << ")...\n";
         out.flush();
@@ -2839,7 +2955,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
       bool rangeFound = !artDoRange;
 
       if (artDoRange) {
-        out << "[run-one] Probing range for '" << art.name << "'...\n";
+        out << runTag << "Probing range for '" << art.name << "'...\n";
         measure::RangeProber::Options ropts;
         ropts.sampleRate = sampleRate;
         ropts.blockSize = std::max(64, blockSize);
@@ -2918,7 +3034,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
       }
 
       if (artDoRr && rangeFound) {
-        out << "[run-one] Probing round-robins for '" << art.name << "'...\n";
+        out << runTag << "Probing round-robins for '" << art.name << "'...\n";
         try {
           check::RoundRobinCheck::Options rrOpts;
           rrOpts.sampleRate = sampleRate;
@@ -2996,7 +3112,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                                               [](int v) { return v < 0; });
 
         if (canProbeVel || canProbeCc1) {
-          out << "[run-one] Probing dynamics sensitivity for '" << art.name
+          out << runTag << "Probing dynamics sensitivity for '" << art.name
               << "'...\n";
           measure::DynamicsProber::Options dopts;
           dopts.sampleRate = sampleRate;
@@ -3034,7 +3150,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                                   ? *art.velocitiesOverride
                                   : proj->data().measurementDefaults.velocities;
         if (effVels.size() > 1) {
-          out << "[run-one] Probing adaptive velocity dependence for '"
+          out << runTag << "Probing adaptive velocity dependence for '"
               << art.name << "'...\n";
           try {
             measure::VelocityZoneProber::AdaptiveOptions aopts;
@@ -3107,7 +3223,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
 
       if (artDoVelZones &&
           art.type == schemas::ArticulationType::Legato && rangeFound) {
-        out << "[run-one] Probing velocity zones for '" << art.name << "'...\n";
+        out << runTag << "Probing velocity zones for '" << art.name << "'...\n";
         try {
           measure::VelocityZoneProber::Options vzOpts;
           vzOpts.sampleRate = sampleRate;
@@ -3212,7 +3328,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
             std::none_of(effCc1.begin(), effCc1.end(),
                          [](int v) { return v < 0; });
         if (canProbeCc1Zones) {
-          out << "[run-one] Probing adaptive CC1 zones for '" << art.name
+          out << runTag << "Probing adaptive CC1 zones for '" << art.name
               << "'...\n";
           try {
             measure::Cc1ZoneProber::AdaptiveOptions copts;
@@ -3228,20 +3344,61 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
             const auto cres = measure::Cc1ZoneProber::probeAdaptive(
                 manager, restore.pluginId, art, copts);
 
-            if (cres.gatePassed &&
+            const bool isLegatoArt =
+                (art.type == schemas::ArticulationType::Legato);
+            const bool transHasZones =
+                cres.gatePassed &&
                 cres.model.kind ==
                     measure::Cc1ZoneProber::Cc1ModelKind::Zones &&
-                cres.model.zones.size() >= 2) {
-              out << "  adaptive CC1 zones: ";
-              for (std::size_t zi = 0; zi < cres.model.zones.size(); ++zi) {
-                const auto &z = cres.model.zones[zi];
-                if (zi > 0)
-                  out << ", ";
-                out << "CC1 " << z.minCc1 << "-" << z.maxCc1 << " (~"
-                    << std::fixed << std::setprecision(0) << z.medianDelayMs
-                    << " ms)";
+                cres.model.zones.size() >= 2;
+            const bool transHasRamp =
+                cres.gatePassed &&
+                cres.model.kind ==
+                    measure::Cc1ZoneProber::Cc1ModelKind::LinearRamp;
+            const bool atkHasZones =
+                isLegatoArt && cres.attackGatePassed &&
+                cres.attackModel.kind ==
+                    measure::Cc1ZoneProber::Cc1ModelKind::Zones &&
+                cres.attackModel.zones.size() >= 2;
+            const bool atkHasRamp =
+                isLegatoArt && cres.attackGatePassed &&
+                cres.attackModel.kind ==
+                    measure::Cc1ZoneProber::Cc1ModelKind::LinearRamp;
+
+            if (transHasZones || transHasRamp || atkHasZones || atkHasRamp) {
+              if (transHasZones) {
+                out << "  adaptive CC1 zones: ";
+                for (std::size_t zi = 0; zi < cres.model.zones.size(); ++zi) {
+                  const auto &z = cres.model.zones[zi];
+                  if (zi > 0)
+                    out << ", ";
+                  out << "CC1 " << z.minCc1 << "-" << z.maxCc1 << " (~"
+                      << std::fixed << std::setprecision(0) << z.medianDelayMs
+                      << " ms)";
+                }
+                out << "\n";
+              } else if (transHasRamp) {
+                out << "  continuous CC1 ramp detected (slope=" << std::fixed
+                    << std::setprecision(2) << cres.model.linearSlopeMsPerCc1
+                    << " ms/CC1)\n";
               }
-              out << "\n";
+              if (atkHasZones) {
+                out << "  attack CC1 zones: ";
+                for (std::size_t zi = 0; zi < cres.attackModel.zones.size();
+                     ++zi) {
+                  const auto &z = cres.attackModel.zones[zi];
+                  if (zi > 0)
+                    out << ", ";
+                  out << "CC1 " << z.minCc1 << "-" << z.maxCc1 << " (~"
+                      << std::fixed << std::setprecision(0) << z.medianDelayMs
+                      << " ms)";
+                }
+                out << "\n";
+              } else if (atkHasRamp) {
+                out << "  continuous attack CC1 ramp detected (slope="
+                    << std::fixed << std::setprecision(2)
+                    << cres.attackModel.linearSlopeMsPerCc1 << " ms/CC1)\n";
+              }
 
               measure::Cc1ZoneProfile czProfile;
               czProfile.articulationKey =
@@ -3250,12 +3407,57 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
               czProfile.probeNote =
                   cres.sweepPitches.empty() ? 60 : cres.sweepPitches.front();
               czProfile.startNote = czProfile.probeNote;
+              if (isLegatoArt) {
+                const int lo = std::clamp(
+                    std::min(art.range.low, art.range.high), 0, 127);
+                const int hi = std::clamp(
+                    std::max(art.range.low, art.range.high), 0, 127);
+                if (czProfile.probeNote - 2 >= lo &&
+                    keyswitchNotes.count(czProfile.probeNote - 2) == 0)
+                  czProfile.startNote = czProfile.probeNote - 2;
+                else if (czProfile.probeNote + 2 <= hi &&
+                         keyswitchNotes.count(czProfile.probeNote + 2) == 0)
+                  czProfile.startNote = czProfile.probeNote + 2;
+              }
               czProfile.points = cres.sweepPoints;
               czProfile.zones = cres.model.zones;
+              if (isLegatoArt) {
+                czProfile.attackPoints = cres.attackSweepPoints;
+                czProfile.attackZones = cres.attackModel.zones;
+              }
               cc1ZoneProfiles.push_back(std::move(czProfile));
 
-              const auto repCc1 =
-                  measure::representativeCc1ValuesForZones(cres.model.zones);
+              std::vector<int> repCc1;
+              if (transHasZones) {
+                repCc1 =
+                    measure::representativeCc1ValuesForZones(cres.model.zones);
+              } else if (transHasRamp && effCc1.size() <= 1) {
+                repCc1 = {32, 80, 120};
+              }
+              if (atkHasZones) {
+                if (repCc1.empty()) {
+                  repCc1 = measure::representativeCc1ValuesForZones(
+                      cres.attackModel.zones);
+                } else {
+                  for (const auto &az : cres.attackModel.zones) {
+                    const bool covered = std::any_of(
+                        repCc1.begin(), repCc1.end(), [&](int c) {
+                          return c >= az.minCc1 && c <= az.maxCc1;
+                        });
+                    if (!covered) {
+                      const int loC = std::clamp(az.minCc1, 1, 127);
+                      const int hiC = std::clamp(az.maxCc1, loC, 127);
+                      repCc1.push_back(std::clamp((loC + hiC) / 2, 1, 127));
+                    }
+                  }
+                  std::sort(repCc1.begin(), repCc1.end());
+                  repCc1.erase(std::unique(repCc1.begin(), repCc1.end()),
+                               repCc1.end());
+                }
+              } else if (atkHasRamp && repCc1.empty() && effCc1.size() <= 1) {
+                repCc1 = {32, 80, 120};
+              }
+
               if (repCc1.size() >= 2) {
                 art.cc1Override = repCc1;
                 modified = true;
@@ -3266,31 +3468,6 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
                   out << repCc1[ci];
                 }
                 out << "]\n";
-              }
-            } else if (cres.gatePassed &&
-                       cres.model.kind ==
-                           measure::Cc1ZoneProber::Cc1ModelKind::LinearRamp) {
-              out << "  continuous CC1 ramp detected (slope=" << std::fixed
-                  << std::setprecision(2) << cres.model.linearSlopeMsPerCc1
-                  << " ms/CC1)";
-
-              measure::Cc1ZoneProfile czProfile;
-              czProfile.articulationKey =
-                  measure::sanitiseArticulationKey(art.name);
-              czProfile.articulationName = art.name;
-              czProfile.probeNote =
-                  cres.sweepPitches.empty() ? 60 : cres.sweepPitches.front();
-              czProfile.startNote = czProfile.probeNote;
-              czProfile.points = cres.sweepPoints;
-              czProfile.zones = cres.model.zones;
-              cc1ZoneProfiles.push_back(std::move(czProfile));
-
-              if (effCc1.size() <= 1) {
-                art.cc1Override = std::vector<int>{32, 80, 120};
-                modified = true;
-                out << "; expanded CC1 sweep to [32, 80, 120].\n";
-              } else {
-                out << "; keeping multi-CC1 sweep.\n";
               }
             } else {
               out << "  CC1 timing flat (" << cres.gateReason << ")\n";
@@ -3430,6 +3607,35 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
         }
       }
 
+      // Smart pruning (when enabled on the active sampling profile, e.g. the
+      // built-in "smart" profile or a custom profile with `smart_pruning: true`):
+      // cap redundant repetitions on wide multi-zone articulations and gently
+      // coarsen pitch step if measurement cells still exceed the target ceiling.
+      const bool hasExplicitStepOverride =
+          batchInst != nullptr && batchInst->stepOverride > 0;
+      if (batchInst != nullptr && activeProfile.smartPruning && rangeFound) {
+        const bool allowAdaptive =
+            !activeProfile.adaptiveRepetitions.has_value() ||
+            *activeProfile.adaptiveRepetitions;
+        const auto sp = measure::applySmartPruning(
+            art, proj->data().measurementDefaults, allowAdaptive,
+            /*allowStepCoarsen*/ !hasExplicitStepOverride);
+        if (sp.modified) {
+          modified = true;
+          out << "  smart pruning: " << sp.oldCells << " -> " << sp.newCells
+              << " cells";
+          if (sp.newWarmups != sp.oldWarmups)
+            out << " (warmups " << sp.oldWarmups << " -> " << sp.newWarmups << ")";
+          if (sp.newReps != sp.oldReps)
+            out << " (reps " << sp.oldReps << " -> " << sp.newReps << ")";
+          if (sp.newStep != sp.oldStep)
+            out << " (step " << sp.oldStep << " -> " << sp.newStep << ")";
+          if (sp.enabledAdaptiveRep)
+            out << " (adaptive_repetitions on)";
+          out << "\n";
+        }
+      }
+
       // When probing is enabled and the articulation would yield fewer than 50
       // measurement samples (common for RR=1 sustains or narrow-range patches),
       // decrease range.step (down to 1) to aim for >= 50 samples.
@@ -3437,8 +3643,6 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
           batchInst != nullptr &&
           schemas::normalizeSamplingProfileName(batchInst->samplingProfile) ==
               "survey";
-      const bool hasExplicitStepOverride =
-          batchInst != nullptr && batchInst->stepOverride > 0;
       if (!args.noProbe && rangeFound && !isSurveyProfile &&
           !hasExplicitStepOverride) {
         const int oldStep = art.range.step;
@@ -3538,7 +3742,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
               ? (", pruned " + std::to_string(prunedCellsCount))
               : std::string();
       if (!finishedArtName.empty()) {
-        out << "[run-one] Articulation " << completedArticulations << "/"
+        out << runTag << "Articulation " << completedArticulations << "/"
             << totalArticulations << " '" << finishedArtName << "' complete ("
             << completedCells << "/" << totalCells << " cells" << prunedSuffix
             << ", " << std::fixed << std::setprecision(1) << pct << "%)\n";
@@ -3546,7 +3750,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
       } else if (completedCells == 1 || completedCells == totalCells ||
                  completedCells % 25 == 0 ||
                  status == schemas::CellStatus::Failed) {
-        out << "[run-one] Cell " << completedCells << "/" << totalCells << " ("
+        out << runTag << "Cell " << completedCells << "/" << totalCells << " ("
             << std::fixed << std::setprecision(1) << pct << "%" << prunedSuffix
             << ", " << completedArticulations << "/" << totalArticulations
             << " articulations done) [" << cellId
@@ -3555,7 +3759,7 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
       }
     };
 
-    out << "[run-one] Starting measurement (" << totalArticulations
+    out << runTag << "Starting measurement (" << totalArticulations
         << " articulation(s), " << totalCells << " cells) into "
         << runDir.getFullPathName().toStdString() << "...\n";
     out.flush();
@@ -3607,7 +3811,13 @@ int runOne(const CliArgs &args, std::ostream &out, std::ostream &err) {
           reportFile.getRelativePathFrom(proj->root()).toStdString();
     project::ProjectIO::save(*proj);
 
-    out << "[run-one] Done in " << std::fixed << std::setprecision(1)
+    const std::string doneTag =
+        (batchInst != nullptr && !batchInst->instrument.empty())
+            ? ("[run-one: " + batchInst->instrument + "] ")
+            : (!proj->data().name.empty()
+                   ? ("[run-one: " + proj->data().name + "] ")
+                   : "[run-one] ");
+    out << doneTag << "Done in " << std::fixed << std::setprecision(1)
         << summary.durationSec << "s (" << summary.articulations.size()
         << " articulation(s) summarized).\n";
     return 0;
@@ -4211,14 +4421,24 @@ int runSync(const CliArgs &args, std::ostream &out, std::ostream &err) {
       out.flush();
     } else {
       ++syncedFailed;
+      std::string failReason;
+      if (subRes.timedOut) {
+        if (args.timeoutSec.has_value()) {
+          std::ostringstream oss;
+          oss << std::fixed << std::setprecision(1) << *args.timeoutSec;
+          failReason = " (timed out after " + oss.str() + "s)";
+        } else {
+          const int mins =
+              std::max(1, args.timeoutMin.value_or(plan.defaultTimeoutMin));
+          failReason = " (timed out after " + std::to_string(mins) + " min)";
+        }
+      } else if (subRes.signaled) {
+        failReason = " (signal " + std::to_string(subRes.signalNum) + ")";
+      } else {
+        failReason = " (exit " + std::to_string(subRes.exitCode) + ")";
+      }
       err << "[sync] [" << currentIdx << "/" << totalToSync << "] Failed '"
-          << inst.id << "'"
-          << (subRes.timedOut
-                  ? " (timed out)"
-                  : (subRes.signaled
-                         ? (" (signal " + std::to_string(subRes.signalNum) + ")")
-                         : (" (exit " + std::to_string(subRes.exitCode) + ")")))
-          << ".\n";
+          << inst.id << "'" << failReason << ".\n";
     }
 
     try {

@@ -912,3 +912,168 @@ TEST (Pipeline, IntegrationFourCellPlanThenResumeThenCancel)
 
     mgr.unloadPlugin (pluginId);
 }
+
+TEST (Pipeline, SkipsWarmupDiskWritesAndAutoRetriesColdSilentCells)
+{
+    using namespace vstdelayest;
+
+    // Mock plugin whose note 64 simulates a purged/lazy-loaded sample: silent
+    // on its very first Note-On trigger, audible (-6 dBFS) from trigger #2 on.
+    class ColdLoadPlugin final : public juce::AudioPluginInstance
+    {
+    public:
+        ColdLoadPlugin()
+            : AudioPluginInstance (BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true))
+        {}
+        const juce::String getName() const override { return "ColdLoad"; }
+        void fillInPluginDescription (juce::PluginDescription& d) const override
+        {
+            d.name              = "ColdLoad";
+            d.pluginFormatName  = "ColdLoadFmt";
+            d.fileOrIdentifier  = "cold://synth";
+            d.isInstrument      = true;
+            d.numOutputChannels = 2;
+        }
+        void prepareToPlay (double s, int) override { sr = s > 0.0 ? s : 48'000.0; }
+        void releaseResources() override {}
+        void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
+        {
+            buffer.clear();
+            auto it = midi.cbegin();
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+            {
+                while (it != midi.cend() && (*it).samplePosition <= i)
+                {
+                    const auto msg = (*it).getMessage();
+                    if (msg.isAllNotesOff() || msg.isAllSoundOff())
+                        sounding = false;
+                    else if (msg.isNoteOn())
+                    {
+                        const int note = msg.getNoteNumber();
+                        const int cnt  = ++triggersByNote[note];
+                        sounding       = !(note == 64 && cnt == 1);
+                        phase          = 0.0;
+                    }
+                    else if (msg.isNoteOff())
+                        sounding = false;
+                    ++it;
+                }
+                if (sounding)
+                {
+                    const float smp = 0.5f * static_cast<float> (std::sin (phase));
+                    phase += juce::MathConstants<double>::twoPi * 440.0 / sr;
+                    for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+                        buffer.setSample (ch, i, smp);
+                }
+            }
+        }
+        double getTailLengthSeconds() const override { return 0.0; }
+        bool acceptsMidi() const override { return true; }
+        bool producesMidi() const override { return false; }
+        juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+        bool hasEditor() const override { return false; }
+        int getNumPrograms() override { return 1; }
+        int getCurrentProgram() override { return 0; }
+        void setCurrentProgram (int) override {}
+        const juce::String getProgramName (int) override { return {}; }
+        void changeProgramName (int, const juce::String&) override {}
+        void getStateInformation (juce::MemoryBlock&) override {}
+        void setStateInformation (const void*, int) override {}
+    private:
+        double sr { 48'000.0 };
+        double phase { 0.0 };
+        bool sounding { false };
+        std::map<int, int> triggersByNote;
+    };
+
+    class ColdLoadFormat final : public juce::AudioPluginFormat
+    {
+    public:
+        juce::String getName() const override { return "ColdLoadFmt"; }
+        bool fileMightContainThisPluginType (const juce::String& id) override { return id.startsWith ("cold://"); }
+        juce::FileSearchPath getDefaultLocationsToSearch() override { return {}; }
+        bool canScanForPlugins() const override { return false; }
+        bool isTrivialToScan() const override { return true; }
+        void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String&) override {}
+        bool doesPluginStillExist (const juce::PluginDescription&) override { return true; }
+        juce::String getNameOfPluginFromIdentifier (const juce::String& id) override { return id; }
+        bool pluginNeedsRescanning (const juce::PluginDescription&) override { return false; }
+        juce::StringArray searchPathsForPlugins (const juce::FileSearchPath&, bool, bool) override { return {}; }
+    protected:
+        void createPluginInstance (const juce::PluginDescription&, double sr, int bs, PluginCreationCallback cb) override
+        {
+            auto inst = std::make_unique<ColdLoadPlugin>();
+            inst->prepareToPlay (sr, bs);
+            cb (std::move (inst), {});
+        }
+        bool requiresUnblockedMessageThreadDuringCreation (const juce::PluginDescription&) const override { return false; }
+    };
+
+    ScopedTempDir tmp;
+    hosting::HostedPluginManager mgr;
+    mgr.getFormatManager().addFormat (std::make_unique<ColdLoadFormat>());
+    mgr.prepareToPlay (48'000.0, 256);
+
+    juce::PluginDescription desc;
+    desc.name              = "ColdLoad";
+    desc.pluginFormatName  = "ColdLoadFmt";
+    desc.fileOrIdentifier  = "cold://synth";
+    desc.isInstrument      = true;
+    desc.numOutputChannels = 2;
+
+    const auto pluginId = mgr.loadPlugin (desc);
+    ASSERT_NE (pluginId, 0u);
+
+    // Part 1: Explicit warmup_repetitions=1 skips writing warmup WAV/YAML to disk.
+    {
+        measure::Pipeline::Settings s;
+        s.outDir        = tmp.root().getChildFile ("run-warmup-no-disk");
+        s.pluginId      = pluginId;
+        s.sampleRate    = 48'000;
+        s.blockSize     = 256;
+        s.articulations = { makeSustain ("sus", 60, 60, 1) };
+        s.measurementDefaults.velocities        = { 80 };
+        s.measurementDefaults.cc1Values         = { 80 };
+        s.measurementDefaults.cc11Values        = { 127 };
+        s.measurementDefaults.repetitions       = 1;
+        s.measurementDefaults.warmupRepetitions = 1;
+
+        measure::Pipeline pipe (s, mgr);
+        pipe.runSynchronously();
+
+        const auto audioFiles = s.outDir.getChildFile ("audio")
+                                    .findChildFiles (juce::File::findFiles, false, "*.wav");
+        const auto featFiles  = s.outDir.getChildFile ("features")
+                                    .findChildFiles (juce::File::findFiles, false, "*.yaml");
+        EXPECT_EQ (audioFiles.size(), 1);
+        EXPECT_EQ (featFiles.size(),  1);
+        EXPECT_FALSE (audioFiles[0].getFileName().contains ("__warmup"));
+        EXPECT_FALSE (featFiles[0].getFileName().contains ("__warmup"));
+    }
+
+    // Part 2: warmup_repetitions=0 auto-retries note 64 (silent on trigger #1)
+    // and records an audible peak on disk.
+    {
+        measure::Pipeline::Settings s;
+        s.outDir        = tmp.root().getChildFile ("run-cold-retry");
+        s.pluginId      = pluginId;
+        s.sampleRate    = 48'000;
+        s.blockSize     = 256;
+        s.articulations = { makeSustain ("sus", 60, 64, 4) };
+        s.measurementDefaults.velocities        = { 80 };
+        s.measurementDefaults.cc1Values         = { 80 };
+        s.measurementDefaults.cc11Values        = { 127 };
+        s.measurementDefaults.repetitions       = 1;
+        s.measurementDefaults.warmupRepetitions = 0;
+
+        measure::Pipeline pipe (s, mgr);
+        pipe.runSynchronously();
+
+        const auto feat64 = s.outDir.getChildFile ("features/sus__n64__v80__c1_80__c11_127__r0.yaml");
+        ASSERT_TRUE (feat64.existsAsFile());
+        const auto node = io::YamlIO::load (feat64);
+        EXPECT_GT (node["metrics"]["peak_dbfs"].as<double>(), -20.0);
+    }
+
+    mgr.unloadPlugin (pluginId);
+}

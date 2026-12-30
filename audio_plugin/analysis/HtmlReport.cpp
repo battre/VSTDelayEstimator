@@ -602,8 +602,26 @@ std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
     const std::vector<measure::VelocityZoneBand>* zones)
 {
     std::vector<OverviewVelLayer> layers;
+    if (r.stats.n <= 0)
+        return layers;
+
+    // Gate velocity sub-rows on full-scale velocityTiered (matching Short,
+    // Sustain, Legato Attack, and CC1).  Allow a narrow fallback for tiny
+    // single-sample-per-velocity runs (where velocityTiered could not evaluate
+    // because n < 2 per bucket) only when >= 2 probed zones exist and their
+    // observed medians actually diverge (> 15 ms).
+    int eligibleVelBuckets = 0;
+    for (const auto& b : r.aggregate.perVelocity)
+        if (b.n >= 2)
+            ++eligibleVelBuckets;
     const bool isLegatoTransition = (r.type == schemas::ArticulationType::Legato && ! r.isLegatoAttack);
-    if (r.stats.n <= 0 || (! isLegatoTransition && ! r.recommendation.velocityTiered))
+    const bool allowSmallNProbeFallback =
+        ! r.recommendation.velocityTiered
+        && isLegatoTransition
+        && eligibleVelBuckets < 2
+        && zones != nullptr && zones->size() >= 2;
+
+    if (! r.recommendation.velocityTiered && ! allowSmallNProbeFallback)
         return layers;
 
     if (zones != nullptr && zones->size() >= 2)
@@ -631,6 +649,22 @@ std::vector<OverviewVelLayer> collectLegatoVelocityLayers (
             layers.push_back ({ std::move (lbl), st, outCnt,
                                 -static_cast<int> (std::lround (st.median)) });
         }
+    }
+
+    if (allowSmallNProbeFallback)
+    {
+        if (layers.size() < 2)
+            return {};
+        double minMed = layers.front().stats.median;
+        double maxMed = minMed;
+        for (const auto& lv : layers)
+        {
+            minMed = std::min (minMed, lv.stats.median);
+            maxMed = std::max (maxMed, lv.stats.median);
+        }
+        if ((maxMed - minMed) <= 15.0)
+            return {};
+        return layers;
     }
 
     if (layers.size() < 2 && r.aggregate.perVelocity.size() >= 2)
@@ -673,14 +707,6 @@ juce::String renderVelocityLinesHtml (const std::vector<OverviewVelLayer>& layer
             << escapeHtml (fmtDelay (lv.recDelayMs)) << "</span>";
     out << "</span>";
     return out;
-}
-
-const analysis::AxisSpreadWarning* findCc1SpreadWarning (const ArticulationReportRow& r) noexcept
-{
-    for (const auto& w : r.aggregate.axisSpreadWarnings)
-        if (w.axis == "cc1")
-            return &w;
-    return nullptr;
 }
 
 /** Format a CC1 label as `CC1 <min>–<max>` when @a czProf contains a
@@ -1418,6 +1444,7 @@ details.drilldown[open] > summary::before { transform: rotate(90deg); }
 }
 .vel-filter-label { font-size: 12px; color: var(--text-dim); font-weight: 600; margin-right: 2px; }
 .vel-filter-sep { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
+table.probe-table th { white-space: normal; line-height: 1.25; }
 .search-input {
   background: var(--surface);
   color: var(--text);
@@ -2302,18 +2329,43 @@ juce::String buildReportHtml (const project::Project&  project,
             project.root().getChildFile ("cc1_zones.yaml"));
     std::map<std::string, const measure::Cc1ZoneProfile*> czByKey;
     std::map<std::string, const measure::Cc1ZoneProfile*> czByName;
+    std::map<std::string, measure::Cc1ZoneProfile>        attackCzByKey;
+    std::map<std::string, measure::Cc1ZoneProfile>        attackCzByName;
     for (const auto& prof : cc1ZoneProfiles)
     {
         if (! prof.articulationKey.empty())
             czByKey[prof.articulationKey] = &prof;
         if (! prof.articulationName.empty())
             czByName[prof.articulationName] = &prof;
+
+        if (! prof.attackZones.empty() || ! prof.attackPoints.empty())
+        {
+            measure::Cc1ZoneProfile atkProf;
+            atkProf.articulationKey  = prof.articulationKey;
+            atkProf.articulationName = prof.articulationName;
+            atkProf.probeNote        = prof.startNote;
+            atkProf.startNote        = prof.startNote;
+            atkProf.points           = prof.attackPoints;
+            atkProf.zones            = prof.attackZones;
+            if (! prof.articulationKey.empty())
+                attackCzByKey[prof.articulationKey] = atkProf;
+            if (! prof.articulationName.empty())
+                attackCzByName[prof.articulationName] = std::move (atkProf);
+        }
     }
 
     auto findCc1ZoneProfile = [&] (const ArticulationReportRow& r)
         -> const measure::Cc1ZoneProfile*
     {
         const auto key = measure::sanitiseArticulationKey (r.name);
+        if (r.isLegatoAttack)
+        {
+            if (const auto it = attackCzByKey.find (key); it != attackCzByKey.end())
+                return &it->second;
+            if (const auto it = attackCzByName.find (r.name); it != attackCzByName.end())
+                return &it->second;
+            return nullptr;
+        }
         if (const auto it = czByKey.find (key); it != czByKey.end())
             return it->second;
         if (const auto it = czByName.find (r.name); it != czByName.end())
@@ -2894,8 +2946,11 @@ juce::String buildReportHtml (const project::Project&  project,
                                        + juce::String::fromUTF8 (r.typeLabel.c_str())).toLowerCase();
 
         const auto* czProf = findCc1ZoneProfile (r);
-        const bool hasCc1Spread = (findCc1SpreadWarning (r) != nullptr)
-                                  || (czProf != nullptr && czProf->zones.size() >= 2);
+        // Gate CC1-dependent badges and overview sub-rows on full-scale
+        // statistical distinctness (symmetrical with velocity zones), so a
+        // 3-pitch probe step that disappears at full scale does not clutter
+        // the overview with identical CC1 rows.
+        const bool hasCc1Spread = r.aggregate.hasDistinctCc1;
         html << "<tr class=\"overview-row\" data-row-idx=\"" << i
              << "\" data-name=\"" << escapeHtml (dataName)
              << "\" data-type=\"" << rowFilterType (r)
@@ -3708,46 +3763,73 @@ juce::String buildReportHtml (const project::Project&  project,
                 html << stepSvg;
                 if (! vzProf->zones.empty())
                 {
-                    html << "<table><thead><tr><th>Velocity Zone</th>"
-                         << "<th class=\"num\" title=\"Onset delay measured on a single pitch/transition during boundary probing (used to find zone splits, not for final delay).\">Probe Delay*</th>"
-                         << "<th class=\"num\" title=\"Median onset delay across all full-scale measured cells within this velocity zone.\">Full-Scale Median</th>"
-                         << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(full-scale median)) for this velocity zone.\">Rec. Delay</th>"
-                         << "</tr></thead><tbody>\n";
-                    for (const auto& z : vzProf->zones)
+                    const auto* rowCzProfForVz = findCc1ZoneProfile (r);
+                    auto renderVzZoneTable = [&] (std::optional<int> cc1Filter) -> juce::String
                     {
-                        std::vector<double> zoneVals;
-                        for (const auto& obs : r.observations)
+                        juce::String tbl;
+                        if (cc1Filter.has_value())
+                            tbl << "<p class=\"sub\" style=\"margin:6px 0 4px\">Full-scale filtered to "
+                                << escapeHtmlStd (formatCc1Label (*cc1Filter, rowCzProfForVz)) << "</p>\n";
+                        tbl << "<table class=\"probe-table\"><thead><tr><th>Velocity Zone</th>"
+                            << "<th class=\"num\" title=\"Onset delay measured on a single pitch/transition during boundary probing (used to find zone splits, not for final delay).\">Probe Delay*</th>"
+                            << "<th class=\"num\" title=\"Median onset delay across full-scale measured cells within this velocity zone.\">Full-Scale Median</th>"
+                            << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(full-scale median)) for this velocity zone.\">Rec. Delay</th>"
+                            << "</tr></thead><tbody>\n";
+                        for (const auto& z : vzProf->zones)
                         {
-                            if (! obs.isOutlier
-                                && obs.velocity >= z.minVelocity
-                                && obs.velocity <= z.maxVelocity)
+                            std::vector<double> zoneVals;
+                            for (const auto& obs : r.observations)
                             {
-                                zoneVals.push_back (obs.ms);
+                                if (! obs.isOutlier
+                                    && obs.velocity >= z.minVelocity
+                                    && obs.velocity <= z.maxVelocity
+                                    && (! cc1Filter.has_value()
+                                        || (obs.cc1.has_value() && *obs.cc1 == *cc1Filter)))
+                                {
+                                    zoneVals.push_back (obs.ms);
+                                }
+                            }
+
+                            tbl << "<tr><td>v" << z.minVelocity;
+                            if (z.maxVelocity != z.minVelocity)
+                                tbl << "&#8211;" << z.maxVelocity;
+                            tbl << "</td>"
+                                << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms"
+                                << "<span class=\"sub\">(" << z.sampleCount << " probed)</span></td>";
+
+                            if (! zoneVals.empty())
+                            {
+                                const auto zStats = computeBasicStats (zoneVals);
+                                const int  rec    = -static_cast<int> (std::lround (zStats.median));
+                                tbl << "<td class=\"num\">" << fmt1 (zStats.median) << " ms"
+                                    << "<span class=\"sub\">(N=" << zStats.n << ")</span></td>"
+                                    << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                            }
+                            else
+                            {
+                                tbl << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>"
+                                    << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td></tr>\n";
                             }
                         }
+                        tbl << "</tbody></table>\n";
+                        return tbl;
+                    };
 
-                        html << "<tr><td>v" << z.minVelocity;
-                        if (z.maxVelocity != z.minVelocity)
-                            html << "&#8211;" << z.maxVelocity;
-                        html << "</td>"
-                             << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms"
-                             << "<span class=\"sub\">(" << z.sampleCount << " probed)</span></td>";
-
-                        if (! zoneVals.empty())
+                    if (isCc1Stratified)
+                    {
+                        for (const auto& cc : cc1Choices)
                         {
-                            const auto zStats = computeBasicStats (zoneVals);
-                            const int  rec    = -static_cast<int> (std::lround (zStats.median));
-                            html << "<td class=\"num\">" << fmt1 (zStats.median) << " ms"
-                                 << "<span class=\"sub\">(N=" << zStats.n << ")</span></td>"
-                                 << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
-                        }
-                        else
-                        {
-                            html << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>"
-                                 << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td></tr>\n";
+                            const juce::String cc1Attr = cc.has_value() ? juce::String (*cc) : juce::String ("all");
+                            html << "<div class=\"vel-pane\" data-vel-pane=\"any\" data-cc1-pane=\"" << cc1Attr << "\""
+                                 << (! cc.has_value() ? "" : " hidden") << ">\n"
+                                 << renderVzZoneTable (cc)
+                                 << "</div>\n";
                         }
                     }
-                    html << "</tbody></table>\n";
+                    else
+                    {
+                        html << renderVzZoneTable (std::nullopt);
+                    }
                     juce::String probePairStr;
                     if (vzProf->startNote != vzProf->probeNote)
                         probePairStr << escapeHtml (noteName (vzProf->startNote))
@@ -3772,7 +3854,11 @@ juce::String buildReportHtml (const project::Project&  project,
             {
                 html << "<div>\n<h3>CC1-Zone Boundary Probe</h3>\n";
                 juce::String probeMeta;
-                probeMeta << "Probed " << escapeHtml (noteName (czProf->probeNote));
+                if (czProf->startNote != czProf->probeNote)
+                    probeMeta << "Probed " << escapeHtml (noteName (czProf->startNote))
+                              << "&#8594;" << escapeHtml (noteName (czProf->probeNote));
+                else
+                    probeMeta << "Probed " << escapeHtml (noteName (czProf->probeNote));
                 if (! czProf->zones.empty())
                     probeMeta << " &#8226; " << static_cast<int> (czProf->zones.size())
                               << (czProf->zones.size() == 1 ? " zone detected" : " zones detected");
@@ -3780,45 +3866,70 @@ juce::String buildReportHtml (const project::Project&  project,
                      << stepSvg;
                 if (! czProf->zones.empty())
                 {
-                    html << "<table><thead><tr><th>CC1 Zone</th>"
-                         << "<th class=\"num\" title=\"Onset delay measured on a single pitch during CC1 boundary probing.\">Probe Delay*</th>"
-                         << "<th class=\"num\" title=\"Median onset delay across all full-scale measured cells within this CC1 zone.\">Full-Scale Median</th>"
-                         << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(full-scale median)) for this CC1 zone.\">Rec. Delay</th>"
-                         << "</tr></thead><tbody>\n";
-                    for (const auto& z : czProf->zones)
+                    auto renderCzZoneTable = [&] (std::optional<int> velFilter) -> juce::String
                     {
-                        std::vector<double> zoneVals;
-                        for (const auto& obs : r.observations)
+                        juce::String tbl;
+                        if (velFilter.has_value())
+                            tbl << "<p class=\"sub\" style=\"margin:6px 0 4px\">Full-scale filtered to "
+                                << escapeHtmlStd (formatVelocityLabel (*velFilter, rowZones, anyVelZoneMultiSampled)) << "</p>\n";
+                        tbl << "<table class=\"probe-table\"><thead><tr><th>CC1 Zone</th>"
+                            << "<th class=\"num\" title=\"Onset delay measured on a single pitch during CC1 boundary probing.\">Probe Delay*</th>"
+                            << "<th class=\"num\" title=\"Median onset delay across full-scale measured cells within this CC1 zone.\">Full-Scale Median</th>"
+                            << "<th class=\"num\" title=\"Recommended DAW negative track delay (-round(full-scale median)) for this CC1 zone.\">Rec. Delay</th>"
+                            << "</tr></thead><tbody>\n";
+                        for (const auto& z : czProf->zones)
                         {
-                            if (! obs.isOutlier && obs.cc1.has_value()
-                                && *obs.cc1 >= z.minCc1 && *obs.cc1 <= z.maxCc1)
+                            std::vector<double> zoneVals;
+                            for (const auto& obs : r.observations)
                             {
-                                zoneVals.push_back (obs.ms);
+                                if (! obs.isOutlier && obs.cc1.has_value()
+                                    && *obs.cc1 >= z.minCc1 && *obs.cc1 <= z.maxCc1
+                                    && (! velFilter.has_value() || obs.velocity == *velFilter))
+                                {
+                                    zoneVals.push_back (obs.ms);
+                                }
+                            }
+
+                            tbl << "<tr><td>CC1 " << z.minCc1;
+                            if (z.maxCc1 != z.minCc1)
+                                tbl << "&#8211;" << z.maxCc1;
+                            tbl << "</td>"
+                                << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms"
+                                << "<span class=\"sub\">(" << z.sampleCount << " probed)</span></td>";
+
+                            if (! zoneVals.empty())
+                            {
+                                const auto zStats = computeBasicStats (zoneVals);
+                                const int  rec    = -static_cast<int> (std::lround (zStats.median));
+                                tbl << "<td class=\"num\">" << fmt1 (zStats.median) << " ms"
+                                    << "<span class=\"sub\">(N=" << zStats.n << ")</span></td>"
+                                    << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
+                            }
+                            else
+                            {
+                                tbl << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>"
+                                    << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td></tr>\n";
                             }
                         }
+                        tbl << "</tbody></table>\n";
+                        return tbl;
+                    };
 
-                        html << "<tr><td>CC1 " << z.minCc1;
-                        if (z.maxCc1 != z.minCc1)
-                            html << "&#8211;" << z.maxCc1;
-                        html << "</td>"
-                             << "<td class=\"num\">" << fmt1 (z.medianDelayMs) << " ms"
-                             << "<span class=\"sub\">(" << z.sampleCount << " probed)</span></td>";
-
-                        if (! zoneVals.empty())
+                    if (isVelStratified)
+                    {
+                        for (const auto& vc : velChoices)
                         {
-                            const auto zStats = computeBasicStats (zoneVals);
-                            const int  rec    = -static_cast<int> (std::lround (zStats.median));
-                            html << "<td class=\"num\">" << fmt1 (zStats.median) << " ms"
-                                 << "<span class=\"sub\">(N=" << zStats.n << ")</span></td>"
-                                 << "<td class=\"num delay-val\">" << escapeHtml (fmtDelay (rec)) << "</td></tr>\n";
-                        }
-                        else
-                        {
-                            html << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td>"
-                                 << "<td class=\"num\"><span class=\"sub\">&#8212;</span></td></tr>\n";
+                            const juce::String velAttr = vc.has_value() ? juce::String (*vc) : juce::String ("all");
+                            html << "<div class=\"vel-pane\" data-vel-pane=\"" << velAttr << "\" data-cc1-pane=\"any\""
+                                 << (! vc.has_value() ? "" : " hidden") << ">\n"
+                                 << renderCzZoneTable (vc)
+                                 << "</div>\n";
                         }
                     }
-                    html << "</tbody></table>\n";
+                    else
+                    {
+                        html << renderCzZoneTable (std::nullopt);
+                    }
                 }
                 html << "</div>\n";
             }

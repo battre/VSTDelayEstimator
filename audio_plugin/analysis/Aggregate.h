@@ -190,6 +190,12 @@ struct ArticulationAggregate
      *  when >= 2 such buckets exist; measures precision *within* each tier. */
     double                withinVelocityIqrMs      { 0.0 };
 
+    /** True when >= 2 CC1 groups (evaluated within each velocity tier when
+     *  multiple velocities are measured) have disjoint 95% CIs, a median gap
+     *  >= 15 ms, and non-overlapping IQR half-ranges.  Gates CC1-dependent
+     *  badges and per-CC1 summary rows symmetrically with velocity zones. */
+    bool                  hasDistinctCc1           { false };
+
     /** True when 12-semitone (octave) legato transitions diverge sharply from
      *  non-octave intervals (|median(12) - nonOctaveMedian| > 25 ms, or
      *  iqr(12) > 2 * nonOctaveIqr with iqr(12) > 30 ms). */

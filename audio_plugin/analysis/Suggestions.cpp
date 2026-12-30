@@ -926,10 +926,11 @@ std::vector<Suggestion> computeSuggestions (const SuggestionInput& in)
             for (const auto& c : selected)
             {
                 s.cellIds.push_back (c.sample->cellId);
-                s.evidence[c.sample->cellId] =
-                    "A=" + fmt1 (c.aVal)
-                    + " R=" + (c.rVal.has_value() ? fmt1 (*c.rVal) : std::string ("n/a"))
-                    + " stratum_median=" + fmt1 (c.stratumMedian);
+                std::string ev = "active: " + fmt1 (c.aVal) + " ms";
+                if (c.rVal.has_value() && ! refDetector.empty())
+                    ev += " \xc2\xb7 " + refDetector + ": " + fmt1 (*c.rVal) + " ms";
+                ev += " \xc2\xb7 similar cells median: " + fmt1 (c.stratumMedian) + " ms";
+                s.evidence[c.sample->cellId] = std::move (ev);
             }
             out.push_back (std::move (s));
         }

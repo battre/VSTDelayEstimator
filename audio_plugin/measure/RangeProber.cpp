@@ -334,6 +334,21 @@ Result probe (hosting::HostedPluginManager& manager,
         selectBestRun (coarseSamples);
     }
 
+    // Slow-swell fallback (e.g. Wave Motions / long crescendos that stay
+    // below -60 dBFS for 400-600 ms after note-on): retry with an 800 ms hold
+    // before declaring silence or falling back to 2-note trill probing.
+    if (seedLow < 0 && ! result.cancelled
+        && art.type != schemas::ArticulationType::Short
+        && opts.probeHoldMs < 800)
+    {
+        Options slowOpts     = opts;
+        slowOpts.probeHoldMs = 800;
+        slowOpts.probeTailMs = std::max (opts.probeTailMs, 100);
+        auto slowRes = probe (manager, pluginId, art, slowOpts);
+        slowRes.probesRun += result.probesRun;
+        return slowRes;
+    }
+
     if (seedLow < 0 || result.cancelled)
         return result;
 

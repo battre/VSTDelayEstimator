@@ -581,6 +581,40 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
         // Max spread between groups is 89 - 82 = 7 ms <= 10 ms.
         const auto agg = aggregateArticulationSamples (samples);
         EXPECT_TRUE (agg.axisSpreadWarnings.empty());
+        EXPECT_FALSE (agg.hasDistinctCc1);
+    }
+
+    // Velocity-tiered legato (models CSW Solo Oboe): v32 sits around ~220 ms
+    // and v96 sits around ~130 ms, while CC1=28 vs CC1=91 only differ by
+    // ~10 ms within each tier (smaller than the ~16-20 ms within-group IQR).
+    // Must NOT fabricate a pooled CC1 spread warning or set hasDistinctCc1.
+    {
+        std::vector<ArticulationSample> samples;
+        const std::vector<double> jitter { -10.0, -8.0, -5.0, 0.0, 5.0, 8.0, 10.0, 12.0 };
+        for (double j : jitter)
+        {
+            samples.push_back ({ 32, 217.0 + j, 60, 58, 2, 28, 127, std::nullopt, std::nullopt });
+            samples.push_back ({ 32, 227.0 + j, 60, 58, 2, 91, 127, std::nullopt, std::nullopt });
+            samples.push_back ({ 96, 127.0 + j, 60, 58, 2, 28, 127, std::nullopt, std::nullopt });
+            samples.push_back ({ 96, 137.0 + j, 60, 58, 2, 91, 127, std::nullopt, std::nullopt });
+        }
+        const auto agg = aggregateArticulationSamples (samples);
+        EXPECT_FALSE (agg.hasDistinctCc1);
+        for (const auto& w : agg.axisSpreadWarnings)
+            EXPECT_NE (w.axis, "cc1");
+    }
+
+    // Genuine distinct CC1 layers (models Sinphonica Perf. Short: 23 ms vs
+    // 42 ms, tight ~4 ms IQR, disjoint 95% CIs) -> hasDistinctCc1 MUST be true.
+    {
+        std::vector<ArticulationSample> samples;
+        for (double j : { -2.0, -1.0, 0.0, 0.0, 1.0, 2.0 })
+        {
+            samples.push_back ({ 80, 23.0 + j, 60, std::nullopt, std::nullopt, 32, 127, std::nullopt, std::nullopt });
+            samples.push_back ({ 80, 42.0 + j, 60, std::nullopt, std::nullopt, 96, 127, std::nullopt, std::nullopt });
+        }
+        const auto agg = aggregateArticulationSamples (samples);
+        EXPECT_TRUE (agg.hasDistinctCc1);
     }
 }
 

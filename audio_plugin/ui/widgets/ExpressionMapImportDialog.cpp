@@ -135,6 +135,7 @@ juce::String profileDisplayName (const std::string& name)
 {
     const auto norm = schemas::normalizeSamplingProfileName (name);
     if (norm == "full")     return "Full";
+    if (norm == "smart")    return "Smart (high-fidelity)";
     if (norm == "balanced") return "Balanced";
     if (norm == "survey")   return "Survey (fast)";
     return juce::String::fromUTF8 (name.c_str());

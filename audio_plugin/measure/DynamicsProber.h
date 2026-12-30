@@ -37,7 +37,7 @@ struct Options
      *  velocity-to-legato-speed / portamento patches are detected even when
      *  single-note loudness is driven solely by CC1. */
     int legatoFirstHoldMs  { 350 };
-    int legatoSecondHoldMs { 300 };
+    int legatoSecondHoldMs { 450 };
 
     /** Known round-robin count (0 = unknown, defaults to 4 hits per extreme). */
     int roundRobinCount { 0 };

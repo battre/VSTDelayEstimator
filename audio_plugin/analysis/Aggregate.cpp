@@ -381,13 +381,100 @@ void detectMultiAxisSpread (const std::vector<ArticulationSample>& samples,
     }
 
     // 4. CC1 (mod wheel).
+    // When multiple velocities each have >= 2 CC1 groups, evaluate CC1 spread
+    // *within* each velocity tier rather than pooling across a bimodal velocity
+    // gap (e.g. slow 223 ms vs medium 132 ms legato), which otherwise fabricates
+    // phantom CC1 spreads from minor outlier shifts.  Also require the spread to
+    // exceed the average within-group IQR when group sizes are >= 4.
     {
-        std::map<std::string, std::vector<double>> cc1Groups;
+        std::map<int, std::map<int, std::vector<double>>> byVelCc1;
         for (const auto& s : samples)
-            if (s.cc1.has_value())
-                cc1Groups["CC1=" + std::to_string (*s.cc1)].push_back (s.ms);
+            if (s.cc1.has_value() && *s.cc1 >= 0)
+                byVelCc1[s.velocity][*s.cc1].push_back (s.ms);
 
-        checkAxisSpread ("cc1", "CC1", cc1Groups, thresholdMs, outWarnings);
+        int multiCc1Vels = 0;
+        for (const auto& [v, cmap] : byVelCc1)
+        {
+            (void) v;
+            int validGroups = 0;
+            for (const auto& [c, vals] : cmap)
+            {
+                (void) c;
+                if (vals.size() >= 2)
+                    ++validGroups;
+            }
+            if (validGroups >= 2)
+                ++multiCc1Vels;
+        }
+
+        auto evalCc1Map = [&] (const std::map<int, std::vector<double>>& cmap,
+                               const std::string& velSuffix) -> std::optional<AxisSpreadWarning>
+        {
+            double loMed = std::numeric_limits<double>::infinity();
+            double hiMed = -std::numeric_limits<double>::infinity();
+            int loCc = -1, hiCc = -1;
+            double loIqr = 0.0, hiIqr = 0.0;
+            std::size_t loN = 0, hiN = 0;
+            int validGroups = 0;
+
+            for (const auto& [c, vals] : cmap)
+            {
+                if (vals.size() < 2)
+                    continue;
+                ++validGroups;
+                auto sorted = vals;
+                std::sort (sorted.begin(), sorted.end());
+                const double med = percentile (sorted, 0.5);
+                const double iqr = percentile (sorted, 0.75) - percentile (sorted, 0.25);
+                if (med < loMed) { loMed = med; loCc = c; loIqr = iqr; loN = sorted.size(); }
+                if (med > hiMed) { hiMed = med; hiCc = c; hiIqr = iqr; hiN = sorted.size(); }
+            }
+            if (validGroups < 2)
+                return std::nullopt;
+            const double spread = hiMed - loMed;
+            if (spread <= thresholdMs)
+                return std::nullopt;
+            if (loN >= 4 && hiN >= 4 && spread <= 0.5 * (loIqr + hiIqr))
+                return std::nullopt;
+
+            AxisSpreadWarning w;
+            w.axis             = "cc1";
+            w.spreadMs         = spread;
+            w.minGroupLabel    = "CC1=" + std::to_string (loCc);
+            w.maxGroupLabel    = "CC1=" + std::to_string (hiCc);
+            w.minGroupMedianMs = loMed;
+            w.maxGroupMedianMs = hiMed;
+            std::ostringstream oss;
+            oss << "CC1 spread: " << static_cast<int> (std::lround (spread)) << " ms ("
+                << velSuffix << w.maxGroupLabel << " " << static_cast<int> (std::lround (hiMed))
+                << " ms vs " << w.minGroupLabel << " " << static_cast<int> (std::lround (loMed)) << " ms)";
+            w.description = oss.str();
+            return w;
+        };
+
+        if (multiCc1Vels >= 2)
+        {
+            std::optional<AxisSpreadWarning> worst;
+            for (const auto& [v, cmap] : byVelCc1)
+            {
+                if (auto w = evalCc1Map (cmap, "at v" + std::to_string (v) + ": ");
+                    w.has_value() && (! worst.has_value() || w->spreadMs > worst->spreadMs))
+                {
+                    worst = std::move (w);
+                }
+            }
+            if (worst.has_value())
+                outWarnings.push_back (std::move (*worst));
+        }
+        else
+        {
+            std::map<int, std::vector<double>> cc1Groups;
+            for (const auto& s : samples)
+                if (s.cc1.has_value() && *s.cc1 >= 0)
+                    cc1Groups[*s.cc1].push_back (s.ms);
+            if (auto w = evalCc1Map (cc1Groups, ""); w.has_value())
+                outWarnings.push_back (std::move (*w));
+        }
     }
 
     // 5. CC11 (expression).
@@ -1039,6 +1126,111 @@ ArticulationAggregate aggregateArticulationSamples (
 
             std::sort (validVelIqrs.begin(), validVelIqrs.end());
             out.withinVelocityIqrMs = aggregate_detail::percentile (validVelIqrs, 0.5);
+        }
+    }
+
+    // Distinct CC1-layer detection (symmetrical with velocity zones):
+    // require disjoint 95% CIs, median gap >= 15 ms, and gap > average IQR
+    // (non-overlapping [median - halfIqr, median + halfIqr]), evaluated
+    // within each velocity tier when multiple velocities are present.
+    {
+        auto hasDistinctPair = [] (const std::map<int, std::vector<double>>& cmap,
+                                   std::size_t                                minGroupN) -> bool
+        {
+            struct Cc1Stats
+            {
+                double med;
+                double iqr;
+                double ciLo;
+                double ciHi;
+            };
+            std::vector<Cc1Stats> stats;
+            for (const auto& [c, vals] : cmap)
+            {
+                (void) c;
+                if (vals.size() < minGroupN)
+                    continue;
+                auto sorted = vals;
+                std::sort (sorted.begin(), sorted.end());
+                const double med = aggregate_detail::percentile (sorted, 0.5);
+                const double iqr = aggregate_detail::percentile (sorted, 0.75)
+                                   - aggregate_detail::percentile (sorted, 0.25);
+                const auto [ciLo, ciHi] = aggregate_detail::medianCi95 (sorted);
+                stats.push_back ({ med, iqr, ciLo, ciHi });
+            }
+            for (std::size_t a = 0; a < stats.size(); ++a)
+            {
+                for (std::size_t b = a + 1; b < stats.size(); ++b)
+                {
+                    const double gap = std::abs (stats[b].med - stats[a].med);
+                    const bool ciDisjoint = (stats[a].ciHi < stats[b].ciLo)
+                                         || (stats[b].ciHi < stats[a].ciLo);
+                    const double minSep = std::max (
+                        aggregate_detail::kVelocityTieredSpreadThresholdMs,
+                        0.5 * (stats[a].iqr + stats[b].iqr));
+                    if (ciDisjoint && gap >= minSep)
+                        return true;
+                }
+            }
+            return false;
+        };
+
+        std::map<int, std::map<int, std::vector<double>>> byVelCc1;
+        for (const auto& s : finiteSamples)
+            if (s.cc1.has_value() && *s.cc1 >= 0)
+                byVelCc1[s.velocity][*s.cc1].push_back (s.ms);
+
+        int multiCc1VelsN2 = 0;
+        int multiCc1VelsN1 = 0;
+        for (const auto& [v, cmap] : byVelCc1)
+        {
+            (void) v;
+            int g2 = 0, g1 = 0;
+            for (const auto& [c, vals] : cmap)
+            {
+                (void) c;
+                if (vals.size() >= 2) ++g2;
+                if (! vals.empty())   ++g1;
+            }
+            if (g2 >= 2) ++multiCc1VelsN2;
+            if (g1 >= 2) ++multiCc1VelsN1;
+        }
+
+        if (multiCc1VelsN2 >= 2)
+        {
+            for (const auto& [v, cmap] : byVelCc1)
+            {
+                (void) v;
+                if (hasDistinctPair (cmap, 2))
+                {
+                    out.hasDistinctCc1 = true;
+                    break;
+                }
+            }
+        }
+        else if (multiCc1VelsN1 >= 2)
+        {
+            // Small multi-velocity slice (e.g. 1 sample per vel x CC1): require
+            // every velocity slice with >= 2 CC1 values to show a distinct gap.
+            bool allDistinct = true;
+            for (const auto& [v, cmap] : byVelCc1)
+            {
+                (void) v;
+                if (cmap.size() >= 2 && ! hasDistinctPair (cmap, 1))
+                {
+                    allDistinct = false;
+                    break;
+                }
+            }
+            out.hasDistinctCc1 = allDistinct;
+        }
+        else
+        {
+            std::map<int, std::vector<double>> pooledCc1;
+            for (const auto& s : finiteSamples)
+                if (s.cc1.has_value() && *s.cc1 >= 0)
+                    pooledCc1[*s.cc1].push_back (s.ms);
+            out.hasDistinctCc1 = hasDistinctPair (pooledCc1, 2);
         }
     }
 

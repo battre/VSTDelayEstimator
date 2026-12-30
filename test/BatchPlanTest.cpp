@@ -23,6 +23,7 @@
 #include <juce_core/juce_core.h>
 
 #include "../audio_plugin/io/YamlIO.h"
+#include "../audio_plugin/measure/PlanExpansion.h"
 #include "../audio_plugin/schemas/Articulation.h"
 #include "../audio_plugin/schemas/BatchPlan.h"
 #include "../audio_plugin/schemas/InstrumentSummary.h"
@@ -93,15 +94,22 @@ TEST (BatchPlanSchema, EnumRoundTrips)
     }
     EXPECT_EQ (batchItemStatusFromString ("bogus"), std::nullopt);
 
-    EXPECT_EQ (builtInSamplingProfileNames(), (std::vector<std::string> { "full", "balanced", "survey" }));
+    EXPECT_EQ (builtInSamplingProfileNames(), (std::vector<std::string> { "full", "smart", "balanced", "survey" }));
     EXPECT_TRUE (isBuiltInSamplingProfile ("full"));
+    EXPECT_TRUE (isBuiltInSamplingProfile ("SMART"));
     EXPECT_TRUE (isBuiltInSamplingProfile ("BALANCED"));
     EXPECT_TRUE (isBuiltInSamplingProfile ("Survey"));
     EXPECT_FALSE (isBuiltInSamplingProfile ("my_custom"));
     EXPECT_EQ (normalizeSamplingProfileName ("FULL"), "full");
+    EXPECT_EQ (normalizeSamplingProfileName (" Smart "), "smart");
     EXPECT_EQ (normalizeSamplingProfileName ("  Balanced "), "balanced");
     EXPECT_EQ (normalizeSamplingProfileName ("  MyCustom "), "MyCustom");
     EXPECT_EQ (normalizeSamplingProfileName (""), "full");
+    ASSERT_TRUE (getBuiltInSamplingProfile ("smart").has_value());
+    EXPECT_TRUE (getBuiltInSamplingProfile ("smart")->smartPruning);
+    EXPECT_EQ   (getBuiltInSamplingProfile ("smart")->warmupRepetitions, 0);
+    EXPECT_EQ   (getBuiltInSamplingProfile ("smart")->adaptiveRepetitions, std::optional<bool> (true));
+    EXPECT_FALSE (getBuiltInSamplingProfile ("full")->smartPruning);
     EXPECT_TRUE (getBuiltInSamplingProfile ("balanced").has_value());
     EXPECT_FALSE (getBuiltInSamplingProfile ("fast").has_value());
 }
@@ -168,7 +176,7 @@ instruments:
 )";
     const auto plan = batchPlanFromYaml (minimalYaml);
     EXPECT_EQ (plan.schemaVersion, 1);
-    EXPECT_EQ (plan.defaultTimeoutMin, 90);
+    EXPECT_EQ (plan.defaultTimeoutMin, 120);
     ASSERT_EQ (plan.instruments.size(), 1u);
     const auto& inst = plan.instruments[0];
     EXPECT_EQ (inst.priority, 2);
@@ -1031,6 +1039,86 @@ TEST (CliSync, PruneObsoleteCellsAndRearmWarmups)
     const auto reloaded = vstdelayest::io::YamlIO::load (manifestFile).as<Manifest>();
     ASSERT_EQ (reloaded.cells.size(), 1u);
     EXPECT_EQ (reloaded.cells[0].cellId, keptId);
+}
+
+TEST (BatchPlanSchema, SmartPruningProfileRoundTripAndPlanExpansionBudget)
+{
+    BatchPlan plan;
+    plan.name = "Smart Pruning Plan";
+    SamplingProfileConfig csb;
+    csb.noteStep          = 3;
+    csb.velocities        = { 35, 80, 115 };
+    csb.warmupRepetitions = 1;
+    csb.smartPruning      = true;
+    plan.profiles["csb_smart"] = csb;
+
+    const std::string yaml = batchPlanToYaml (plan);
+    EXPECT_NE (yaml.find ("smart_pruning: true"), std::string::npos);
+    const auto decoded = batchPlanFromYaml (yaml);
+    ASSERT_EQ (decoded.profiles.count ("csb_smart"), 1u);
+    EXPECT_TRUE (decoded.profiles.at ("csb_smart").smartPruning);
+
+    LegatoConfig legCfg;
+    legCfg.holdFirstMs  = 1000;
+    legCfg.holdSecondMs = 1000;
+    legCfg.intervals    = { 2, 5, 7 };
+    legCfg.directions   = { LegatoDirection::Up, LegatoDirection::Down };
+
+    // 1. Wide 5-octave legato with RR=11 (like CSB Full Ensemble Legato Marcato Overlay):
+    //    reps 11 -> 1 (since uniquePerVel >= 80), warmup untouched, step stays 3.
+    MeasurementDefaults defaults;
+    Articulation wideLeg;
+    wideLeg.name                      = "Legato Marcato Overlay";
+    wideLeg.type                      = ArticulationType::Legato;
+    wideLeg.range                     = PlayableRange { 26, 88, 3 };
+    wideLeg.legato                    = legCfg;
+    wideLeg.velocitiesOverride        = std::vector<int> { 64, 107 };
+    wideLeg.cc1Override               = std::vector<int> { 38, 101 };
+    wideLeg.repetitionsOverride       = 11;
+    wideLeg.warmupRepetitionsOverride = 1;
+
+    const auto sp1 = vstdelayest::measure::applySmartPruning (wideLeg, defaults);
+    EXPECT_TRUE (sp1.modified);
+    EXPECT_EQ   (sp1.oldWarmups, 1);
+    EXPECT_EQ   (sp1.newWarmups, 0);
+    EXPECT_EQ   (sp1.oldReps, 11);
+    EXPECT_EQ   (sp1.newReps, 1);
+    EXPECT_EQ   (sp1.newStep, 3);
+    EXPECT_LE   (sp1.newCells, 800);
+    EXPECT_EQ   (wideLeg.warmupRepetitionsOverride, std::optional<int> (0));
+    EXPECT_EQ   (wideLeg.adaptiveRepetitions, std::optional<bool> (true));
+
+    // 2. 4-vel x 3-CC1 legato with RR=6 (like CSS Cellos Legato Espressivo):
+    //    caps reps 6 -> 1 AND coarsens step 3 -> 4 to fit <= 800 while keeping >= 10 notes.
+    Articulation hugeLeg;
+    hugeLeg.name                      = "Legato Espressivo";
+    hugeLeg.type                      = ArticulationType::Legato;
+    hugeLeg.range                     = PlayableRange { 36, 80, 3 };
+    hugeLeg.legato                    = legCfg;
+    hugeLeg.velocitiesOverride        = std::vector<int> { 5, 37, 82, 114 };
+    hugeLeg.cc1Override               = std::vector<int> { 10, 57, 111 };
+    hugeLeg.repetitionsOverride       = 6;
+    hugeLeg.warmupRepetitionsOverride = 1;
+
+    const auto sp2 = vstdelayest::measure::applySmartPruning (hugeLeg, defaults);
+    EXPECT_TRUE (sp2.modified);
+    EXPECT_EQ   (sp2.newReps, 1);
+    EXPECT_GT   (sp2.newStep, 3);
+    EXPECT_LE   (sp2.newCells, 800);
+    EXPECT_GE   ((hugeLeg.range.high - hugeLeg.range.low) / hugeLeg.range.step + 1, 10);
+    EXPECT_EQ   (hugeLeg.warmupRepetitionsOverride, std::optional<int> (0));
+
+    // 3. Narrow short articulation with RR=4 stays at reps=4 and step=3.
+    Articulation narrowShort;
+    narrowShort.name                = "Spiccato";
+    narrowShort.type                = ArticulationType::Short;
+    narrowShort.range               = PlayableRange { 48, 72, 3 };
+    narrowShort.velocitiesOverride  = std::vector<int> { 40, 80, 110 };
+    narrowShort.repetitionsOverride = 4;
+
+    const auto sp3 = vstdelayest::measure::applySmartPruning (narrowShort, defaults);
+    EXPECT_EQ (sp3.newReps, 4);
+    EXPECT_EQ (sp3.newStep, 3);
 }
 
 }  // namespace

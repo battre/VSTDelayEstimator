@@ -699,3 +699,223 @@ TEST (HtmlReport, RendersVelocityZonesCardAndPrimaryZoneBadge)
     EXPECT_TRUE (html.contains ("distinct_velocity_zone"));
     EXPECT_TRUE (html.contains ("RR 6&#215; attack &#183; 1&#215; transition"));
 }
+
+TEST (HtmlReport, FlatLegatoTransitionSuppressesOverviewVelocitySubRows)
+{
+    TempReportProject tmp;
+
+    schemas::Articulation leg;
+    leg.name       = "Legato";
+    leg.type       = schemas::ArticulationType::Legato;
+    leg.range      = schemas::PlayableRange { 40, 72, 3 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legato.yaml"), YAML::Node (leg));
+
+    schemas::Project ps;
+    ps.name          = "CSB 2 Trombones";
+    ps.articulations = { "articulations/legato.yaml" };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "Kontakt 8";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    const auto legKey = measure::sanitiseArticulationKey (leg.name);
+    for (int i = 0; i < 6; ++i)
+    {
+        const int note = 46 + i * 3;
+        for (const int vel : { 64, 96 })
+        {
+            const std::string id = legKey + "__n" + std::to_string (note) + "from"
+                                 + std::to_string (note - 2) + "_up__v" + std::to_string (vel)
+                                 + "__c1_80__c11_127__r0";
+            schemas::ManifestCell mc;
+            mc.cellId       = id;
+            mc.featuresPath = "cells/" + id + ".yaml";
+            mc.status       = schemas::CellStatus::Done;
+            manifest.cells.push_back (mc);
+
+            YAML::Node root;
+            // Attack IS velocity-tiered (52 ms vs 70 ms), Transition is flat (~207 ms at both).
+            root["metrics"]["sustain_onset_ms"]["early_peak_threshold"]   = (vel == 64 ? 52.0 : 70.0) + (i % 3);
+            root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"]  = 206.0 + (i % 3);
+            root["metrics"]["peak_dbfs"]                                  = -14.0;
+            tmp.writeFeatures (mc.featuresPath, root);
+        }
+    }
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    measure::VelocityZoneProfile vz;
+    vz.articulationKey  = legKey;
+    vz.articulationName = leg.name;
+    vz.startNote        = 54;
+    vz.probeNote        = 56;
+    vz.zones            = { { 1, 127, 201.3, 13 } };
+    vz.attackZones      = { { 1, 64, 65.4, 9 }, { 65, 127, 75.4, 7 } };
+    measure::saveVelocityZonesFile (tmp.runDir.getChildFile ("velocity_zones.yaml"), { vz });
+
+    const auto outFile = tmp.root.getChildFile ("report_flat_legato.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+    // Legato Attack IS velocity-tiered -> shows v1-64 and v65-127 sub-rows.
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("<span class=\"vel-line\">v1\xe2\x80\x93" "64: -53 ms</span>")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("<span class=\"vel-line\">v65\xe2\x80\x93" "127: -71 ms</span>")));
+    // Legato Transition is NOT velocity-tiered -> must NOT emit redundant v64 / v96 sub-rows.
+    EXPECT_FALSE (html.contains ("<span class=\"vel-line\">v64:"));
+    EXPECT_FALSE (html.contains ("<span class=\"vel-line\">v96:"));
+}
+
+TEST (HtmlReport, LegatoAttackRendersOwnCc1ProbeChartAndZoneLabels)
+{
+    TempReportProject tmp;
+
+    schemas::Articulation leg;
+    leg.name  = "Legato Muted";
+    leg.type  = schemas::ArticulationType::Legato;
+    leg.range = schemas::PlayableRange { 40, 72, 3 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legatomuted.yaml"), YAML::Node (leg));
+
+    schemas::Project ps;
+    ps.name          = "CSB 2 Trombones";
+    ps.articulations = { "articulations/legatomuted.yaml" };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "Kontakt 8";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    const auto legKey = measure::sanitiseArticulationKey (leg.name);
+    for (int i = 0; i < 6; ++i)
+    {
+        const int note = 46 + i * 3;
+        for (const int cc1 : { 19, 83 })
+        {
+            const std::string id = legKey + "__n" + std::to_string (note) + "from"
+                                 + std::to_string (note - 2) + "_up__v80__c1_"
+                                 + std::to_string (cc1) + "__c11_127__r0";
+            schemas::ManifestCell mc;
+            mc.cellId       = id;
+            mc.featuresPath = "cells/" + id + ".yaml";
+            mc.status       = schemas::CellStatus::Done;
+            manifest.cells.push_back (mc);
+
+            YAML::Node root;
+            // Attack has 2 distinct CC1 zones (36 ms vs 56 ms); Transition is flat (~50 ms).
+            root["metrics"]["sustain_onset_ms"]["early_peak_threshold"]  = (cc1 == 19 ? 35.0 : 55.0) + (i % 3);
+            root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"] = 50.0 + (i % 3);
+            root["metrics"]["peak_dbfs"]                                 = -14.0;
+            tmp.writeFeatures (mc.featuresPath, root);
+        }
+    }
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    measure::Cc1ZoneProfile cz;
+    cz.articulationKey  = legKey;
+    cz.articulationName = leg.name;
+    cz.probeNote        = 56;
+    cz.startNote        = 54;
+    cz.points           = { { 12, 50.0, true }, { 64, 50.5, true }, { 127, 50.0, true } };
+    cz.zones            = { { 0, 127, 50.0, 11 } };
+    cz.attackPoints     = { { 12, 36.0, true }, { 38, 36.0, true }, { 39, 56.0, true }, { 110, 56.0, true } };
+    cz.attackZones      = { { 0, 38, 36.0, 4 }, { 39, 127, 56.0, 7 } };
+    measure::saveCc1ZonesFile (tmp.runDir.getChildFile ("cc1_zones.yaml"), { cz });
+
+    const auto outFile = tmp.root.getChildFile ("report_legato_atk_cc1.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+    // Legato Attack gets its own CC1-Zone Boundary Probe card and CC1 0-38 / 39-127 labels.
+    EXPECT_TRUE (html.contains ("<h3>CC1-Zone Boundary Probe</h3>"));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("CC1 0\xe2\x80\x93" "38: -36 ms")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("CC1 39\xe2\x80\x93" "127: -56 ms")));
+}
+
+TEST (HtmlReport, CrossSlicesVelocityAndCc1BoundaryProbeTables)
+{
+    TempReportProject tmp;
+
+    schemas::Articulation leg;
+    leg.name  = "Legato Expressive";
+    leg.type  = schemas::ArticulationType::Legato;
+    leg.range = schemas::PlayableRange { 58, 72, 2 };
+    io::YamlIO::saveAtomic (tmp.root.getChildFile ("articulations/legatoexpressive.yaml"), YAML::Node (leg));
+
+    schemas::Project ps;
+    ps.name          = "CSW Solo Oboe";
+    ps.articulations = { "articulations/legatoexpressive.yaml" };
+    project::Project proj (tmp.root, ps);
+
+    schemas::Manifest manifest;
+    manifest.pluginName = "Kontakt 8";
+    manifest.sampleRate = 48000;
+    manifest.blockSize  = 512;
+
+    const auto legKey = measure::sanitiseArticulationKey (leg.name);
+    for (int i = 0; i < 4; ++i)
+    {
+        const int note = 62 + i * 2;
+        for (const int vel : { 32, 96 })
+        {
+            for (const int cc1 : { 27, 91 })
+            {
+                const std::string id = legKey + "__n" + std::to_string (note) + "from"
+                                     + std::to_string (note - 2) + "_up__v" + std::to_string (vel)
+                                     + "__c1_" + std::to_string (cc1) + "__c11_127__r0";
+                schemas::ManifestCell mc;
+                mc.cellId       = id;
+                mc.featuresPath = "cells/" + id + ".yaml";
+                mc.status       = schemas::CellStatus::Done;
+                manifest.cells.push_back (mc);
+
+                // Distinct medians per (vel, cc1):
+                //   v32/cc27 = 220, v32/cc91 = 240, v96/cc27 = 100, v96/cc91 = 120
+                const double transMs = (vel == 32 ? 220.0 : 100.0) + (cc1 == 91 ? 20.0 : 0.0);
+                YAML::Node root;
+                root["metrics"]["sustain_onset_ms"]["early_peak_threshold"]  = 70.0;
+                root["metrics"]["legato_onset_ms"]["targeted_spectral_flux"] = transMs;
+                root["metrics"]["peak_dbfs"]                                 = -14.0;
+                tmp.writeFeatures (mc.featuresPath, root);
+            }
+        }
+    }
+    io::YamlIO::saveAtomic (tmp.runDir.getChildFile ("manifest.yaml"), YAML::Node (manifest));
+
+    measure::VelocityZoneProfile vz;
+    vz.articulationKey  = legKey;
+    vz.articulationName = leg.name;
+    vz.startNote        = 60;
+    vz.probeNote        = 62;
+    vz.points           = { { 32, 220.0, true }, { 96, 100.0, true } };
+    vz.zones            = { { 1, 64, 220.0, 2 }, { 65, 127, 100.0, 2 } };
+    measure::saveVelocityZonesFile (tmp.runDir.getChildFile ("velocity_zones.yaml"), { vz });
+
+    measure::Cc1ZoneProfile cz;
+    cz.articulationKey  = legKey;
+    cz.articulationName = leg.name;
+    cz.startNote        = 60;
+    cz.probeNote        = 62;
+    cz.points           = { { 27, 100.0, true }, { 91, 120.0, true } };
+    cz.zones            = { { 0, 55, 100.0, 2 }, { 56, 127, 120.0, 2 } };
+    measure::saveCc1ZonesFile (tmp.runDir.getChildFile ("cc1_zones.yaml"), { cz });
+
+    const auto outFile = tmp.root.getChildFile ("report_cross_slice.html");
+    const auto res = analysis::writeHtmlReport (proj, tmp.runDir, outFile);
+    ASSERT_TRUE (res.ok) << res.errorMessage;
+
+    const auto html = outFile.loadFileAsString();
+    // Velocity-Zone Boundary Probe table has CC1-filtered panes
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("Full-scale filtered to CC1 0\xe2\x80\x93" "55")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("Full-scale filtered to CC1 56\xe2\x80\x93" "127")));
+    // CC1-Zone Boundary Probe table has Velocity-filtered panes
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("Full-scale filtered to v1\xe2\x80\x93" "64")));
+    EXPECT_TRUE (html.contains (juce::String::fromUTF8 ("Full-scale filtered to v65\xe2\x80\x93" "127")));
+    // Sliced medians appear in the respective panes (220.0 / 240.0 for v1-64, 100.0 / 120.0 for v65-127)
+    EXPECT_TRUE (html.contains ("220.0 ms<span class=\"sub\">(N=4)</span>"));
+    EXPECT_TRUE (html.contains ("240.0 ms<span class=\"sub\">(N=4)</span>"));
+    EXPECT_TRUE (html.contains ("100.0 ms<span class=\"sub\">(N=4)</span>"));
+    EXPECT_TRUE (html.contains ("120.0 ms<span class=\"sub\">(N=4)</span>"));
+}

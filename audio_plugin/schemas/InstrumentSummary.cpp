@@ -175,6 +175,11 @@ Node convert<ArticulationSummary>::encode (const ArticulationSummary& rhs)
         node["pooled_median_ms"]       = rhs.pooledMedianMs;
     if (rhs.pooledTrackDelayMs != 0)
         node["pooled_track_delay_ms"]  = rhs.pooledTrackDelayMs;
+    if (rhs.pooledCiLowMs != 0.0 || rhs.pooledCiHighMs != 0.0)
+    {
+        node["pooled_ci_low_ms"]       = rhs.pooledCiLowMs;
+        node["pooled_ci_high_ms"]      = rhs.pooledCiHighMs;
+    }
     if (! rhs.headlineBasis.empty())
         node["headline_basis"]         = rhs.headlineBasis;
     if (rhs.headlineZoneMin > 0 && rhs.headlineZoneMax >= rhs.headlineZoneMin)
@@ -353,6 +358,8 @@ bool convert<ArticulationSummary>::decode (const Node& node, ArticulationSummary
     }
     if (const auto n = present ("pooled_median_ms"))            rhs.pooledMedianMs                 = n.as<double>();
     if (const auto n = present ("pooled_track_delay_ms"))       rhs.pooledTrackDelayMs             = n.as<int>();
+    if (const auto n = present ("pooled_ci_low_ms"))            rhs.pooledCiLowMs                  = n.as<double>();
+    if (const auto n = present ("pooled_ci_high_ms"))           rhs.pooledCiHighMs                 = n.as<double>();
     if (const auto n = present ("headline_basis"))              rhs.headlineBasis                  = n.as<std::string>();
     if (const auto z = present ("headline_zone"))
     {

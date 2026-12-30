@@ -480,33 +480,53 @@ void Pipeline::runOneCell (const Cell& cell,
     renderOpts.earlyStopThresholdDbfs = kEarlyStopThresholdDbfs;
     renderOpts.earlyStopHoldSamples   = msToSamples (kEarlyStopHoldMs, cfg.sampleRate);
 
-    auto fullAudio = OfflineRenderer::render (manager, settings.pluginId,
-                                                 fullMidi, totalSamples, renderOpts);
-
-    // If the cell did not early-stop on silence and ended with residual energy
-    // above -70 dBFS (e.g. a wet reverb tail), flush the plugin in-place before
-    // the next cell so reverb cannot bleed across cells.  Dry patches that
-    // already early-stopped skip this completely.
-    if (fullAudio.getNumSamples() >= totalSamples)
+    auto renderAndFlush = [&]() -> juce::AudioBuffer<float>
     {
-        const int tailCheckSamples = std::min (fullAudio.getNumSamples(),
-                                               msToSamples (static_cast<int> (kFlushHoldMs), cfg.sampleRate));
-        const int tailCheckStart   = std::max (0, fullAudio.getNumSamples() - tailCheckSamples);
-        const float tailDbfs       = features::linearToDbfs (
-            features::rms (fullAudio, tailCheckStart, tailCheckSamples));
-        if (tailDbfs >= kEarlyStopThresholdDbfs)
+        auto audio = OfflineRenderer::render (manager, settings.pluginId,
+                                              fullMidi, totalSamples, renderOpts);
+
+        // If the cell did not early-stop on silence and ended with residual energy
+        // above -70 dBFS (e.g. a wet reverb tail), flush the plugin in-place before
+        // the next cell so reverb cannot bleed across cells.  Dry patches that
+        // already early-stopped skip this completely.
+        if (audio.getNumSamples() >= totalSamples)
         {
-            OfflineRenderer::FlushOptions flushOpts;
-            flushOpts.sampleRate    = cfg.sampleRate;
-            flushOpts.blockSize     = settings.blockSize;
-            flushOpts.numChannels   = 2;
-            flushOpts.thresholdDbfs = kEarlyStopThresholdDbfs;
-            flushOpts.holdMs        = kFlushHoldMs;
-            flushOpts.maxFlushMs    = kFlushMaxMs;
-            flushOpts.bpm           = settings.bpm;
-            OfflineRenderer::flushTail (manager, settings.pluginId, flushOpts);
+            const int tailCheckSamples = std::min (audio.getNumSamples(),
+                                                   msToSamples (static_cast<int> (kFlushHoldMs), cfg.sampleRate));
+            const int tailCheckStart   = std::max (0, audio.getNumSamples() - tailCheckSamples);
+            const float tailDbfs       = features::linearToDbfs (
+                features::rms (audio, tailCheckStart, tailCheckSamples));
+            if (tailDbfs >= kEarlyStopThresholdDbfs)
+            {
+                OfflineRenderer::FlushOptions flushOpts;
+                flushOpts.sampleRate    = cfg.sampleRate;
+                flushOpts.blockSize     = settings.blockSize;
+                flushOpts.numChannels   = 2;
+                flushOpts.thresholdDbfs = kEarlyStopThresholdDbfs;
+                flushOpts.holdMs        = kFlushHoldMs;
+                flushOpts.maxFlushMs    = kFlushMaxMs;
+                flushOpts.bpm           = settings.bpm;
+                OfflineRenderer::flushTail (manager, settings.pluginId, flushOpts);
+            }
         }
+        return audio;
+    };
+
+    const int effectiveWarmups = std::max (
+        0, cfg.articulation.warmupRepetitionsOverride.value_or (
+               settings.measurementDefaults.warmupRepetitions));
+
+    // When per-cell warmups are disabled (warmup_repetitions == 0), run a
+    // single throwaway warmup hit on the first cell of each articulation to
+    // settle keyswitch / script / engine state without multiplying total cells.
+    if (! cell.isWarmup && effectiveWarmups == 0
+        && warmedArticulations.count (cell.articulationName) == 0)
+    {
+        (void) renderAndFlush();
+        warmedArticulations.insert (cell.articulationName);
     }
+
+    auto fullAudio = renderAndFlush();
 
     // Re-query plugin latency after render: some plugins only report their
     // real PDC after prepareToPlay() or change it when an articulation
@@ -514,6 +534,20 @@ void Pipeline::runOneCell (const Cell& cell,
     const int cellPdc = std::max (0, instance->getLatencySamples());
     pdcSamples          = cellPdc;
     manifest.pdcSamples = cellPdc;
+
+    const auto id = cellId (cell);
+
+    // Explicit per-cell warmup cells (e.g. `full` profile) only need to warm
+    // the plugin; skip feature extraction and WAV/YAML disk writes.
+    if (cell.isWarmup)
+    {
+        warmedArticulations.insert (cell.articulationName);
+        recordCellInManifest (id, {}, {}, schemas::CellStatus::Done);
+        doneCells.fetch_add (1, std::memory_order_acq_rel);
+        if (onCellComplete)
+            onCellComplete (id, schemas::CellStatus::Done);
+        return;
+    }
 
     StrategyConfig extractCfg = cfg;
     extractCfg.pdcSamples = cellPdc;
@@ -524,13 +558,27 @@ void Pipeline::runOneCell (const Cell& cell,
     // raw multi-channel buffer would dilute RMS / mono-fold averages across
     // all N channels and make measurement-time YAML disagree with post-hoc
     // AnalyzePage recomputations on the saved 2-channel WAV.
-    const int sliceStart   = measureStart;
-    const int sliceLen     = fullAudio.getNumSamples() - sliceStart;
-    const auto stereoAudio = sliceMainStereoBus (fullAudio, sliceStart, sliceLen);
+    const int sliceStart = measureStart;
+    auto stereoAudio = sliceMainStereoBus (fullAudio, sliceStart,
+                                           fullAudio.getNumSamples() - sliceStart);
+    auto metrics = strategy.extract (stereoAudio, strategyOut, extractCfg);
 
-    const auto metrics = strategy.extract (stereoAudio, strategyOut, extractCfg);
+    // Safety net when per-cell warmups are disabled: if an un-warmed cell ever
+    // renders silent (e.g. a purged/lazy-loaded sample that missed its first
+    // offline trigger), automatically re-render that single cell once.
+    if (effectiveWarmups == 0 && analysis::isSilentCell (toMetricsRead (metrics)))
+    {
+        fullAudio = renderAndFlush();
+        const int retryPdc = std::max (0, instance->getLatencySamples());
+        pdcSamples            = retryPdc;
+        manifest.pdcSamples   = retryPdc;
+        extractCfg.pdcSamples = retryPdc;
+        stereoAudio = sliceMainStereoBus (fullAudio, sliceStart,
+                                          fullAudio.getNumSamples() - sliceStart);
+        metrics = strategy.extract (stereoAudio, strategyOut, extractCfg);
+    }
 
-    if (! cell.isWarmup && repController != nullptr)
+    if (repController != nullptr)
     {
         const auto read    = toMetricsRead (metrics);
         const bool silent  = analysis::isSilentCell (read);
@@ -547,9 +595,8 @@ void Pipeline::runOneCell (const Cell& cell,
     }
 
     persistAudio    (cell, stereoAudio);
-    persistFeatures (cell, extractCfg.articulation, metrics, cellPdc);
+    persistFeatures (cell, extractCfg.articulation, metrics, extractCfg.pdcSamples);
 
-    const auto id = cellId (cell);
     recordCellInManifest (id,
                             audioPathFor    (cell).getRelativePathFrom (settings.outDir).toStdString(),
                             featuresPathFor (cell).getRelativePathFrom (settings.outDir).toStdString(),

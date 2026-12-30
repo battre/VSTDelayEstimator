@@ -63,7 +63,7 @@ enum class OnsetDetectorKind
     HighFrequencyContent,     ///< STFT magnitude weighted by bin index
     HighPassRmsDerivative,    ///< RMS derivative on a zero-phase HP-filtered signal
     PerceptualAttackTime,     ///< Gordon (1987) loudness-slope-weighted time centroid
-    EarlyPeakThreshold,       ///< Emergence + local early-peak threshold (−12 dB within 150 ms)
+    EarlyPeakThreshold,       ///< Emergence + local early-peak threshold (−10 dB within 150 ms)
 };
 
 [[nodiscard]] const char* toString (OnsetDetectorKind k) noexcept;

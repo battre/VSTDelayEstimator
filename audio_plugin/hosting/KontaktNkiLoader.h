@@ -100,7 +100,8 @@ private:
                                              const juce::File&          nkiFile,
                                              int                        settleTimeoutMs,
                                              std::string&               errorOut,
-                                             int                        dropTimeoutMs = 15000,
-                                             const juce::File&          snapshotFile  = {});
+                                             int                        dropTimeoutMs   = 15000,
+                                             const juce::File&          snapshotFile    = {},
+                                             bool                       pumpAudioBlocks = false);
 
 }  // namespace vstdelayest::hosting

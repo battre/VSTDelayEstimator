@@ -330,6 +330,11 @@ TEST (Suggestions, S5OffsetIgnoredAndDeviationListed)
     ASSERT_NE (s5, nullptr);
     ASSERT_EQ (s5->cellIds.size(), 1u);
     EXPECT_EQ (s5->cellIds[0], samples[5].cellId);
+    const auto evIt = s5->evidence.find (samples[5].cellId);
+    ASSERT_NE (evIt, s5->evidence.end());
+    EXPECT_NE (evIt->second.find ("active: "), std::string::npos);
+    EXPECT_NE (evIt->second.find ("pitch_departure: "), std::string::npos);
+    EXPECT_NE (evIt->second.find ("similar cells median: "), std::string::npos);
 }
 
 // ── S6: velocity_probe_mismatch ──────────────────────────────────────────────

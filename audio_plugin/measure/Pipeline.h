@@ -20,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -223,6 +224,7 @@ private:
     int                                   nextCellIndex    { 0 };
     std::unordered_map<std::string,
                           const schemas::Articulation*>  artIndex;
+    std::set<std::string>                 warmedArticulations;
     int                                   pdcSamples       { 0 };
     std::unique_ptr<AdaptiveRepetitionController> repController;
     int                                   lastSavedClosedBursts { 0 };

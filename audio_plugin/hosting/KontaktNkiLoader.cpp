@@ -222,7 +222,8 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
                                int                        settleTimeoutMs,
                                std::string&               errorOut,
                                int                        dropTimeoutMs,
-                               const juce::File&          snapshotFile)
+                               const juce::File&          snapshotFile,
+                               bool                       pumpAudioBlocks)
 {
     errorOut.clear();
 
@@ -389,9 +390,41 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
         return true;
     };
 
+    // Pump silent audio blocks interleaved with UI message-loop ticks so
+    // Kontakt KSP scripts (`on init` / `on persistence_changed` with `wait()`,
+    // e.g. CineBrass PRO) finish initializing while the editor is live.
+    // Only enabled in headless CLI mode where no live audio thread is running.
+    auto pumpAudioAndUi = [&] ()
+    {
+        if (! pumpAudioBlocks)
+            return;
+
+        constexpr double kPumpSr        = 48000.0;
+        constexpr int    kPumpBlockSize = 512;
+        constexpr int    kPumpBlocks    = 140;  // ~1.5 s of audio time
+
+        if (plugin.getSampleRate() <= 0.0 || plugin.getBlockSize() <= 0)
+            plugin.prepareToPlay (kPumpSr, kPumpBlockSize);
+
+        const int bs = std::max (64, plugin.getBlockSize() > 0 ? plugin.getBlockSize() : kPumpBlockSize);
+        const int ch = std::max ({ 2, plugin.getTotalNumInputChannels(), plugin.getTotalNumOutputChannels() });
+        juce::AudioBuffer<float> silent (ch, bs);
+        juce::MidiBuffer         emptyMidi;
+
+        for (int b = 0; b < kPumpBlocks; ++b)
+        {
+            silent.clear();
+            emptyMidi.clear();
+            plugin.processBlock (silent, emptyMidi);
+            if ((b % 5) == 4)
+                KontaktNkiLoader::pumpDispatchLoopUntil (10);
+        }
+    };
+
     bool nkiChanged = false;
     if (! dropAndSettle (nkiFile, "NKI", nkiChanged))
         return false;
+    pumpAudioAndUi();
 
     if (snapshotFile != juce::File{})
     {
@@ -405,6 +438,7 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
                        + "' (snapshot drop may not be supported for this patch).";
             return false;
         }
+        pumpAudioAndUi();
     }
 
     return true;

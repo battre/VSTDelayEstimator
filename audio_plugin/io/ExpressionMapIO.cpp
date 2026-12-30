@@ -714,10 +714,15 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
         return schemas::ArticulationType::Legato;
     }
 
-    // 2. Short — plucked, struck, detached, accented, and sweeping/dynamic
-    //    envelope articulations (Crescendo, Decrescendo, Diminuendo, Swell,
-    //    Marcato, Rips, Upbeats) where pitch or loudness changes continuously
-    //    without a steady-state sustain plateau.
+    // Crescendos and swells (including "Crescendo Short" / "Swells Short")
+    // need the 3 s Sustain note hold so ShortStrategy's 100 ms note-off does
+    // not cut off the swell while it is still at ppp.
+    if (hasTokenPrefix (tokens, "cresc") || hasTokenPrefix (tokens, "swell"))
+        return schemas::ArticulationType::Sustain;
+
+    // 2. Short — plucked, struck, detached, accented, and falling-envelope
+    //    articulations (Decrescendo, Diminuendo, Marcato, Rips, Upbeats) where
+    //    the attack peaks immediately without a steady-state sustain plateau.
     static constexpr const char* kShortPhrases[] = {
         "flutter short", "double tongue", "triple tongue",
         "muted short", "key click"
@@ -732,7 +737,7 @@ schemas::ArticulationType classifyArticulationName (const juce::String& name)
         "stacc", "spicc", "pizz", "bartok", "snap", "marc", "martel",
         "sforz", "short", "ricochet", "jete", "saltando", "detach",
         "tongued", "pluck", "strum", "slap", "perc", "brushed", "doit", "shake",
-        "cresc", "decresc", "dimin", "swell", "upbeat"
+        "decresc", "dimin", "upbeat"
     };
     for (const auto* p : kShortPrefixes)
     {

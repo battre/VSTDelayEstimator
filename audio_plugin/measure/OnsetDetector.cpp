@@ -700,7 +700,7 @@ private:
 // ── PerceptualAttackTimeOnsetDetector ───────────────────────────────────────
 //
 // Gordon (1987) Perceptual Attack Time: computes a short RMS envelope,
-// applies logarithmic loudness compression L(t) = log(1 + 100 * rms(t)),
+// applies Stevens' sone loudness power law L(t) = (rms(t) / peakRms)^0.6,
 // isolates the rising attack region up to the peak RMS (gated by
 // rmsPeakFloorDb), weights each hop by its squared positive loudness slope
 // w(t) = max(0, L(t) - L(t-1))^2, and returns the weighted time centroid
@@ -756,19 +756,34 @@ public:
         if (peakRms < kMinRms)
             return std::nullopt;
 
+        // Stop integrating once the attack reaches 90% of peakRms so flat
+        // sustain-plateau cycle ripple (on unsmoothed 3 ms RMS windows) never
+        // pulls the PAT centroid past the physical attack peak.
+        const float ninetyPct = 0.90f * peakRms;
+        std::size_t attackEndIdx = peakIdx;
+        for (std::size_t i = 0; i <= peakIdx; ++i)
+        {
+            if (rmsVals[i] >= ninetyPct)
+            {
+                attackEndIdx = i;
+                break;
+            }
+        }
+        if (attackEndIdx == 0)
+            return std::nullopt;
+
         const float floorLin = peakRms * features::dbfsToLinear (static_cast<float> (peakFloorDbParam));
 
-        // Normalise RMS by peakRms (scoped to the search window) before log
-        // compression so quiet and loud velocities receive identical loudness
-        // weighting, matching Sustain PerceptualAttackTime.
+        // Normalise RMS by peakRms (scoped to the search window) and apply
+        // Stevens' sone power law (r^0.6), matching Sustain PerceptualAttackTime.
         const double invPeak = 1.0 / static_cast<double> (peakRms);
-        std::vector<double> loudness (peakIdx + 1, 0.0);
-        for (std::size_t i = 0; i <= peakIdx; ++i)
-            loudness[i] = std::log1p (100.0 * static_cast<double> (rmsVals[i]) * invPeak);
+        std::vector<double> loudness (attackEndIdx + 1, 0.0);
+        for (std::size_t i = 0; i <= attackEndIdx; ++i)
+            loudness[i] = std::pow (std::max (0.0, static_cast<double> (rmsVals[i]) * invPeak), 0.6);
 
         double weightedSum = 0.0;
         double weightTotal = 0.0;
-        for (std::size_t i = 1; i <= peakIdx; ++i)
+        for (std::size_t i = 1; i <= attackEndIdx; ++i)
         {
             if (rmsVals[i] < floorLin)
                 continue;

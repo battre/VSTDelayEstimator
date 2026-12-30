@@ -139,14 +139,14 @@ std::optional<BatchItemStatus> batchItemStatusFromString (const std::string& s) 
 
 const std::vector<std::string>& builtInSamplingProfileNames() noexcept
 {
-    static const std::vector<std::string> kNames { "full", "balanced", "survey" };
+    static const std::vector<std::string> kNames { "full", "smart", "balanced", "survey" };
     return kNames;
 }
 
 bool isBuiltInSamplingProfile (const std::string& name) noexcept
 {
     const auto lower = toLowerAscii (juce::String (name).trim().toStdString());
-    return lower == "full" || lower == "balanced" || lower == "survey";
+    return lower == "full" || lower == "smart" || lower == "balanced" || lower == "survey";
 }
 
 std::optional<SamplingProfileConfig> getBuiltInSamplingProfile (const std::string& name)
@@ -160,6 +160,18 @@ std::optional<SamplingProfileConfig> getBuiltInSamplingProfile (const std::strin
         cfg.maxRepetitions      = 0;
         cfg.warmupRepetitions   = -1;
         cfg.adaptiveRepetitions = false;
+        cfg.smartPruning        = false;
+        return cfg;
+    }
+    if (lower == "smart")
+    {
+        SamplingProfileConfig cfg;
+        cfg.targetNotes         = 0;
+        cfg.noteStep            = 3;
+        cfg.maxRepetitions      = 0;
+        cfg.warmupRepetitions   = 0;
+        cfg.adaptiveRepetitions = true;
+        cfg.smartPruning        = true;
         return cfg;
     }
     if (lower == "balanced")
@@ -197,7 +209,7 @@ std::string normalizeSamplingProfileName (const std::string& name)
     if (trimmed.empty())
         return "full";
     const std::string lower = toLowerAscii (trimmed);
-    if (lower == "full" || lower == "balanced" || lower == "survey")
+    if (lower == "full" || lower == "smart" || lower == "balanced" || lower == "survey")
         return lower;
     return trimmed;
 }
@@ -706,6 +718,8 @@ Node convert<SamplingProfileConfig>::encode (const SamplingProfileConfig& rhs)
     }
     if (rhs.adaptiveRepetitions.has_value())
         node["adaptive_repetitions"] = *rhs.adaptiveRepetitions;
+    if (rhs.smartPruning)
+        node["smart_pruning"] = true;
 
     return node;
 }
@@ -816,6 +830,8 @@ bool convert<SamplingProfileConfig>::decode (const Node& node, SamplingProfileCo
     }
     if (const auto n = present ("adaptive_repetitions"))
         rhs.adaptiveRepetitions = n.as<bool>();
+    if (const auto n = present ("smart_pruning"))
+        rhs.smartPruning = n.as<bool>();
 
     return true;
 }

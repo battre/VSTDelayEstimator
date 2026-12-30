@@ -390,10 +390,16 @@ std::vector<VelocityZoneBand> detectVelocityZones (
         }
 
         // Cross-pair consistency check: when per-pair delays are available
-        // (numPairs >= 2), require a majority of probed pitch pairs to shift
-        // by >= plateauStepThreshold in the same direction.  Prevents a single
-        // jittery pitch pair from creating a phantom sub-30 ms velocity zone
-        // while the other pitch pairs stay completely flat.
+        // (numPairs >= 2), require either:
+        //   (a) a strict majority of probed pitch pairs to shift by
+        //       >= plateauStepThreshold in the same direction, OR
+        //   (b) both runs are near-zero-jitter plateaus (span <= 2 ms) AND
+        //       every valid pair strictly shifts in dirSign by >= 4 ms
+        //       (~1 STFT hop, rejecting completely flat 0 ms pairs) with at
+        //       least one pair shifting by >= plateauStepThreshold.
+        // Prevents a single jittery pitch pair from creating a phantom
+        // sub-30 ms zone while still catching clean deterministic zones
+        // where some pitch pairs shift by 1 STFT hop (~5.3 ms).
         auto pairsAgreeOnStep = [plateauStepThreshold] (const Cluster& a,
                                                         const Cluster& b,
                                                         double         dirSign) -> bool
@@ -408,7 +414,17 @@ std::vector<VelocityZoneBand> detectVelocityZones (
             if (numPairs < 2)
                 return true;  // no multi-pair telemetry available
 
+            auto runSpan = [] (const std::vector<double>& d) -> double
+            {
+                if (d.empty()) return 0.0;
+                const auto [mn, mx] = std::minmax_element (d.begin(), d.end());
+                return *mx - *mn;
+            };
+            const bool deterministicPlateaus = (runSpan (a.delays) <= 2.0 && runSpan (b.delays) <= 2.0);
+            constexpr double kMinUnanimousShiftMs = 4.0;
+
             std::size_t agreeing = 0;
+            std::size_t unanimousMoving = 0;
             std::size_t validPairs = 0;
             for (std::size_t pIdx = 0; pIdx < numPairs; ++pIdx)
             {
@@ -427,8 +443,12 @@ std::vector<VelocityZoneBand> detectVelocityZones (
                                     - velocity_zone_detail::computeMedian (aVals);
                 if (diff * dirSign >= plateauStepThreshold)
                     ++agreeing;
+                if (diff * dirSign >= kMinUnanimousShiftMs)
+                    ++unanimousMoving;
             }
-            return validPairs < 2 || (agreeing * 2 > validPairs);
+            if (validPairs < 2 || (agreeing * 2 > validPairs))
+                return true;
+            return deterministicPlateaus && (unanimousMoving == validPairs) && (agreeing >= 1);
         };
 
         // Only split at boundaries where BOTH adjacent runs are multi-point

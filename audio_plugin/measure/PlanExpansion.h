@@ -98,4 +98,37 @@ bool densifyRangeStepForMinSamples (schemas::Articulation&              articula
                                     const schemas::MeasurementDefaults& defaults,
                                     int                                 minTargetSamples = 50);
 
+/** Outcome summary of @ref applySmartPruning. */
+struct SmartPruningResult
+{
+    bool modified           { false };
+    bool enabledAdaptiveRep { false };
+    int  oldWarmups         { 0 };
+    int  newWarmups         { 0 };
+    int  oldReps            { 0 };
+    int  newReps            { 0 };
+    int  oldStep            { 0 };
+    int  newStep            { 0 };
+    int  oldCells           { 0 };
+    int  newCells           { 0 };
+};
+
+/** Apply fidelity-preserving smart pruning to @a articulation (used when a
+ *  sampling profile enables `smart_pruning: true`):
+ *    1. Drops per-cell warmups (`warmup_repetitions = 0`); Pipeline still runs
+ *       1 warmup hit per articulation plus a silent-cell retry guard.
+ *    2. Enables `adaptive_repetitions` when @a allowAdaptiveRep is true.
+ *    3. Caps repetitions using unique (pitch × interval × dir × CC1) cells per
+ *       velocity zone: max 4 unconditionally, max 2 when >= 30 unique cells per
+ *       velocity, and max 1 when >= 80 unique cells per velocity.
+ *    4. If measurement cells still exceed @a maxTargetCells and
+ *       @a allowStepCoarsen is true, increments `range.step` gently while
+ *       preserving at least @a minAnchorNotes pitches across the range. */
+SmartPruningResult applySmartPruning (schemas::Articulation&              articulation,
+                                      const schemas::MeasurementDefaults& defaults,
+                                      bool                                allowAdaptiveRep = true,
+                                      bool                                allowStepCoarsen = true,
+                                      int                                 maxTargetCells   = 800,
+                                      int                                 minAnchorNotes   = 10);
+
 }  // namespace vstdelayest::measure

@@ -2189,6 +2189,118 @@ TEST (LegatoOnsetDetector, TargetedSpectralFluxTwoStageBalanceAcceptsSlowWetCros
     EXPECT_LT (ms, 200.0);
 }
 
+TEST (LegatoOnsetDetector, TemplatePlausibilityGateRejectsPreTransitionNote1Swell)
+{
+    // Models CSS Violas / Basses & Spitfire Basses: Note 1 undergoes a
+    // pre-transition dynamic/timbral drop starting at +15 ms (moving broadband
+    // spectral distance away from T1 and tripping template progress q >= 0.35
+    // long before Note 2 enters), while Note 2 actually enters at +260 ms.
+    // Because Note 2's HarmonicEnergyBalance is still ~0 around +15..120 ms,
+    // the plausibility gate must NOT override the true +260 ms TSF onset.
+    constexpr int sr          = 48'000;
+    constexpr int n1          = 50;  // D3
+    constexpr int n2          = 55;  // G3
+    const double  f1          = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double  f2          = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+    const int     searchStart = sr;
+    const int     swellStart  = searchStart + (sr * 15) / 1'000;   // +15 ms
+    const int     n2Start     = searchStart + (sr * 260) / 1'000;  // +260 ms
+    const int     n2Rise      = (sr * 60) / 1'000;
+    const int     total       = searchStart + (sr * 15) / 10;
+
+    juce::AudioBuffer<float> buf (1, total);
+    auto* x = buf.getWritePointer (0);
+    double ph1 = 0.0, ph2 = 0.0;
+    const double d1 = 2.0 * juce::MathConstants<double>::pi * f1 / sr;
+    const double d2 = 2.0 * juce::MathConstants<double>::pi * f2 / sr;
+    for (int i = 0; i < total; ++i)
+    {
+        float e1 = 0.55f;
+        float h3Mult = 0.35f;
+        if (i >= swellStart && i < n2Start)
+        {
+            // Pre-transition bow-lift / timbral shift on Note 1 only.
+            const float a = std::min (1.0f, static_cast<float> (i - swellStart) / static_cast<float> ((sr * 40) / 1'000));
+            e1     = 0.55f * (1.0f - 0.55f * a);
+            h3Mult = 0.35f * (1.0f - 0.90f * a);
+        }
+        else if (i >= n2Start)
+        {
+            const double tSec = static_cast<double> (i - n2Start) / sr;
+            e1     = 0.25f * static_cast<float> (std::exp (-tSec / 0.06));
+            h3Mult = 0.05f;
+        }
+        float e2 = 0.0f;
+        if (i >= n2Start && i < n2Start + n2Rise)
+            e2 = 0.50f * static_cast<float> (i - n2Start) / static_cast<float> (n2Rise);
+        else if (i >= n2Start + n2Rise)
+            e2 = 0.50f;
+
+        x[i] = e1 * (std::sin (static_cast<float> (ph1))
+                     + 0.45f * std::sin (static_cast<float> (2.0 * ph1))
+                     + h3Mult * std::sin (static_cast<float> (3.0 * ph1)))
+             + e2 * (std::sin (static_cast<float> (ph2))
+                     + 0.40f * std::sin (static_cast<float> (2.0 * ph2))
+                     + 0.20f * std::sin (static_cast<float> (3.0 * ph2)));
+        ph1 += d1;
+        ph2 += d2;
+    }
+
+    const std::vector<vstdelayest::analysis::PitchFrame> emptyPitch;
+    const LegatoOnsetDetectorConfig cfg;
+    auto det = makeLegatoOnsetDetector (LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg);
+    const auto onset = det->findOnset (emptyPitch, buf, n1, n2, searchStart, sr);
+    ASSERT_TRUE (onset.has_value());
+    const double ms = static_cast<double> (*onset - searchStart) * 1000.0 / sr;
+    EXPECT_GE (ms, 220.0);
+    EXPECT_LE (ms, 320.0);
+}
+
+TEST (LegatoOnsetDetector, WholeToneAboveG4PreservesFundamentalForPureToneFlute)
+{
+    // A#4 (466.16 Hz) -> C5 (523.25 Hz), pure fundamental only (flute-like).
+    // At fftSize=2048 (23.44 Hz/bin), Note 1's +-50c +-1 bin exclusion spans
+    // bins 18..22 and wipes out Note 2's fundamental at bin 22.  Adaptive FFT
+    // must scale up to 4096 so h=1 survives and TSF detects the +120 ms transition.
+    constexpr int sr          = 48'000;
+    constexpr int n1          = 70;  // A#4
+    constexpr int n2          = 72;  // C5 (+2 st)
+    const double  f1          = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n1);
+    const double  f2          = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (n2);
+    const int     searchStart = sr;
+    const int     n2Start     = searchStart + (sr * 120) / 1'000;
+    const int     n2Rise      = (sr * 40) / 1'000;
+    const int     total       = searchStart + sr;
+
+    juce::AudioBuffer<float> buf (1, total);
+    auto* x = buf.getWritePointer (0);
+    double ph1 = 0.0, ph2 = 0.0;
+    const double d1 = 2.0 * juce::MathConstants<double>::pi * f1 / sr;
+    const double d2 = 2.0 * juce::MathConstants<double>::pi * f2 / sr;
+    for (int i = 0; i < total; ++i)
+    {
+        float e1 = (i < n2Start) ? 0.5f
+                 : (i < n2Start + n2Rise) ? 0.5f * (1.0f - static_cast<float> (i - n2Start) / static_cast<float> (n2Rise))
+                 : 0.0f;
+        float e2 = (i < n2Start) ? 0.0f
+                 : (i < n2Start + n2Rise) ? 0.5f * static_cast<float> (i - n2Start) / static_cast<float> (n2Rise)
+                 : 0.5f;
+        x[i] = e1 * std::sin (static_cast<float> (ph1))
+             + e2 * std::sin (static_cast<float> (ph2));
+        ph1 += d1;
+        ph2 += d2;
+    }
+
+    const std::vector<vstdelayest::analysis::PitchFrame> emptyPitch;
+    const LegatoOnsetDetectorConfig cfg;
+    auto det = makeLegatoOnsetDetector (LegatoOnsetDetectorKind::TargetedSpectralFlux, cfg);
+    const auto onset = det->findOnset (emptyPitch, buf, n1, n2, searchStart, sr);
+    ASSERT_TRUE (onset.has_value());
+    const double ms = static_cast<double> (*onset - searchStart) * 1000.0 / sr;
+    EXPECT_GE (ms, 95.0);
+    EXPECT_LE (ms, 160.0);
+}
+
 TEST (LegatoBenchmark, EvaluateManualAnnotations)
 {
     const char* envRuns = std::getenv ("VSTDELAYEST_ANNOTATED_RUNS");

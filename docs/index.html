@@ -304,8 +304,16 @@
     runs an RR-cycle-aligned <strong>3-stage adaptive CC1-zone probe</strong>
     (<code>Cc1ZoneProber</code>) to distinguish discrete CC1 articulation
     switches (e.g. performance shorts) from smooth dynamic ramps or RR jitter,
-    saving exact CC1 boundaries to <code>&lt;runDir&gt;/cc1_zones.yaml</code>
-    and <code>cc1_layers</code> in <code>summary.yaml</code>.
+    filtering out muted/near-Niente CC1 points (below &minus;62&nbsp;dBFS or
+    &gt;&nbsp;26&nbsp;dB below the loudest CC1 on the same pitch, plus Note-1
+    pre-transition audibility on Legato) and saving exact CC1 boundaries to
+    <code>&lt;runDir&gt;/cc1_zones.yaml</code>.  Headline
+    <code>CC1-dependent</code> badges, overview sub-rows, and
+    <code>cc1_layers</code> in <code>summary.yaml</code> are emitted only when
+    full-scale measurements confirm statistically distinct CC1 layers
+    (disjoint 95% CIs, gap &ge;&nbsp;15&nbsp;ms, and non-overlapping IQR
+    half-ranges, evaluated within each velocity tier when multiple velocities
+    are present).
     During a run, the remaining-time ETA uses
     work-weighted cell estimates with a smoothed moving average across
     Short, Sustain, Trill, and Legato cells.
@@ -647,9 +655,14 @@ vstdelayest-cli suggest &lt;batch_plan.yaml&gt; [--only id1,id2] [--apply-safe]<
       notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato
       intervals, adaptive repetitions on), <code>balanced</code> (~5 notes,
       3 velocities, max 4 RR repeats, 1 warmup, 2 legato intervals, adaptive
-      repetitions on), or <code>full</code> (dense grid with
-      <code>{ 2, 5, 7 }</code> default legato intervals, adaptive repetitions
-      off) — or define named custom profiles in top-level <code>profiles:</code>,
+      repetitions on), <code>smart</code> (high-fidelity: <code>note_step: 3</code>,
+      <code>{ 2, 5, 7 }</code> legato intervals, adaptive repetitions on, plus
+      <code>smart_pruning: true</code> to drop per-cell warmups in favour of
+      1 warmup per articulation + silent-cell auto-retry, cap redundant reps on
+      wide multi-zone grids, and gently coarsen pitch step above 800 cells), or
+      <code>full</code>
+      (exhaustive dense grid, adaptive repetitions and smart pruning off) — or
+      define named custom profiles in top-level <code>profiles:</code>,
       user-global <code>profiles.yaml</code>, or Capture Sprint's
       <strong>Edit…</strong> Manage Profiles dialog.  When
       <code>adaptive_repetitions</code> is enabled, the pipeline runs an
@@ -755,8 +768,9 @@ vstdelayest-cli suggest &lt;batch_plan.yaml&gt; [--only id1,id2] [--apply-safe]<
   <p>
     Use these for staccato, pizzicato, plucked, struck, or any
     articulation with a clear amplitude attack inside the first
-    ~50 ms.  Seven detector kinds; <em>RMS derivative</em> is the
-    recommended general default.
+    ~50 ms.  Eight detector kinds; <em>Early-peak threshold</em>
+    (−10 dB below the 150 ms local early peak) is the recommended
+    general default.
   </p>
 
   <!-- 1. Absolute threshold -->
@@ -1134,10 +1148,11 @@ vstdelayest-cli suggest &lt;batch_plan.yaml&gt; [--only id1,id2] [--apply-safe]<
     <p class="summary">
       Gordon (1987) <strong>Perceptual Attack Time</strong>: computes a
       short RMS envelope across the search window, normalises by its peak
-      RMS before compressing into perceptual loudness
-      <code>L(t) = log(1 + 100·RMS/peak)</code> (for velocity invariance
-      and pre-roll immunity), isolates the rising attack up to the peak
-      RMS (gated by the adaptive floor), and returns the time centroid
+      RMS before compressing into perceptual sone loudness via Stevens'
+      power law <code>L(t) = (RMS/peak)<sup>0.6</sup></code> (scale-invariant
+      across quiet and loud libraries without overweighting noise-floor
+      emergence), isolates the rising attack up to 90 % of peak RMS
+      (gated by the adaptive floor), and returns the time centroid
       weighted by the squared positive loudness slope
       <code>w(t) = max(0, ΔL)²</code>.
     </p>
@@ -1387,17 +1402,17 @@ vstdelayest-cli suggest &lt;batch_plan.yaml&gt; [--only id1,id2] [--apply-safe]<
 
   <!-- Sustain Perceptual attack time -->
   <div class="detector" data-chart="SustainPerceptualAttackTimeChart" id="det-sustain-pat">
-    <h3>Perceptual attack time (PAT) <span class="tag rec">recommended default</span></h3>
+    <h3>Perceptual attack time (PAT) <span class="tag rec">psychoacoustic</span></h3>
     <p class="summary">
       Gordon (1987) <strong>Perceptual Attack Time</strong> adapted for
       sustained notes and swells: smooths the RMS envelope with a 3-pass
       ~25 ms symmetric boxcar (Gaussian-like), normalises by peak RMS
-      before log-loudness compression
-      <code>L(t) = log(1 + 100·RMS/peak)</code>, stops at the end of the
-      first significant attack lobe (ignoring secondary bow crescendos,
-      falling back to 90 % of peak on monotonic swells), and returns the
-      time centroid weighted by squared positive loudness slope
-      <code>w(t) = max(0, ΔL)²</code>.
+      before compressing into perceptual sone loudness via Stevens'
+      power law <code>L(t) = (RMS/peak)<sup>0.6</sup></code>, stops at
+      the end of the first significant attack lobe (ignoring secondary
+      bow crescendos, falling back to 90 % of peak on monotonic swells),
+      and returns the time centroid weighted by squared positive loudness
+      slope <code>w(t) = max(0, ΔL)²</code>.
     </p>
     <p>
       <strong>Use when</strong> you want a single psychoacoustic
@@ -1639,11 +1654,16 @@ vstdelayest-cli suggest &lt;batch_plan.yaml&gt; [--only id1,id2] [--apply-safe]<
       breath/chiff spikes; anchor placement inside the selected lobe
       defaults to the lobe peak (<code>flux_dt_peak_fraction = 1.0</code>),
       which stays symmetric under adaptive FFT window widening (up to 4096
-      or 8192 when <code>|f2 − f1| &lt; 2·sr / N</code>, keeping hop size
-      unchanged) and aligns with perceptual beat placement across low and
-      high registers.  Falls back to pre-transition template subtraction on
-      ascending octaves or unison.  Catches both crossfaded and glided
-      legato transitions (including ensemble patches).
+      or 8192 whenever needed so note 2's fundamental <code>h=1</code>
+      survives note 1's <code>±bandwidthCents</code> + 1 bin exclusion
+      mask, keeping hop size unchanged) and aligns with perceptual beat
+      placement across low and high registers.  Guarded by a broadband
+      spectral template-progress plausibility gate (requiring
+      harmonic-energy-balance confirmation at the template timestamp so
+      wet-hall late-swell rescues stay intact while pre-transition Note-1
+      swells are rejected).  Falls back to pre-transition template
+      subtraction on ascending octaves or unison.  Catches both crossfaded
+      and glided legato transitions (including ensemble patches).
     </p>
     <p>
       <strong>Use when</strong> the legato patch swaps between

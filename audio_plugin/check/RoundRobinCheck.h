@@ -124,7 +124,7 @@ struct Options
      *  instead of a single-note attack (WP D). */
     bool  legatoTransition     { false };
     /** Duration (ms) Note 1 is held before Note 2 starts when `legatoTransition`
-     *  is true.  Note 1 releases 50 ms after Note 2 starts (matching
+     *  is true.  Note 1 releases 250 ms after Note 2 starts (matching
      *  `LegatoStrategy::prepare`). */
     int   legatoHoldFirstMs    { 600 };
 

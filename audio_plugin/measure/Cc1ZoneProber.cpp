@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <numeric>
 #include <vector>
 
@@ -224,11 +225,22 @@ AdaptiveCc1ModelResult classifyCc1Curve (
     res.step3Bic            = vm.step3Bic;
     res.rSquared            = vm.rSquared;
 
+    // Track the lowest audible CC1 so if low Niente CC1 values (e.g. 1, 12)
+    // were rejected as silent, Zone 0 doesn't pull its representative midpoint
+    // back down into the muted region.
+    int firstValidCc1 = 127;
+    for (const auto& p : points)
+        if (p.valid)
+            firstValidCc1 = std::min (firstValidCc1, std::clamp (p.cc1, 0, 127));
+
     res.zones.reserve (vm.zones.size());
     for (std::size_t i = 0; i < vm.zones.size(); ++i)
     {
         Cc1ZoneBand b;
-        b.minCc1        = (i == 0) ? 0 : vm.zones[i].minVelocity;
+        if (i == 0)
+            b.minCc1 = (res.kind == Cc1ModelKind::Zones && firstValidCc1 > 12) ? firstValidCc1 : 0;
+        else
+            b.minCc1 = vm.zones[i].minVelocity;
         b.maxCc1        = (i + 1 == vm.zones.size()) ? 127 : vm.zones[i].maxVelocity;
         b.medianDelayMs = vm.zones[i].medianDelayMs;
         b.sampleCount   = vm.zones[i].sampleCount;
@@ -273,18 +285,29 @@ AdaptiveCc1ProbeResult probeAdaptive (
 
     struct SingleHitResult
     {
-        bool   valid    { false };
-        double delayMs  { 0.0 };
-        double peakDbfs { -200.0 };
+        bool   valid         { false };
+        double delayMs       { 0.0 };
+        bool   attackValid   { false };
+        double attackDelayMs { 0.0 };
+        double peakDbfs      { -200.0 };
+        /** For Legato articulations, pre-transition Note-1 RMS (dBFS) over
+         *  [-300 ms, -20 ms] before Note-2 onset.  0.0 for non-Legato. */
+        double note1PreDbfs  { 0.0 };
     };
+
+    const bool isLegatoArt = (art.type == schemas::ArticulationType::Legato);
 
     auto probeNoteAtCc1 = [&] (int note, int rawCc1, int reps) -> SingleHitResult
     {
         const int cc1 = std::clamp (rawCc1, 0, 127);
         std::vector<double> delays;
+        std::vector<double> atkDelays;
         std::vector<double> peaks;
+        std::vector<double> note1Pres;
         delays.reserve (static_cast<std::size_t> (reps));
+        atkDelays.reserve (static_cast<std::size_t> (reps));
         peaks.reserve (static_cast<std::size_t> (reps));
+        note1Pres.reserve (static_cast<std::size_t> (reps));
 
         int startNote = note;
         if (art.type == schemas::ArticulationType::Legato)
@@ -375,13 +398,43 @@ AdaptiveCc1ProbeResult probeAdaptive (
             const auto metrics        = strategy->extract (stereoAudio, strategyOut, extractCfg);
             const auto metricsRead    = toMetricsRead (metrics);
 
-            if (! analysis::isSilentCell (metricsRead))
+            // For Legato, verify Note 1 was actually audible before Note 2
+            // started.  Near-Niente CC1 values (e.g. CSS Violas at CC1=1..12)
+            // leave Note 1 completely silent (-140 dBFS) during holdFirstMs,
+            // making transition timing meaningless even if Note 2 later swells.
+            double preDbfs = 0.0;
+            bool   note1Audible = true;
+            if (art.type == schemas::ArticulationType::Legato)
+            {
+                const int n2Ref   = strategyOut.measurementNoteOnSample + extractCfg.pdcSamples;
+                const int preEnd  = std::clamp (n2Ref - cc1_zone_detail::msToSamples (20, sampleRate),
+                                                0, stereoAudio.getNumSamples());
+                const int preBeg  = std::clamp (n2Ref - cc1_zone_detail::msToSamples (300, sampleRate),
+                                                0, preEnd);
+                if (preEnd > preBeg)
+                {
+                    preDbfs = static_cast<double> (features::linearToDbfs (
+                        features::rms (stereoAudio, preBeg, preEnd - preBeg)));
+                    note1Audible = (preDbfs >= opts.minPeakDbfs);
+                }
+            }
+
+            if (note1Audible && ! analysis::isSilentCell (metricsRead))
             {
                 if (const auto d = analysis::pickPrimaryMetric (art, metricsRead);
                     d.has_value() && std::isfinite (*d))
                 {
                     delays.push_back (*d);
                     peaks.push_back (static_cast<double> (metrics.peakDbfs.value_or (-200.0f)));
+                    note1Pres.push_back (preDbfs);
+                }
+                if (isLegatoArt)
+                {
+                    if (const auto ad = analysis::pickLegatoAttackMetric (art, metricsRead);
+                        ad.has_value() && std::isfinite (*ad))
+                    {
+                        atkDelays.push_back (*ad);
+                    }
                 }
             }
         }
@@ -389,9 +442,15 @@ AdaptiveCc1ProbeResult probeAdaptive (
         SingleHitResult hr;
         if (! delays.empty())
         {
-            hr.valid    = true;
-            hr.delayMs  = cc1_zone_detail::computeMedian (delays);
-            hr.peakDbfs = cc1_zone_detail::computeMedian (peaks);
+            hr.valid        = true;
+            hr.delayMs      = cc1_zone_detail::computeMedian (delays);
+            hr.peakDbfs     = cc1_zone_detail::computeMedian (peaks);
+            hr.note1PreDbfs = cc1_zone_detail::computeMedian (note1Pres);
+        }
+        if (! atkDelays.empty())
+        {
+            hr.attackValid   = true;
+            hr.attackDelayMs = cc1_zone_detail::computeMedian (atkDelays);
         }
         return hr;
     };
@@ -410,11 +469,14 @@ AdaptiveCc1ProbeResult probeAdaptive (
     {
         int    note { 60 };
         double d[3] { 0.0, 0.0, 0.0 };
+        double atkD[3] { 0.0, 0.0, 0.0 };
         double minPeakDbfs { -200.0 };
         bool   ok { false };
+        bool   atkOk { false };
     };
 
     std::vector<PitchRow> validRows;
+    std::vector<PitchRow> validAtkRows;
     double globalMinPeak = 0.0;
     bool   haveAnyPeak   = false;
 
@@ -424,15 +486,17 @@ AdaptiveCc1ProbeResult probeAdaptive (
             break;
 
         PitchRow row;
-        row.note = p;
-        row.ok   = true;
+        row.note  = p;
+        row.ok    = true;
+        row.atkOk = isLegatoArt;
         double rowMinPeak = 0.0;
         for (int ci = 0; ci < 3; ++ci)
         {
             const auto hr = probeNoteAtCc1 (p, kGateCc1[ci], reps);
             if (! hr.valid || hr.peakDbfs < opts.minPeakDbfs)
             {
-                row.ok = false;
+                row.ok    = false;
+                row.atkOk = false;
                 if (hr.valid)
                 {
                     rowMinPeak = (ci == 0) ? hr.peakDbfs : std::min (rowMinPeak, hr.peakDbfs);
@@ -442,6 +506,13 @@ AdaptiveCc1ProbeResult probeAdaptive (
                 break;
             }
             row.d[ci] = hr.delayMs;
+            if (isLegatoArt)
+            {
+                if (hr.attackValid)
+                    row.atkD[ci] = hr.attackDelayMs;
+                else
+                    row.atkOk = false;
+            }
             rowMinPeak = (ci == 0) ? hr.peakDbfs : std::min (rowMinPeak, hr.peakDbfs);
             globalMinPeak = haveAnyPeak ? std::min (globalMinPeak, hr.peakDbfs) : hr.peakDbfs;
             haveAnyPeak = true;
@@ -449,18 +520,27 @@ AdaptiveCc1ProbeResult probeAdaptive (
         row.minPeakDbfs = rowMinPeak;
         if (row.ok)
             validRows.push_back (row);
+        if (row.atkOk)
+            validAtkRows.push_back (row);
     }
 
     out.gateMinPeakDbfs = haveAnyPeak ? globalMinPeak : -200.0;
 
-    if (validRows.size() < 2)
+    auto evaluatePairedGate = [&] (const std::vector<PitchRow>& rows,
+                                   bool                         useAttack,
+                                   bool&                        passedOut,
+                                   std::string&                 reasonOut,
+                                   double&                      medDeltaOut,
+                                   double&                      signConsOut)
     {
-        out.gatePassed = false;
-        out.gateReason = "Too few loud/valid pitches (" + std::to_string (validRows.size())
-                         + " >= " + std::to_string (static_cast<int> (opts.minPeakDbfs)) + " dBFS).";
-    }
-    else
-    {
+        if (rows.size() < 2)
+        {
+            passedOut = false;
+            reasonOut = "Too few loud/valid pitches (" + std::to_string (rows.size())
+                        + " >= " + std::to_string (static_cast<int> (opts.minPeakDbfs)) + " dBFS).";
+            return;
+        }
+
         static constexpr std::pair<int, int> kPairs[3] = { { 0, 2 }, { 0, 1 }, { 1, 2 } };
         double bestAbsMed  = -1.0;
         double bestMed     = 0.0;
@@ -471,9 +551,9 @@ AdaptiveCc1ProbeResult probeAdaptive (
         for (const auto [a, b] : kPairs)
         {
             std::vector<double> deltas;
-            deltas.reserve (validRows.size());
-            for (const auto& r : validRows)
-                deltas.push_back (r.d[b] - r.d[a]);
+            deltas.reserve (rows.size());
+            for (const auto& r : rows)
+                deltas.push_back (useAttack ? (r.atkD[b] - r.atkD[a]) : (r.d[b] - r.d[a]));
             const double med  = cc1_zone_detail::computeMedian (deltas);
             const double sign = (med >= 0.0) ? 1.0 : -1.0;
             int agree = 0, strong = 0;
@@ -498,31 +578,41 @@ AdaptiveCc1ProbeResult probeAdaptive (
             }
         }
 
-        out.gateMedianDeltaMs   = bestMed;
-        out.gateSignConsistency = bestCons;
+        medDeltaOut = bestMed;
+        signConsOut = bestCons;
 
         const bool spreadOk = (bestAbsMed >= opts.minStepMs);
-        const bool consOk   = (validRows.size() == 3)
+        const bool consOk   = (rows.size() == 3)
                                   ? (bestStrong >= 2 && ! bestOpposed)
                                   : (bestCons >= 0.70);
         if (spreadOk && consOk)
         {
-            out.gatePassed = true;
-            out.gateReason = "Passed paired-pitch CC1 gate.";
+            passedOut = true;
+            reasonOut = "Passed paired-pitch CC1 gate.";
         }
         else if (! spreadOk)
         {
-            out.gatePassed = false;
-            out.gateReason = "Paired CC1 median shift below threshold.";
+            passedOut = false;
+            reasonOut = "Paired CC1 median shift below threshold.";
         }
         else
         {
-            out.gatePassed = false;
-            out.gateReason = "Inconsistent CC1 shift direction across pitches (likely RR/note jitter).";
+            passedOut = false;
+            reasonOut = "Inconsistent CC1 shift direction across pitches (likely RR/note jitter).";
         }
+    };
+
+    evaluatePairedGate (validRows, /*useAttack*/ false,
+                        out.gatePassed, out.gateReason,
+                        out.gateMedianDeltaMs, out.gateSignConsistency);
+    if (isLegatoArt)
+    {
+        evaluatePairedGate (validAtkRows, /*useAttack*/ true,
+                            out.attackGatePassed, out.attackGateReason,
+                            out.attackGateMedianDeltaMs, out.attackGateSignConsistency);
     }
 
-    if (! out.gatePassed && ! opts.forceFullSweep)
+    if (! out.gatePassed && ! out.attackGatePassed && ! opts.forceFullSweep)
     {
         out.elapsedSec = std::chrono::duration<double> (std::chrono::steady_clock::now() - tStart).count();
         return out;
@@ -531,9 +621,10 @@ AdaptiveCc1ProbeResult probeAdaptive (
     // ── Stage 1: Multi-pitch coarse 11-point CC1 sweep ──────────────────────
     const int desiredSweepPitches = (rr <= 1) ? 3 : (rr <= 2 ? 2 : 1);
     std::vector<int> sweepPitches;
-    if (! validRows.empty())
+    const auto& seedRows = ! validRows.empty() ? validRows : validAtkRows;
+    if (! seedRows.empty())
     {
-        const std::size_t m = validRows.size();
+        const std::size_t m = seedRows.size();
         const int count = std::min (desiredSweepPitches, static_cast<int> (m));
         for (int k = 0; k < count; ++k)
         {
@@ -542,7 +633,7 @@ AdaptiveCc1ProbeResult probeAdaptive (
                                         : static_cast<std::size_t> (std::lround (
                                               static_cast<double> (k) * static_cast<double> (m - 1)
                                               / static_cast<double> (count - 1)));
-            sweepPitches.push_back (validRows[idx].note);
+            sweepPitches.push_back (seedRows[idx].note);
         }
     }
     else
@@ -555,13 +646,23 @@ AdaptiveCc1ProbeResult probeAdaptive (
     const std::size_t P = sweepPitches.size();
     const std::size_t C = kCoarseCc1.size();
 
+    // Relative dynamic floor: reject near-Niente CC1 points whose peak (or
+    // Note-1 pre-transition level on Legato) sits > 26 dB (< 5% amplitude)
+    // below the loudest CC1 on the same pitch.  Scale-invariant so quiet
+    // libraries (e.g. Spitfire Chamber Strings) remain unaffected while muted
+    // bottom-of-CC1 regions (e.g. CSS Violas CC1=1..12) cannot form bogus zones.
+    constexpr double kMaxDropBelowLoudestDb = 26.0;
+
     std::vector<std::vector<SingleHitResult>> grid (P, std::vector<SingleHitResult> (C));
-    std::vector<double> pitchMedians (P, 0.0);
+    std::vector<double> pitchMaxPeak    (P, -200.0);
+    std::vector<double> pitchMaxPre     (P, -200.0);
+    std::vector<double> pitchMedians    (P, 0.0);
+    std::vector<double> pitchAtkMedians (P, 0.0);
     std::vector<double> allValidDelays;
+    std::vector<double> allValidAtkDelays;
 
     for (std::size_t pi = 0; pi < P; ++pi)
     {
-        std::vector<double> pVals;
         for (std::size_t ci = 0; ci < C; ++ci)
         {
             if (isCancelled())
@@ -569,24 +670,71 @@ AdaptiveCc1ProbeResult probeAdaptive (
             grid[pi][ci] = probeNoteAtCc1 (sweepPitches[pi], kCoarseCc1[ci], reps);
             if (grid[pi][ci].valid && grid[pi][ci].peakDbfs >= opts.minPeakDbfs)
             {
+                pitchMaxPeak[pi] = std::max (pitchMaxPeak[pi], grid[pi][ci].peakDbfs);
+                if (isLegatoArt)
+                    pitchMaxPre[pi] = std::max (pitchMaxPre[pi], grid[pi][ci].note1PreDbfs);
+            }
+        }
+    }
+
+    auto isHitAudibleForPitch = [&] (const SingleHitResult& hr, std::size_t pi) -> bool
+    {
+        if (! hr.valid || hr.peakDbfs < opts.minPeakDbfs)
+            return false;
+        if (pitchMaxPeak[pi] > -199.0 && hr.peakDbfs < pitchMaxPeak[pi] - kMaxDropBelowLoudestDb)
+            return false;
+        if (isLegatoArt)
+        {
+            if (hr.note1PreDbfs < opts.minPeakDbfs)
+                return false;
+            if (pitchMaxPre[pi] > -199.0 && hr.note1PreDbfs < pitchMaxPre[pi] - kMaxDropBelowLoudestDb)
+                return false;
+        }
+        return true;
+    };
+
+    for (std::size_t pi = 0; pi < P; ++pi)
+    {
+        std::vector<double> pVals;
+        std::vector<double> pAtkVals;
+        for (std::size_t ci = 0; ci < C; ++ci)
+        {
+            if (isHitAudibleForPitch (grid[pi][ci], pi))
+            {
                 pVals.push_back (grid[pi][ci].delayMs);
                 allValidDelays.push_back (grid[pi][ci].delayMs);
+                if (isLegatoArt && grid[pi][ci].attackValid)
+                {
+                    pAtkVals.push_back (grid[pi][ci].attackDelayMs);
+                    allValidAtkDelays.push_back (grid[pi][ci].attackDelayMs);
+                }
             }
         }
         if (! pVals.empty())
             pitchMedians[pi] = cc1_zone_detail::computeMedian (pVals);
+        if (! pAtkVals.empty())
+            pitchAtkMedians[pi] = cc1_zone_detail::computeMedian (pAtkVals);
     }
 
-    const double grandMed = allValidDelays.empty() ? 0.0 : cc1_zone_detail::computeMedian (allValidDelays);
+    const double grandMed    = allValidDelays.empty() ? 0.0 : cc1_zone_detail::computeMedian (allValidDelays);
+    const double grandAtkMed = allValidAtkDelays.empty() ? 0.0 : cc1_zone_detail::computeMedian (allValidAtkDelays);
 
     out.sweepPoints.reserve (C);
+    if (isLegatoArt)
+        out.attackSweepPoints.reserve (C);
+
     for (std::size_t ci = 0; ci < C; ++ci)
     {
         std::vector<double> aligned;
+        std::vector<double> atkAligned;
         for (std::size_t pi = 0; pi < P; ++pi)
         {
-            if (grid[pi][ci].valid && grid[pi][ci].peakDbfs >= opts.minPeakDbfs)
+            if (isHitAudibleForPitch (grid[pi][ci], pi))
+            {
                 aligned.push_back (grid[pi][ci].delayMs - pitchMedians[pi] + grandMed);
+                if (isLegatoArt && grid[pi][ci].attackValid)
+                    atkAligned.push_back (grid[pi][ci].attackDelayMs - pitchAtkMedians[pi] + grandAtkMed);
+            }
         }
         Cc1ZonePoint pt;
         pt.cc1 = kCoarseCc1[ci];
@@ -596,71 +744,130 @@ AdaptiveCc1ProbeResult probeAdaptive (
             pt.valid   = true;
         }
         out.sweepPoints.push_back (pt);
+
+        if (isLegatoArt)
+        {
+            Cc1ZonePoint apt;
+            apt.cc1 = kCoarseCc1[ci];
+            if (! atkAligned.empty())
+            {
+                apt.delayMs = cc1_zone_detail::computeMedian (atkAligned);
+                apt.valid   = true;
+            }
+            out.attackSweepPoints.push_back (apt);
+        }
     }
 
     // ── Stage 2: Model Selection (Flat vs LinearRamp vs 2/3-Zone Steps) ─────
     out.model = classifyCc1Curve (out.sweepPoints, opts.minStepMs);
+    if (isLegatoArt)
+        out.attackModel = classifyCc1Curve (out.attackSweepPoints, opts.minStepMs);
 
     // ── Stage 3: Binary-search boundary refinement if Zones won ─────────────
-    if (opts.refineBoundaries && out.model.kind == Cc1ModelKind::Zones
-        && out.model.zones.size() >= 2 && ! isCancelled())
+    if (opts.refineBoundaries && ! isCancelled())
     {
-        auto probeAlignedCc1 = [&] (int rawCc1) -> Cc1ZonePoint
+        const bool needTransRefine =
+            (out.model.kind == Cc1ModelKind::Zones && out.model.zones.size() >= 2);
+        const bool needAtkRefine =
+            (isLegatoArt && out.attackModel.kind == Cc1ModelKind::Zones
+             && out.attackModel.zones.size() >= 2);
+
+        if (needTransRefine || needAtkRefine)
         {
-            std::vector<double> aligned;
-            for (std::size_t pi = 0; pi < P; ++pi)
-            {
-                const auto hr = probeNoteAtCc1 (sweepPitches[pi], rawCc1, reps);
-                if (hr.valid && hr.peakDbfs >= opts.minPeakDbfs)
-                    aligned.push_back (hr.delayMs - pitchMedians[pi] + grandMed);
-            }
-            Cc1ZonePoint pt;
-            pt.cc1 = std::clamp (rawCc1, 0, 127);
-            if (! aligned.empty())
-            {
-                pt.delayMs = cc1_zone_detail::computeMedian (aligned);
-                pt.valid   = true;
-            }
-            return pt;
-        };
+            // Cache rendered refined CC1 points so transition & attack boundary
+            // bisections reuse any overlapping CC1 value without re-rendering.
+            std::map<int, std::pair<Cc1ZonePoint, Cc1ZonePoint>> refineCache;
 
-        for (std::size_t zi = 0; zi + 1 < out.model.zones.size(); ++zi)
-        {
-            const double leftLevel  = out.model.zones[zi].medianDelayMs;
-            const double rightLevel = out.model.zones[zi + 1].medianDelayMs;
-
-            int loC = 0, hiC = 127;
-            for (const auto& pt : out.sweepPoints)
+            auto probeAlignedBoth = [&] (int rawCc1) -> std::pair<Cc1ZonePoint, Cc1ZonePoint>
             {
-                if (! pt.valid) continue;
-                if (pt.cc1 <= out.model.zones[zi].maxCc1)
-                    loC = std::max (loC, pt.cc1);
-                else if (hiC == 127)
-                    hiC = pt.cc1;
-            }
+                const int cc1 = std::clamp (rawCc1, 0, 127);
+                if (const auto it = refineCache.find (cc1); it != refineCache.end())
+                    return it->second;
 
-            for (int iter = 0; iter < 4 && (hiC - loC) > 1 && ! isCancelled(); ++iter)
-            {
-                const int midC = (loC + hiC) / 2;
-                const auto pt  = probeAlignedCc1 (midC);
+                std::vector<double> aligned;
+                std::vector<double> atkAligned;
+                for (std::size_t pi = 0; pi < P; ++pi)
+                {
+                    const auto hr = probeNoteAtCc1 (sweepPitches[pi], cc1, reps);
+                    if (isHitAudibleForPitch (hr, pi))
+                    {
+                        aligned.push_back (hr.delayMs - pitchMedians[pi] + grandMed);
+                        if (isLegatoArt && hr.attackValid)
+                            atkAligned.push_back (hr.attackDelayMs - pitchAtkMedians[pi] + grandAtkMed);
+                    }
+                }
+                Cc1ZonePoint pt;
+                pt.cc1 = cc1;
+                if (! aligned.empty())
+                {
+                    pt.delayMs = cc1_zone_detail::computeMedian (aligned);
+                    pt.valid   = true;
+                }
+                Cc1ZonePoint apt;
+                apt.cc1 = cc1;
+                if (! atkAligned.empty())
+                {
+                    apt.delayMs = cc1_zone_detail::computeMedian (atkAligned);
+                    apt.valid   = true;
+                }
+                refineCache[cc1] = { pt, apt };
                 out.sweepPoints.push_back (pt);
-                if (! pt.valid)
-                    break;
+                if (isLegatoArt)
+                    out.attackSweepPoints.push_back (apt);
+                return { pt, apt };
+            };
 
-                const bool belongsLeft = (std::abs (pt.delayMs - leftLevel)
-                                          <= std::abs (pt.delayMs - rightLevel));
-                if (belongsLeft)
-                    loC = midC;
-                else
-                    hiC = midC;
-            }
+            auto refineZones = [&] (AdaptiveCc1ModelResult& model,
+                                    const std::vector<Cc1ZonePoint>& pts,
+                                    bool useAttack)
+            {
+                for (std::size_t zi = 0; zi + 1 < model.zones.size(); ++zi)
+                {
+                    const double leftLevel  = model.zones[zi].medianDelayMs;
+                    const double rightLevel = model.zones[zi + 1].medianDelayMs;
 
-            out.model.zones[zi].maxCc1     = loC;
-            out.model.zones[zi + 1].minCc1 = std::min (127, loC + 1);
+                    int loC = 0, hiC = 127;
+                    for (const auto& pt : pts)
+                    {
+                        if (! pt.valid) continue;
+                        if (pt.cc1 <= model.zones[zi].maxCc1)
+                            loC = std::max (loC, pt.cc1);
+                        else if (hiC == 127)
+                            hiC = pt.cc1;
+                    }
+
+                    for (int iter = 0; iter < 4 && (hiC - loC) > 1 && ! isCancelled(); ++iter)
+                    {
+                        const int midC = (loC + hiC) / 2;
+                        const auto both = probeAlignedBoth (midC);
+                        const auto& pt  = useAttack ? both.second : both.first;
+                        if (! pt.valid)
+                            break;
+
+                        const bool belongsLeft = (std::abs (pt.delayMs - leftLevel)
+                                                  <= std::abs (pt.delayMs - rightLevel));
+                        if (belongsLeft)
+                            loC = midC;
+                        else
+                            hiC = midC;
+                    }
+
+                    model.zones[zi].maxCc1     = loC;
+                    model.zones[zi + 1].minCc1 = std::min (127, loC + 1);
+                }
+            };
+
+            if (needTransRefine)
+                refineZones (out.model, out.sweepPoints, /*useAttack*/ false);
+            if (needAtkRefine)
+                refineZones (out.attackModel, out.attackSweepPoints, /*useAttack*/ true);
+
+            std::sort (out.sweepPoints.begin(), out.sweepPoints.end(),
+                       [] (const Cc1ZonePoint& a, const Cc1ZonePoint& b) { return a.cc1 < b.cc1; });
+            if (isLegatoArt)
+                std::sort (out.attackSweepPoints.begin(), out.attackSweepPoints.end(),
+                           [] (const Cc1ZonePoint& a, const Cc1ZonePoint& b) { return a.cc1 < b.cc1; });
         }
-
-        std::sort (out.sweepPoints.begin(), out.sweepPoints.end(),
-                   [] (const Cc1ZonePoint& a, const Cc1ZonePoint& b) { return a.cc1 < b.cc1; });
     }
 
     out.elapsedSec = std::chrono::duration<double> (std::chrono::steady_clock::now() - tStart).count();
@@ -736,6 +943,20 @@ Node convert<vstdelayest::measure::Cc1ZoneProfile>::encode (
     for (const auto& z : rhs.zones)
         zs.push_back (Node (z));
     n["zones"] = zs;
+    if (! rhs.attackPoints.empty())
+    {
+        Node apts (NodeType::Sequence);
+        for (const auto& p : rhs.attackPoints)
+            apts.push_back (Node (p));
+        n["attack_points"] = apts;
+    }
+    if (! rhs.attackZones.empty())
+    {
+        Node azs (NodeType::Sequence);
+        for (const auto& z : rhs.attackZones)
+            azs.push_back (Node (z));
+        n["attack_zones"] = azs;
+    }
     return n;
 }
 
@@ -756,6 +977,14 @@ bool convert<vstdelayest::measure::Cc1ZoneProfile>::decode (
     if (node["zones"] && node["zones"].IsSequence())
         for (const auto& z : node["zones"])
             rhs.zones.push_back (z.as<vstdelayest::measure::Cc1ZoneBand>());
+    rhs.attackPoints.clear();
+    if (node["attack_points"] && node["attack_points"].IsSequence())
+        for (const auto& p : node["attack_points"])
+            rhs.attackPoints.push_back (p.as<vstdelayest::measure::Cc1ZonePoint>());
+    rhs.attackZones.clear();
+    if (node["attack_zones"] && node["attack_zones"].IsSequence())
+        for (const auto& z : node["attack_zones"])
+            rhs.attackZones.push_back (z.as<vstdelayest::measure::Cc1ZoneBand>());
     return true;
 }
 

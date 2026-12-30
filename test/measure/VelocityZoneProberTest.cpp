@@ -632,3 +632,33 @@ TEST (VelocityZoneProber, PlateauRefinementRequiresCrossPairAgreement)
     EXPECT_EQ (zones3[1].minVelocity, 64);
     EXPECT_EQ (zones3[2].maxVelocity, 127);
 }
+
+TEST (VelocityZoneProber, DeterministicUnanimousPairShiftSplitsSub30MsPlateau)
+{
+    // Exact CSW Solo Flute Legato Expressive case: three 0-jitter plateaus
+    // where v1..64 -> v65..100 shifts by +21.3 ms overall and ALL 3 pitch
+    // pairs shift in the same direction ([+26.7, +5.3, +5.3] ms) even though
+    // two pairs move by only 1 STFT hop (~5.3 ms).
+    const std::vector<VelocityZonePoint> cswSoloFlute {
+        {   3, 116.0, true, { 110.7, 116.0, 137.3 } },
+        {  20, 116.0, true, { 110.7, 116.0, 137.3 } },
+        {  45, 116.0, true, { 110.7, 116.0, 137.3 } },
+        {  60, 116.0, true, { 110.7, 116.0, 137.3 } },
+        {  65, 137.3, true, { 137.3, 121.3, 142.7 } },
+        {  75, 137.3, true, { 137.3, 121.3, 142.7 } },
+        {  85, 137.3, true, { 137.3, 121.3, 142.7 } },
+        { 100, 137.3, true, { 137.3, 121.3, 142.7 } },
+        { 101,  94.7, true, {  94.7,  84.0, 100.0 } },
+        { 115,  94.7, true, {  94.7,  84.0, 100.0 } },
+        { 127,  94.7, true, {  94.7,  84.0, 100.0 } },
+    };
+
+    const auto zones = detectVelocityZones (cswSoloFlute, 30.0);
+    ASSERT_EQ (zones.size(), 3u);
+    EXPECT_EQ (zones[0].minVelocity,   1);
+    EXPECT_EQ (zones[0].maxVelocity,  62);  // coarse midpoint of 60..65 before binary refinement
+    EXPECT_EQ (zones[1].minVelocity,  63);
+    EXPECT_EQ (zones[1].maxVelocity, 100);
+    EXPECT_EQ (zones[2].minVelocity, 101);
+    EXPECT_EQ (zones[2].maxVelocity, 127);
+}

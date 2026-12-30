@@ -1198,3 +1198,44 @@ TEST (TrillStrategy, PressesTwoNotesFifteenMsApartAndHoldsBoth)
     EXPECT_GT (note1Off, note2On);
     EXPECT_EQ (note1Off, note2Off);
 }
+
+TEST (LegatoStrategy, HoldsNote1OverlapLongEnoughForSlowScriptedLegato)
+{
+    using namespace vstdelayest;
+    using namespace vstdelayest::measure;
+
+    auto art = makeArticulation ("Legato Expressive", schemas::ArticulationType::Legato);
+    art.legato->holdFirstMs  = 1'000;
+    art.legato->holdSecondMs = 1'000;
+
+    Cell cell;
+    cell.articulationName = art.name;
+    cell.previousNote     = 60;
+    cell.midiNote         = 65;
+    cell.velocity         = 32;
+
+    StrategyConfig cfg;
+    cfg.sampleRate   = kSampleRate;
+    cfg.articulation = art;
+
+    const auto strat    = makeStrategy (art.type);
+    const auto prepared = strat->prepare (cell, cfg);
+
+    int note1Off = -1, note2On = -1, note2Off = -1;
+    for (const auto ev : prepared.midi)
+    {
+        const auto m = ev.getMessage();
+        if (m.isNoteOff() && m.getNoteNumber() == 60) note1Off = ev.samplePosition;
+        if (m.isNoteOn()  && m.getNoteNumber() == 65) note2On  = ev.samplePosition;
+        if (m.isNoteOff() && m.getNoteNumber() == 65) note2Off = ev.samplePosition;
+    }
+
+    ASSERT_GE (note2On,  0);
+    ASSERT_GE (note1Off, 0);
+    ASSERT_GE (note2Off, 0);
+    // Overlap must be >= 200 ms (well past CSW's ~57 ms pre-transition wait)
+    // and strictly before Note 2 releases.
+    const double overlapMs = (note1Off - note2On) * 1000.0 / kSampleRate;
+    EXPECT_NEAR (overlapMs, 250.0, 1.0);
+    EXPECT_LT (note1Off, note2Off);
+}

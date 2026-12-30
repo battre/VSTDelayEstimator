@@ -70,11 +70,12 @@ struct SamplingProfileConfig
     std::vector<int>             legatoIntervals;           ///< empty = inherit default {2, 5, 7, 12}
     std::vector<LegatoDirection> legatoDirections;          ///< empty = inherit default {Up, Down}
     std::optional<bool>          adaptiveRepetitions;       ///< nullopt = inherit project default
+    bool                         smartPruning      { false }; ///< true = smart rep-capping + gentle step coarsening above cell budget
 
     friend bool operator== (const SamplingProfileConfig&, const SamplingProfileConfig&) = default;
 };
 
-/** Ordered names of built-in sampling profiles: {"full", "balanced", "survey"}. */
+/** Ordered names of built-in sampling profiles: {"full", "smart", "balanced", "survey"}. */
 [[nodiscard]] const std::vector<std::string>& builtInSamplingProfileNames() noexcept;
 
 /** True when @a name matches a built-in sampling profile (case-insensitive). */
@@ -175,7 +176,7 @@ struct BatchPlan
     int                                         schemaVersion     { 1 };
     std::string                                 name;
     std::string                                 outputRoot;
-    int                                         defaultTimeoutMin { 90 };
+    int                                         defaultTimeoutMin { 120 };
     std::map<std::string, SamplingProfileConfig> profiles;
     std::vector<BatchInstrument>                instruments;
 

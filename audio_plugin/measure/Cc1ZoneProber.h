@@ -70,6 +70,10 @@ struct Cc1ZoneProfile
     int                       startNote { 58 };
     std::vector<Cc1ZonePoint> points;
     std::vector<Cc1ZoneBand>  zones;
+    /** Optional Legato Note-1 (attack) CC1 probe curve & zones extracted from
+     *  the same legato probe renders (mirrors VelocityZoneProfile). */
+    std::vector<Cc1ZonePoint> attackPoints;
+    std::vector<Cc1ZoneBand>  attackZones;
 
     friend bool operator== (const Cc1ZoneProfile&, const Cc1ZoneProfile&) = default;
 };
@@ -119,17 +123,25 @@ struct AdaptiveCc1ModelResult
 
 struct AdaptiveCc1ProbeResult
 {
-    bool                      gatePassed          { false };
+    bool                      gatePassed                { false };
     std::string               gateReason;
-    int                       gatePitchesProbed   { 0 };
-    int                       gateRepsPerCc1      { 1 };
-    double                    gateMedianDeltaMs   { 0.0 };
-    double                    gateSignConsistency { 0.0 };
-    double                    gateMinPeakDbfs     { -200.0 };
+    int                       gatePitchesProbed         { 0 };
+    int                       gateRepsPerCc1            { 1 };
+    double                    gateMedianDeltaMs         { 0.0 };
+    double                    gateSignConsistency       { 0.0 };
+    double                    gateMinPeakDbfs           { -200.0 };
     std::vector<int>          sweepPitches;
     std::vector<Cc1ZonePoint> sweepPoints;
     AdaptiveCc1ModelResult    model;
-    double                    elapsedSec          { 0.0 };
+    /** Legato Note-1 (attack) CC1 gate, sweep curve, and BIC model extracted
+     *  from the exact same probe renders (empty / false for non-Legato). */
+    bool                      attackGatePassed          { false };
+    std::string               attackGateReason;
+    double                    attackGateMedianDeltaMs   { 0.0 };
+    double                    attackGateSignConsistency { 0.0 };
+    std::vector<Cc1ZonePoint> attackSweepPoints;
+    AdaptiveCc1ModelResult    attackModel;
+    double                    elapsedSec                { 0.0 };
 };
 
 struct AdaptiveOptions

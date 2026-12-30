@@ -133,7 +133,7 @@ struct SustainOnsetDetectorConfig
     float fluxDtPeakFraction    { 0.30f };
 
     // EarlyPeakThreshold
-    /** Threshold in dB below the local early peak P (e.g. -12 dB). */
+    /** Threshold in dB below the local early peak P (e.g. -10 dB). */
     float earlyPeakDbBelow      { -10.0f };
     /** Window (ms) after emergence t0 over which the local early peak P is taken. */
     int   earlyPeakWindowMs     { 150 };

@@ -1117,7 +1117,7 @@ TEST (CaptureSprintSession, BalancedAndCustomProfilesEmbedInPlanAndUpdateArticul
     ASSERT_TRUE (session.saveCustomProfile ("strings_cc", customCfg, err)) << err;
 
     const auto names = session.availableProfileNames();
-    EXPECT_EQ (names, (std::vector<std::string> { "full", "balanced", "survey", "strings_cc" }));
+    EXPECT_EQ (names, (std::vector<std::string> { "full", "smart", "balanced", "survey", "strings_cc" }));
 
     // 2. Create plan with "balanced", capture, and inspect articulation YAMLs.
     project::CreateSprintOptions opts;

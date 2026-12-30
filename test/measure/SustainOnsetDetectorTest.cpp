@@ -661,3 +661,115 @@ TEST (SustainOnsetDetector, EarlyPeakThresholdIgnoresFaintBowContactBeforeSlowBl
     EXPECT_GE (onsetMs, 150.0);
     EXPECT_LE (onsetMs, 260.0);
 }
+
+TEST (SustainOnsetDetector, EarlyPeakThresholdDoesNotFireOnPreRollReverbTail)
+{
+    using namespace vstdelayest::measure;
+
+    // Models a long hall reverb tail (-70 dBFS) during pre-roll followed by a
+    // slow crescendo that rises only slightly above preMedian+10 dB within the
+    // 150 ms earlyPeak window.  Without clamping onsetThresh above preMedian+6 dB,
+    // earlyPeak - 10 dB dips below the pre-roll tail and fires at ~0 ms.
+    const int total       = ms (3'000);
+    const int searchStart = ms (100);
+    const int swellStart  = searchStart + ms (200);
+    const int swellEnd    = searchStart + ms (2'400);
+
+    juce::AudioBuffer<float> buf (1, total);
+    buf.clear();
+    const double omega = 2.0 * juce::MathConstants<double>::pi * 220.0 / kSampleRate;
+    const float  tailAmp = 0.0003f;  // ~ -70 dBFS
+    const float  peakAmp = 0.05f;    // ~ -26 dBFS
+    for (int i = 0; i < total; ++i)
+    {
+        float env = tailAmp;
+        if (i >= swellStart)
+        {
+            const float u = std::min (1.0f,
+                static_cast<float> (i - swellStart) / static_cast<float> (swellEnd - swellStart));
+            // Slow exponential swell in dB from tailAmp to peakAmp.
+            env = tailAmp * std::pow (peakAmp / tailAmp, u);
+        }
+        buf.setSample (0, i, env * static_cast<float> (std::sin (omega * i)));
+    }
+
+    SustainOnsetDetectorConfig cfg;
+    auto det = makeSustainOnsetDetector (SustainOnsetDetectorKind::EarlyPeakThreshold, cfg);
+    const auto idx = det->findOnset (buf, {}, 57, searchStart, total - searchStart, kSampleRate, -26.0f);
+    ASSERT_TRUE (idx.has_value());
+    const double onsetMs = (*idx - searchStart) * 1000.0 / kSampleRate;
+    EXPECT_GT (onsetMs, 150.0);
+}
+
+TEST (SustainOnsetDetector, EarlyPeakThresholdIgnoresSampleStartBlipOnUltraSlowCrescendo)
+{
+    using namespace vstdelayest::measure;
+
+    // Models a 2.5 s crescendo (-74 dBFS -> -26 dBFS) whose peak at t = 1 s is
+    // still ~20 dB below its final peak, with a brief -64 dBFS bow-contact blip
+    // at +10..+30 ms (+10 dB above pre-roll).  The +12 dB global-peak knee must
+    // raise refPeak enough to ignore the +10 ms blip and anchor on the swell.
+    const int total       = ms (3'000);
+    const int searchStart = ms (100);
+    const int blipStart   = searchStart + ms (10);
+    const int blipEnd     = searchStart + ms (35);
+    const int swellStart  = searchStart + ms (250);
+    const int swellEnd    = searchStart + ms (2'500);
+
+    juce::AudioBuffer<float> buf (1, total);
+    buf.clear();
+    const double omega = 2.0 * juce::MathConstants<double>::pi * 440.0 / kSampleRate;
+    const float  baseAmp = 0.0002f;  // ~ -74 dBFS
+    const float  blipAmp = 0.00065f; // ~ -64 dBFS (+10 dB above base)
+    const float  peakAmp = 0.05f;    // ~ -26 dBFS
+    for (int i = 0; i < total; ++i)
+    {
+        float env = baseAmp;
+        if (i >= blipStart && i < blipEnd)
+            env = blipAmp;
+        else if (i >= swellStart)
+        {
+            const float u = std::min (1.0f,
+                static_cast<float> (i - swellStart) / static_cast<float> (swellEnd - swellStart));
+            env = baseAmp * std::pow (peakAmp / baseAmp, u);
+        }
+        buf.setSample (0, i, env * static_cast<float> (std::sin (omega * i)));
+    }
+
+    SustainOnsetDetectorConfig cfg;
+    auto det = makeSustainOnsetDetector (SustainOnsetDetectorKind::EarlyPeakThreshold, cfg);
+    const auto idx = det->findOnset (buf, {}, 69, searchStart, total - searchStart, kSampleRate, -26.0f);
+    ASSERT_TRUE (idx.has_value());
+    const double onsetMs = (*idx - searchStart) * 1000.0 / kSampleRate;
+    EXPECT_GT (onsetMs, 200.0);
+}
+
+TEST (SustainOnsetDetector, PatSoneCurveTracksAttackBodyAndIsQuietLibraryInvariant)
+{
+    using namespace vstdelayest::measure;
+
+    // Gentle linear ramp from +10 ms to +90 ms (models CSW normal-attack N1)
+    // tested at both loud (-6 dBFS) and very quiet Spitfire-like (-52 dBFS).
+    const int total       = ms (1'000);
+    const int searchStart = ms (100);
+    const int onset       = searchStart + ms (10);
+    const int attack      = ms (80);
+
+    const auto loudBuf  = makeLinearSustain (total, onset, attack, 440.0f, 0.5f);
+    const auto quietBuf = makeLinearSustain (total, onset, attack, 440.0f, 0.0025f);  // -52 dBFS
+
+    SustainOnsetDetectorConfig cfg;
+    auto patDet = makeSustainOnsetDetector (SustainOnsetDetectorKind::PerceptualAttackTime, cfg);
+    const auto loudIdx  = patDet->findOnset (loudBuf,  {}, 69, searchStart, total - searchStart, kSampleRate, -9.0f);
+    const auto quietIdx = patDet->findOnset (quietBuf, {}, 69, searchStart, total - searchStart, kSampleRate, -55.0f);
+
+    ASSERT_TRUE (loudIdx.has_value());
+    ASSERT_TRUE (quietIdx.has_value());
+    EXPECT_EQ (*quietIdx, *loudIdx);
+
+    // With Stevens' sone curve (r^0.6), PAT sits inside the rising body rather
+    // than collapsing near noise emergence (~15-25 ms as log1p(100*r) did).
+    const double onsetMs = (*loudIdx - searchStart) * 1000.0 / kSampleRate;
+    EXPECT_GE (onsetMs, 35.0);
+    EXPECT_LE (onsetMs, 75.0);
+}

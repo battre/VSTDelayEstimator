@@ -290,7 +290,8 @@ Result probe (hosting::HostedPluginManager& manager,
 
             const int firstHold  = std::max (1, (opts.legatoFirstHoldMs  * sampleRate) / 1000);
             const int secondHold = std::max (1, (opts.legatoSecondHoldMs * sampleRate) / 1000);
-            const int overlap    = std::max (1, (50 * sampleRate) / 1000);
+            const int overlapMs  = std::min (250, std::max (50, opts.legatoSecondHoldMs / 2));
+            const int overlap    = std::max (1, (overlapMs * sampleRate) / 1000);
             const int tail       = std::max (1, (opts.probeTailMs * sampleRate) / 1000);
 
             const int note1On  = cursor;

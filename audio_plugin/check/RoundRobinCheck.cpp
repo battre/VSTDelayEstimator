@@ -233,15 +233,19 @@ Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
     const auto velByte      = juce::uint8 (juce::jlimit (1, 127, velocity));
 
     int fingerprintAnchor = noteOn;
+    int effectiveHoldLen = holdLen;
     if (opts.legatoTransition)
     {
-        constexpr int kLegatoOverlapMs = 50;
+        constexpr int kLegatoOverlapMs = 250;
         const int note1     = (midiNote - 2 >= 0) ? (midiNote - 2) : std::min (127, midiNote + 2);
         const int hold1Len  = measure::msToSamples (std::max (1, opts.legatoHoldFirstMs), opts.sampleRate);
         const int overlap   = measure::msToSamples (kLegatoOverlapMs, opts.sampleRate);
+        // Ensure Note 2 stays held well past Note 1's release so slow legato
+        // transitions never get cut off or trigger a release-return to Note 1.
+        effectiveHoldLen    = std::max (holdLen, overlap + measure::msToSamples (150, opts.sampleRate));
         const int note2On   = noteOn + hold1Len;
         const int note1Off  = note2On + overlap;
-        const int note2Off  = note2On + holdLen;
+        const int note2Off  = note2On + effectiveHoldLen;
 
         midi.addEvent (juce::MidiMessage::noteOn  (1, note1,    velByte), noteOn);
         midi.addEvent (juce::MidiMessage::noteOn  (1, midiNote, velByte), note2On);
@@ -263,7 +267,7 @@ Fingerprint renderOneHit (hosting::HostedPluginManager& mgr,
         }
     }
 
-    const int totalSamples = fingerprintAnchor + std::max (holdLen + tailLen, compareLen) + prePdcSamples;
+    const int totalSamples = fingerprintAnchor + std::max (effectiveHoldLen + tailLen, compareLen) + prePdcSamples;
     auto audio = measure::OfflineRenderer::render (mgr, pluginId, midi,
                                                      totalSamples, renderOpts);
 

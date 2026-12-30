@@ -347,4 +347,102 @@ bool densifyRangeStepForMinSamples (schemas::Articulation&              articula
     return articulation.range.step < originalStep;
 }
 
+SmartPruningResult applySmartPruning (schemas::Articulation&              articulation,
+                                      const schemas::MeasurementDefaults& defaults,
+                                      bool                                allowAdaptiveRep,
+                                      bool                                allowStepCoarsen,
+                                      int                                 maxTargetCells,
+                                      int                                 minAnchorNotes)
+{
+    SmartPruningResult res;
+    res.oldWarmups = std::max (0, articulation.warmupRepetitionsOverride.value_or (defaults.warmupRepetitions));
+    res.newWarmups = res.oldWarmups;
+    res.oldReps    = std::max (0, articulation.repetitionsOverride.value_or (defaults.repetitions));
+    res.newReps    = res.oldReps;
+    res.oldStep    = std::max (1, articulation.range.step);
+    res.newStep    = res.oldStep;
+    res.oldCells   = estimateArticulationRun (articulation, defaults).measurementCells;
+    res.newCells   = res.oldCells;
+
+    if (articulation.range.low >= articulation.range.high || res.oldCells <= 0)
+        return res;
+
+    // 0. Drop per-cell warmups (Pipeline runs 1 warmup hit per articulation
+    //    plus an automatic retry-once guard if any cell renders silent).
+    if (res.oldWarmups > 0)
+    {
+        articulation.warmupRepetitionsOverride = 0;
+        res.newWarmups                         = 0;
+        res.modified                           = true;
+    }
+
+    // 1. Enable adaptive repetitions unless explicitly disallowed by profile.
+    if (allowAdaptiveRep && ! articulation.adaptiveRepetitions.value_or (false))
+    {
+        articulation.adaptiveRepetitions = true;
+        res.enabledAdaptiveRep           = true;
+        res.modified                     = true;
+    }
+
+    // 2. Cap repetitions based on unique (pitch x interval x dir x CC1) cells
+    //    per velocity zone so round-robin variance averages across transitions
+    //    without multiplying huge legato grids by 6-11x.
+    if (res.oldReps > 1)
+    {
+        schemas::Articulation probe = articulation;
+        probe.repetitionsOverride       = 1;
+        probe.warmupRepetitionsOverride = 0;
+        const int uniqueTotal = estimateArticulationRun (probe, defaults).measurementCells;
+        const auto& vels = articulation.velocitiesOverride.has_value()
+                               ? *articulation.velocitiesOverride
+                               : defaults.velocities;
+        const int numVels      = std::max (1, static_cast<int> (vels.size()));
+        const int uniquePerVel = uniqueTotal / numVels;
+
+        int repCap = 4;
+        if (uniquePerVel >= 80)
+            repCap = 1;
+        else if (uniquePerVel >= 30)
+            repCap = 2;
+
+        if (res.oldReps > repCap)
+        {
+            articulation.repetitionsOverride = repCap;
+            res.newReps                      = repCap;
+            res.modified                     = true;
+        }
+    }
+
+    // 3. Gentle pitch-step coarsening if measurement cells still exceed the
+    //    per-articulation ceiling, preserving at least `minAnchorNotes` pitches.
+    res.newCells = estimateArticulationRun (articulation, defaults).measurementCells;
+    if (allowStepCoarsen && maxTargetCells > 0 && res.newCells > maxTargetCells)
+    {
+        const int span    = std::max (0, articulation.range.high - articulation.range.low);
+        const int minAnch = std::max (2, minAnchorNotes);
+        int bestStep      = res.oldStep;
+
+        for (int candidate = res.oldStep + 1; candidate <= std::max (res.oldStep + 1, span); ++candidate)
+        {
+            const int anchorNotes = (span / candidate) + 1;
+            if (anchorNotes < minAnch)
+                break;
+            articulation.range.step = candidate;
+            bestStep                = candidate;
+            const int candCells     = estimateArticulationRun (articulation, defaults).measurementCells;
+            res.newCells            = candCells;
+            if (candCells <= maxTargetCells)
+                break;
+        }
+
+        articulation.range.step = bestStep;
+        res.newStep             = bestStep;
+        if (res.newStep != res.oldStep)
+            res.modified = true;
+    }
+
+    res.newCells = estimateArticulationRun (articulation, defaults).measurementCells;
+    return res;
+}
+
 }  // namespace vstdelayest::measure

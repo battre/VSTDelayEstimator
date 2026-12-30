@@ -133,6 +133,8 @@ struct ArticulationSummary
     // WP A: stratified statistics, dedup, and primary-zone headline metadata
     double                            pooledMedianMs                 { 0.0 };
     int                               pooledTrackDelayMs             { 0 };
+    double                            pooledCiLowMs                  { 0.0 };
+    double                            pooledCiHighMs                 { 0.0 };
     std::string                       headlineBasis;  ///< "" | "pooled" | "velocity_zone"
     int                               headlineZoneMin                { 0 };
     int                               headlineZoneMax                { 0 };

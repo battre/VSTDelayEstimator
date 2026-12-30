@@ -86,25 +86,37 @@ GUI's **Capture Sprint**:
   `velocity_zones.yaml`. On `Legato` and `Sustain` articulations (unless CC1
   is disabled with `-1`) as well as any multi-CC1 sweep, `vstdelayest-cli`
   also runs an RR-cycle-aligned 3-stage adaptive **CC1-zone probe**
-  (paired-pitch gate → 11-point sweep → BIC model selection → binary-search
-  boundary refinement): discrete zones set `cc1` to the detected zone
-  midpoints, a continuous linear ramp expands a single-CC1 default to
-  `[32, 80, 120]`, and flat patches stay untouched (zero extra cells).
-  Detected profiles are saved to `cc1_zones.yaml` and `cc1_layers` in
-  `summary.yaml` and rendered as per-CC1 overview sub-rows and inline SVG
-  step-charts in `report.html` and `master_report.html`.
+  (paired-pitch gate → 11-point sweep filtering out muted/near-Niente CC1
+  points whose peak or Legato Note-1 pre-transition level sits below
+  `−62 dBFS` or more than `26 dB` below the loudest CC1 on that pitch → BIC
+  model selection → binary-search boundary refinement): discrete zones set
+  `cc1` to the detected zone midpoints (clamped to audible CC1 values), a
+  continuous linear ramp expands a single-CC1 default to `[32, 80, 120]`,
+  and flat patches stay untouched (zero extra cells). Detected profiles are
+  saved to `cc1_zones.yaml`; `CC1-dependent` badges, overview sub-rows, and
+  `cc1_layers` in `summary.yaml` / `master_report.html` are emitted only
+  when full-scale measurements confirm statistically distinct CC1 layers
+  (disjoint 95 % CIs, gap ≥ 15 ms, and non-overlapping IQR half-ranges,
+  evaluated within each velocity tier when multiple velocities are present).
 - **Legato-transition round-robin probing & adaptive repetitions** — for
   Legato articulations, `vstdelayest-cli` runs both the Note-1 attack RR probe
   (`round_robin`) and a two-note overlapping transition RR probe
   (`round_robin_transition`), sizing legato repetitions from the transition
-  probe. On `balanced` and `survey` profiles (or whenever
+  probe. On `smart`, `balanced`, and `survey` profiles (or whenever
   `adaptive_repetitions: true`), the measurement pipeline runs an 8-burst
   pilot per articulation; if all pilot bursts produce identical onsets
   (`< 0.5 ms` spread), later repetitions are pruned (`status: pruned` in
   `manifest.yaml`) with automatic 2-rep spot checks every 10th burst that
   revert to full repetitions if any variation appears. State persists in
   `<runDir>/adaptive_repetitions.yaml` for crash-safe resumption and is
-  summarized in `summary.yaml` and `report.html`.
+  summarized in `summary.yaml` and `report.html`. On `smart` (or any custom
+  profile with `smart_pruning: true`), wide multi-zone articulations also drop
+  per-cell warmups (relying on 1 automatic warmup hit per articulation plus
+  auto-retry on silent cells, while keeping RR probing's own warmups intact),
+  cap redundant repetitions (`<= 4` unconditionally, `<= 2` at `>= 30` unique
+  cells per velocity, `<= 1` at `>= 80`), and gently coarsen `range.step` if
+  cells still exceed 800 (preserving `>= 10` anchor pitches), keeping `full`
+  strictly exhaustive.
 - **Adaptive Legato note-2 hold (`hold_second_ms`)** — configurable on
   `legato.hold_second_ms` (default `2000 ms`, range `500–10000 ms`). During
   CLI probing, `vstdelayest-cli` renders one worst-case legato transition
@@ -507,14 +519,14 @@ both **how the MIDI note is played** and **how the onset is detected**:
 
 | Type | MIDI hold | Default detector | Needs steady pitch? | Needs steady loudness plateau? | Best used for |
 |------|-----------|------------------|---------------------|--------------------------------|---------------|
-| **Short** | 100 ms (+1 s tail) | `early_peak_threshold` (−12 dB below 150 ms early peak) | No | No | Staccato, spiccato, pizzicato, marcato, sforzando, stabs (including *Stabs Long*), upbeats, half-note-down, clusters, rips, playable runs, and one-shot swells / crescendos / glissandi / Shepard tones. |
-| **Sustain** | 3,000 ms (+0.6 s rel) | `early_peak_threshold` (−12 dB below 150 ms early peak) | No *(YIN is info-only)* | No | Longs, sustains, sustained chords (*Chords Major/Minor/Open*), tremolos, trills (1-note), harmonics, piano, organ, and **note-off-gated** swells/crescendos that cut off if released after 100 ms. |
-| **Legato** | 2-note overlap (50 ms) | `targeted_spectral_flux` (harmonic flux + template-progress gate) | No *(YIN is info-only)* | No | Monophonic 2-note slurred / bowed / crossfaded / portamento / glissando transitions. |
+| **Short** | 100 ms (+1 s tail) | `early_peak_threshold` (−10 dB below 150 ms early peak) | No | No | Staccato, spiccato, pizzicato, marcato, sforzando, stabs (including *Stabs Long*), upbeats, half-note-down, clusters, rips, playable runs, and one-shot swells / crescendos / glissandi / Shepard tones. |
+| **Sustain** | 3,000 ms (+0.6 s rel) | `early_peak_threshold` (−10 dB below 150 ms early peak) | No *(YIN is info-only)* | No | Longs, sustains, sustained chords (*Chords Major/Minor/Open*), tremolos, trills (1-note), harmonics, piano, organ, and **note-off-gated** swells/crescendos that cut off if released after 100 ms. |
+| **Legato** | 2-note overlap (250 ms) | `targeted_spectral_flux` (harmonic flux + balance-confirmed template-progress gate) | No *(YIN is info-only)* | No | Monophonic 2-note slurred / bowed / crossfaded / portamento / glissando transitions. |
 | **Trill** | 2-note simultaneous hold | `early_peak_threshold` | No | No | Libraries that require holding two keys (e.g., C + D) simultaneously to trigger a trill (auto-detected during range probing). |
 
 **Practical tips:**
 - **Sustained chords** work cleanly as **Sustain** because `early_peak_threshold` tracks the amplitude envelope rather than a single monophonic pitch.
-- **Slow swells / crescendos inside sustains or shorts** no longer pull the onset late: `early_peak_threshold` anchors to the local peak within 150 ms of initial emergence rather than the global clip maximum. For one-shot sweeping gestures (crescendos, glissandi, runs, clusters, rips, Shepard tones) that don't gate on Note-Off, **Short** is still preferred (shorter render time); switch to **Sustain** only if the library cuts off when released after 100 ms (visible as silent cells in *Needs Attention*), or uncheck slow swells/FX in Capture Sprint if you don't need negative track delays for them.
+- **Slow swells / crescendos** default to **Sustain** on expression-map import so the 3-second hold lets note-off-gated swells finish blooming instead of cutting off after 100 ms. Inside `early_peak_threshold`, a smooth `+12 dB` global-peak knee keeps normal sustains anchored to their first-second attack while raising the emergence floor on multi-second crescendos. For one-shot sweeping gestures (glissandi, runs, clusters, rips, Shepard tones) that don't gate on Note-Off, **Short** is still preferred (shorter render time); switch to **Sustain** if a library cuts off when released after 100 ms (visible as silent cells in *Needs Attention*), or uncheck slow swells/FX in Capture Sprint if you don't need negative track delays for them.
 
 ## Onset detectors for short articulations
 
@@ -533,7 +545,7 @@ form has the same picker so each articulation can carry its own default.
 
 | Detector | Strengths | Caveats / when not to use |
 |----------|-----------|---------------------------|
-| **Early-peak threshold** (recommended default) | Unified with the Sustain / Legato Note-1 Attack detector: measures pre-roll floor, finds emergence (+10 dB above floor), takes the local smoothed RMS peak within the next 150 ms, and fires at −12 dB below that early peak (sub-frame interpolated). Immune to low-register pitch-cycle ripple (basses, tubas, low horns), brass/string sforzando blooms, and slow one-shot swells, while matching sharp percussive hits within 2–3 ms. | On patches with a very loud, long pre-attack bow-rosin shelf (within ~12–14 dB of peak), it can fire on the bow contact rather than the tone body. Tune the dB threshold or switch to *RMS derivative* / *Peak-relative* if desired. |
+| **Early-peak threshold** (recommended default) | Unified with the Sustain / Legato Note-1 Attack detector: measures pre-roll floor, finds emergence (+10 dB above floor), takes the local smoothed RMS peak within the next 150 ms, and fires at −10 dB below that early peak (sub-frame interpolated). Immune to low-register pitch-cycle ripple (basses, tubas, low horns), brass/string sforzando blooms, and slow one-shot swells, while matching sharp percussive hits within 2–3 ms. | On patches with a very loud, long pre-attack bow-rosin shelf (within ~10–12 dB of peak), it can fire on the bow contact rather than the tone body. Tune the dB threshold or switch to *RMS derivative* / *Peak-relative* if desired. |
 | **Absolute threshold** | Cheapest. Fully deterministic. Fires on the first sample crossing a fixed dBFS gate. | Trips on pre-attack noise (bow scrape, breath, pick). Only useful if your samples are very clean. |
 | **Peak-relative** (good for percussive / plucked) | Finds the peak of a 1 ms RMS envelope, then finds the first crossing *N* dB below it (default −18 dB).  Locks onto the contact moment, not the loudest decay sample. | Doesn't work for slow one-shot swells (anchors to the late climax instead of the initial rise). |
 | **RMS derivative** | Computes the half-wave-rectified rate-of-rise (d/dt) of a short RMS window across the search region, then triggers at a fraction of the peak d/dt (default 30 %). Gated by an adaptive noise floor at −20 dB below peak. | Its 3 ms window ripples on low-pitched fundamentals (basses, tubas, low horns) and its global peak d/dt can jump to a later bloom on brass sforzandos / marcatos. |
@@ -581,8 +593,8 @@ can switch detectors without re-rendering.
 
 | Detector | Strengths | Caveats / when not to use |
 |----------|-----------|---------------------------|
-| **Early-peak threshold** (recommended default) | Measures the pre-roll noise floor, waits for the smoothed RMS envelope to emerge ≥ +10 dB above it, takes the **local peak within the next 150 ms**, and fires at the first sample reaching −12 dB below that local peak (linearly interpolated).  Immune to late crescendos, bow swells, and woodwind overblows that push global-peak detectors 100–400 ms late, while matching fast brass/woodwind attacks within a few milliseconds. | If an instrument has an extremely slow pad-like fade-in that is still barely audible 150 ms after emergence, the local peak sits on the ramp and fires slightly early; increase the early-peak window or switch to *Envelope threshold* if needed. |
-| **Perceptual attack time (PAT)** | Gordon (1987) / Vos & Rasch (1981) perceptual attack time: tracks the steepest loudness rise into the sustained body. | Anchors against the global envelope rise, so sustained patches with a gradual swell or vibrato crescendo after the initial attack can trigger hundreds of milliseconds late. |
+| **Early-peak threshold** (recommended default) | Measures the pre-roll noise floor, waits for the smoothed RMS envelope to emerge ≥ +10 dB above it, takes the **local peak within the next 150 ms**, and fires at the first sample reaching −10 dB below that local peak (linearly interpolated).  Immune to late crescendos, bow swells, and woodwind overblows that push global-peak detectors 100–400 ms late, while matching fast brass/woodwind attacks within a few milliseconds. | If an instrument has an extremely slow pad-like fade-in that is still barely audible 150 ms after emergence, the local peak sits on the ramp and fires slightly early; increase the early-peak window or switch to *Envelope threshold* if needed. |
+| **Perceptual attack time (PAT)** | Gordon (1987) / Vos & Rasch (1981) perceptual attack time using Stevens' sone loudness curve `(RMS/peak)^0.6`: tracks the steepest perceptual loudness rise into the sustained body without overweighting noise-floor emergence. | Anchors against the initial attack lobe up to 90 % of peak, so very slow swells can read later than *Early-peak threshold*. |
 | **Envelope threshold** | Fires when the smoothed RMS envelope crosses a fixed fraction (default 50 %) of the steady-state sustain level. | Sensitive to swell/decay shape of the sustained body. |
 | **Envelope slope** | Fires at the steepest upward slope of the smoothed RMS envelope. | Can fire on a later re-bowing or dynamic swell if its slope exceeds the initial attack. |
 | **RMS derivative / Spectral flux** | Same short-onset detectors available on sustain cells for direct comparison. | Can fire very early on pre-attack breath/bow noise before the sustained tone speaks. |
@@ -610,7 +622,7 @@ its own default.
 | **Pitch departure** | First frame whose pitch deviates from note 1 by more than the tolerance — or the first loss of pitch confidence once note 1 has been seen, which is the most common signature of a fast slur where YIN drops out during the slide. | Sensitive to vibrato on the held note 1, and to intonation drift on patches that aren't perfectly tuned. |
 | **Pitch midpoint crossing** | First frame whose pitch is closer to note 2 than to note 1 (in cents).  Robust geometric anchor — no stability or tolerance knobs to tune.  Bridges across low-confidence frames (the pitch is still meaningful during a YIN-confidence dip, it just isn't *certain*). | Requires the pitch to actually slide between the two notes.  Patches that crossfade without sliding return nothing. |
 | **Pitch slope peak** | Finds the peak of \|Δcents/Δt\| across the slide and fires at the first frame reaching a fraction of that peak (default 30 %).  Threshold scales with the slide's prominence rather than absolute cents tolerances.  Robust against wobbles and intonation drift. | Same "needs an actual pitch slide" caveat as the midpoint crossing detector. |
-| **Targeted spectral flux** (recommended default) | STFT half-wave-rectified magnitude flux accumulated only in narrow bands around note 2's first few harmonics, guarded by a broadband **spectral template-progress plausibility gate** (see below).  Works consistently across crossfaded, glided, low-register, wet-hall, and ensemble legatos without relying on monophonic pitch detection. | Heavier (FFT per hop, adaptive 2048–8192 samples).  Sensitive to the number of harmonics + bandwidth choice — defaults work for tonal sources, may need widening for inharmonic patches. |
+| **Targeted spectral flux** (recommended default) | STFT half-wave-rectified magnitude flux accumulated only in narrow bands around note 2's non-overlapping harmonics (adaptive FFT 2048–8192 sized so note 2's fundamental `h=1` survives note 1's `±bandwidth + ±1 bin` exclusion mask), guarded by a balance-confirmed broadband **spectral template-progress plausibility gate** (see below).  Works consistently across crossfaded, glided, low-register, wet-hall, and ensemble legatos without relying on monophonic pitch detection. | Heavier (FFT per hop, adaptive 2048–8192 samples).  Sensitive to the number of harmonics + bandwidth choice — defaults work for tonal sources, may need widening for inharmonic patches. |
 | **Harmonic energy balance** | Compares harmonic energy around note 2 against the combined note 1 + note 2 harmonic energy, firing when note 2 crosses the balance threshold (default 50 %).  Handles smooth crossfades well. | Can fire slightly later than Targeted Spectral Flux on slow overlapping transitions. |
 
 ### Spectral template-progress plausibility gate
@@ -639,12 +651,17 @@ pre-roll and 500 ms of post-roll:
    its pre-transition median (`[-300, -40] ms`) and post-transition
    median (last 400 ms) produces `q(t)` running from ~0 on Note 1 to ~1
    on Note 2, largely invariant to overall loudness swells.
-4. **Confirmed crossing & gate:** Finds the linearly interpolated first
-   upward crossing of `q(t) >= 0.35` in `[0, 700] ms` that is confirmed
+4. **Confirmed crossing & balance-checked gate:** Finds the linearly interpolated
+   first upward crossing of `q(t) >= 0.35` in `[0, 700] ms` that is confirmed
    to reach `q >= 0.70` within `700 ms`.  If raw `targeted_spectral_flux`
-   fires **more than 100 ms later** than this template-progress estimate,
+   fires **more than 100 ms later** than this template-progress estimate **and**
+   Note 2's `HarmonicEnergyBalance` confirms a real transition at the template
+   timestamp (rising `>= 0.10` within 100 ms and `>= 0.25` within 250 ms),
    the detector falls back to the template-progress timestamp; otherwise
-   raw `targeted_spectral_flux` is returned unchanged.
+   raw `targeted_spectral_flux` is returned unchanged.  This preserves
+   wet-hall / late-swell rescues while rejecting pre-transition Note-1 swells
+   or vibrato dips that move broadband `L(t)` away from `T₁` before Note 2
+   actually enters.
 
 All pitch-based detectors share an **octave-error filter** that
 suppresses YIN's subharmonic / super-harmonic glitches (≥ 1.5× jumps
@@ -688,6 +705,17 @@ the slope curve and drag the midpoint crossing off the true transition.
 - Audio output is required for the **Audition** page and for the
   live-monitoring side-effect that keeps Kontakt's UI tracking — check
   *Options → Audio/MIDI Settings* in the Standalone if you hear nothing.
+- **Kontakt 8 `kontakt_nki_dnd` + `.nksn` snapshots (`PATCH NOT INITIALIZED`):**
+  Some Kontakt patches with complex KSP initialization scripts (e.g. a few
+  CineBrass PRO v1.8 patches when loading an `.nksn` snapshot via automated
+  drag-and-drop) can remain in a `PATCH NOT INITIALIZED` state where one or
+  more articulations render silent (`0/N` valid detections). **Workaround:**
+  load the patch and snapshot cleanly in the Standalone app (via **Capture
+  Sprint** or by saving the patch state once the UI initializes properly),
+  switch that instrument's entry in `batch_plan.yaml` from
+  `loader: kontakt_nki_dnd` to `loader: saved_patch`, delete any old silent
+  `.wav` files for the affected articulation(s), and re-run
+  `vstdelayest-cli sync <batch_plan.yaml> --only <id> --reprobe`.
 - The Audition page renders the click + phrase live; a glitch-free
   `LoopPlayer` based on a swappable-buffer `AudioTransportSource` is still
   pending.

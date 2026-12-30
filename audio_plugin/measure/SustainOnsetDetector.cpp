@@ -408,11 +408,11 @@ private:
 // ── PerceptualAttackTimeDetector ────────────────────────────────────────────
 
 /** Gordon (1987) Perceptual Attack Time (PAT) adapted for sustained notes
- *  and swells.  Computes a ~25 ms smoothed RMS envelope, compresses it to
- *  log-loudness `L(t) = log(1 + 100 * rms(t))`, locates the attack region
- *  from searchStart up to the first point reaching 90 % of peak RMS, gates
- *  by the adaptive floor, and returns the centroid of frame centres
- *  weighted by squared positive loudness slope `max(0, L(t) - L(t-1))^2`. */
+ *  and swells.  Computes a ~25 ms smoothed RMS envelope, compresses it via
+ *  Stevens' sone loudness power law `L(t) = (rms(t) / peakRms)^0.6`, locates
+ *  the initial attack lobe up to 90 % of peak RMS, gates by the adaptive
+ *  floor, and returns the centroid of frame centres weighted by squared
+ *  positive loudness slope `max(0, L(t) - L(t-1))^2`. */
 class PerceptualAttackTimeDetector final : public SustainOnsetDetector
 {
 public:
@@ -504,9 +504,11 @@ public:
 
         const float floorLin = peakRms * features::dbfsToLinear (floorDb);
 
-        // Normalise RMS by peakRms before log compression so quiet velocities
-        // (e.g. v40) and loud velocities (v127) receive the same logarithmic
-        // loudness weighting.
+        // Normalise RMS by peakRms and apply Stevens' sone power law (r^0.6)
+        // per Gordon (1987).  Unlike log1p(100 * r) — whose derivative weights
+        // -40 dB noise emergence ~625x heavier than -6 dB — the sone curve is
+        // scale-invariant across quiet/loud libraries while weighting the
+        // perceptually audible body of the attack rather than the noise floor.
         const double invPeak = 1.0 / static_cast<double> (peakRms);
         double sumTW = 0.0;
         double sumW  = 0.0;
@@ -514,8 +516,8 @@ public:
         {
             if (smoothRms[i] <= floorLin)
                 continue;
-            const double lCurr = std::log1p (100.0 * static_cast<double> (smoothRms[i]) * invPeak);
-            const double lPrev = std::log1p (100.0 * static_cast<double> (smoothRms[i - 1]) * invPeak);
+            const double lCurr = std::pow (std::max (0.0, static_cast<double> (smoothRms[i])     * invPeak), 0.6);
+            const double lPrev = std::pow (std::max (0.0, static_cast<double> (smoothRms[i - 1]) * invPeak), 0.6);
             const double dl    = std::max (0.0, lCurr - lPrev);
             const double w     = dl * dl;
             if (w > 0.0)
@@ -604,6 +606,7 @@ public:
 
         std::vector<float> preVals;
         float peakFirst1s = 0.0f;
+        float peakGlobal  = 0.0f;
         std::size_t firstPostIdx = smoothRms.size();
         for (std::size_t i = 0; i < smoothRms.size(); ++i)
         {
@@ -614,13 +617,20 @@ public:
             {
                 if (firstPostIdx == smoothRms.size())
                     firstPostIdx = i;
+                peakGlobal = std::max (peakGlobal, smoothRms[i]);
                 if (c <= firstSecEnd)
                     peakFirst1s = std::max (peakFirst1s, smoothRms[i]);
             }
         }
 
         constexpr float kMinRms = 1.0e-6f;
-        if (firstPostIdx == smoothRms.size() || peakFirst1s < kMinRms)
+        // Normal sustains peak within (or within 12 dB of) their first 1 s;
+        // ultra-slow multi-second crescendos can still be 15-25 dB below their
+        // peak at t = 1 s.  A continuous +12 dB knee leaves all normal sustains
+        // completely unchanged while raising the emergence floor on ultra-slow
+        // crescendos so faint sample-start bow/room blips cannot false-trigger.
+        const float refPeak = std::max (peakFirst1s, peakGlobal * features::dbfsToLinear (-12.0f));
+        if (firstPostIdx == smoothRms.size() || refPeak < kMinRms)
             return std::nullopt;
 
         float preMedian = 0.0f;
@@ -631,7 +641,7 @@ public:
             preMedian = *mid;
         }
 
-        const float floorLin     = std::max (preMedian, peakFirst1s * features::dbfsToLinear (-30.0f));
+        const float floorLin     = std::max (preMedian, refPeak * features::dbfsToLinear (-30.0f));
         const float emergeThresh = floorLin * features::dbfsToLinear (10.0f);
 
         std::size_t t0Idx = smoothRms.size();
@@ -658,21 +668,51 @@ public:
         if (earlyPeak < kMinRms)
             return std::nullopt;
 
-        const float onsetThresh = earlyPeak * features::dbfsToLinear (dbBelow);
-        for (std::size_t i = firstPostIdx; i < smoothRms.size(); ++i)
+        // Clamp onsetThresh above pre-roll noise/reverb (+6 dB) so slow
+        // crescendos whose earlyPeak is barely above emergeThresh cannot
+        // dip onsetThresh back into a decaying pre-roll reverb tail.
+        const float onsetThresh = std::max (
+            earlyPeak * features::dbfsToLinear (dbBelow),
+            preMedian * features::dbfsToLinear (6.0f));
+
+        // Locate the onsetThresh crossing on the SAME rising edge that crossed
+        // emergeThresh at t0Idx:
+        // - Normal attacks have onsetThresh > emergeThresh, so the crossing is
+        //   at or after t0Idx (scan forward from t0Idx; identical to scanning
+        //   from firstPostIdx since everything before t0Idx is < emergeThresh).
+        // - Ultra-slow crescendos can have onsetThresh <= smoothRms[t0Idx];
+        //   walking backward from t0Idx follows the crescendo's own rising edge
+        //   without jumping across a dip to an unrelated early blip.
+        std::size_t hitIdx = smoothRms.size();
+        if (smoothRms[t0Idx] >= onsetThresh)
         {
-            if (smoothRms[i] >= onsetThresh)
+            hitIdx = t0Idx;
+            while (hitIdx > firstPostIdx && smoothRms[hitIdx - 1] >= onsetThresh)
+                --hitIdx;
+        }
+        else
+        {
+            for (std::size_t i = t0Idx; i < smoothRms.size(); ++i)
             {
-                if (i > firstPostIdx && smoothRms[i - 1] < onsetThresh)
+                if (smoothRms[i] >= onsetThresh)
                 {
-                    const double denom = static_cast<double> (smoothRms[i] - smoothRms[i - 1]) + 1.0e-12;
-                    const double frac  = static_cast<double> (onsetThresh - smoothRms[i - 1]) / denom;
-                    const double interp = static_cast<double> (frameCenters[i - 1])
-                                          + frac * static_cast<double> (frameCenters[i] - frameCenters[i - 1]);
-                    return std::max (searchStart, static_cast<int> (std::lround (interp)));
+                    hitIdx = i;
+                    break;
                 }
-                return std::max (searchStart, frameCenters[i]);
             }
+        }
+
+        if (hitIdx < smoothRms.size())
+        {
+            if (hitIdx > firstPostIdx && smoothRms[hitIdx - 1] < onsetThresh)
+            {
+                const double denom = static_cast<double> (smoothRms[hitIdx] - smoothRms[hitIdx - 1]) + 1.0e-12;
+                const double frac  = static_cast<double> (onsetThresh - smoothRms[hitIdx - 1]) / denom;
+                const double interp = static_cast<double> (frameCenters[hitIdx - 1])
+                                      + frac * static_cast<double> (frameCenters[hitIdx] - frameCenters[hitIdx - 1]);
+                return std::max (searchStart, static_cast<int> (std::lround (interp)));
+            }
+            return std::max (searchStart, frameCenters[hitIdx]);
         }
         return std::nullopt;
     }

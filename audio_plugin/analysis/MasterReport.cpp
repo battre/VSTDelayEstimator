@@ -117,10 +117,17 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
     row.name                    = s.name;
     row.type                    = ! s.typeLabel.empty() ? s.typeLabel : schemas::toString (s.type);
     row.detector                = s.detector;
-    row.medianMs                = s.medianMs;
-    row.recommendedTrackDelayMs = s.recommendedTrackDelayMs;
-    row.ciLowMs                 = s.ciLowMs;
-    row.ciHighMs                = s.ciHighMs;
+    const bool usePooledHeadline =
+        (s.headlineBasis == "velocity_zone"
+         && (s.pooledMedianMs != 0.0 || s.pooledTrackDelayMs != 0));
+    row.medianMs                = usePooledHeadline ? s.pooledMedianMs : s.medianMs;
+    row.recommendedTrackDelayMs = usePooledHeadline ? s.pooledTrackDelayMs : s.recommendedTrackDelayMs;
+    const bool hasPooledCi =
+        usePooledHeadline
+        && s.pooledCiHighMs >= s.pooledCiLowMs
+        && (s.pooledCiLowMs != 0.0 || s.pooledCiHighMs != 0.0);
+    row.ciLowMs                 = hasPooledCi ? s.pooledCiLowMs : s.ciLowMs;
+    row.ciHighMs                = hasPooledCi ? s.pooledCiHighMs : s.ciHighMs;
     row.iqrMs                   = s.iqrMs;
     row.velocityTiered          = s.velocityTiered;
     row.withinVelocityIqrMs     = s.withinVelocityIqrMs;
@@ -162,7 +169,15 @@ MasterArticulationRow fromArticulationSummary (const schemas::ArticulationSummar
     row.upDownSpreadMs          = s.upDownSpreadMs.value_or (0.0);
     row.meanYinConfidence       = s.meanYinConfidence.value_or (0.0);
     row.rrCount                 = s.rrCount;
-    row.warnings                = s.warnings;
+    row.warnings.reserve (s.warnings.size());
+    for (const auto& w : s.warnings)
+    {
+        // Master report shows aggregated headline values rather than the
+        // primary-zone headline, so omit the contradictory primary-zone note.
+        if (w.rfind ("Headline uses velocity zone", 0) == 0)
+            continue;
+        row.warnings.push_back (w);
+    }
     row.suggestions.reserve (s.suggestions.size());
     for (const auto& sg : s.suggestions)
     {
@@ -711,20 +726,6 @@ td.num, th.num { text-align: right; white-space: nowrap; }
 td.num .sub { white-space: normal; line-height: 1.4; margin-left: auto; }
 td.delay-col { min-width: 145px; }
 .vel-line { display: block; white-space: nowrap; color: var(--accent); font-weight: 500; }
-.vel-line-distinct { color: var(--text-dim); opacity: 0.78; }
-.vel-tag {
-  display: inline-block;
-  font-size: 9px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  padding: 0 4px;
-  border-radius: 3px;
-  margin-right: 4px;
-  vertical-align: 1px;
-}
-.vel-tag-main { background: rgba(91, 155, 248, 0.16); color: var(--accent); }
-.vel-tag-distinct { background: rgba(232, 93, 93, 0.16); color: #f48b8b; }
 td.triage-col { min-width: 150px; max-width: 260px; font-size: 12px; }
 tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: var(--surface-alt); }
@@ -1271,36 +1272,23 @@ const char* renderScript()
         let velIqrHtml = '';
         let velValidHtml = '';
         if (hasLayers) {
-          const anyDistinct = r.velocityLayers.some(function(vl) { return vl.distinctness === 'distinct'; });
           velDelaysHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
             const velLbl = (vl.minVelocity > 0 && vl.maxVelocity > vl.minVelocity)
               ? ('v' + vl.minVelocity + '–' + vl.maxVelocity)
               : ('v' + vl.velocity);
-            const isDist = (vl.distinctness === 'distinct');
-            const isPrim = (anyDistinct && vl.isPrimary);
-            const cls = isDist ? 'vel-line vel-line-distinct' : 'vel-line';
-            const tag = isDist
-              ? '<span class="vel-tag vel-tag-distinct" title="Behaves like a separate transition/attack type (e.g. portamento); excluded from the headline delay.">distinct</span>'
-              : (isPrim
-                  ? '<span class="vel-tag vel-tag-main" title="Primary playing velocity zone used for the headline delay.">main</span>'
-                  : '');
-            return '<span class="' + cls + '">' + tag + velLbl + ': ' + escHtml(fmtDelay(vl.recommendedTrackDelayMs)) + '</span>';
+            return '<span class="vel-line">' + velLbl + ': ' + escHtml(fmtDelay(vl.recommendedTrackDelayMs)) + '</span>';
           }).join('') + '</span>';
           velMedianHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
-            return '<span class="' + cls + '">' + fmtNum(vl.medianMs, digits) + ' ms</span>';
+            return '<span class="vel-line">' + fmtNum(vl.medianMs, digits) + ' ms</span>';
           }).join('') + '</span>';
           velCiHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
-            return '<span class="' + cls + '">' + escHtml(fmtCi(vl.ciLowMs, vl.ciHighMs, digits)) + '</span>';
+            return '<span class="vel-line">' + escHtml(fmtCi(vl.ciLowMs, vl.ciHighMs, digits)) + '</span>';
           }).join('') + '</span>';
           velIqrHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
-            return '<span class="' + cls + '">' + fmtNum(vl.iqrMs, digits) + ' ms</span>';
+            return '<span class="vel-line">' + fmtNum(vl.iqrMs, digits) + ' ms</span>';
           }).join('') + '</span>';
           velValidHtml = '<span class="sub">' + r.velocityLayers.map(function(vl) {
-            const cls = (vl.distinctness === 'distinct') ? 'vel-line vel-line-distinct' : 'vel-line';
-            return '<span class="' + cls + '">' + vl.nValid + '</span>';
+            return '<span class="vel-line">' + vl.nValid + '</span>';
           }).join('') + '</span>';
         } else if (r.velocityTiered) {
           velDelaysHtml = formatVelDelaysHtml(r.velocityTrackDelaysMs);
@@ -1576,16 +1564,43 @@ void evaluateMasterReport (MasterReportData&       data,
                 });
             }
 
-            if (std::isfinite (art.ciLowMs) && std::isfinite (art.ciHighMs)
-                && art.ciHighMs >= art.ciLowMs
-                && (art.ciHighMs != 0.0 || art.ciLowMs != 0.0)
-                && (art.ciHighMs - art.ciLowMs) > thresholds.maxCiWidthMs)
+            // For velocity-tiered articulations with per-zone layers, evaluate
+            // CI width within velocity zones (matching within-velocity IQR) so
+            // bimodal pooled medians do not trigger false wide_ci warnings.
+            double effectiveCiWidth = -1.0;
+            bool   usedLayerCi      = false;
+            if (art.velocityTiered && art.velocityLayers.size() >= 2)
             {
-                const double width = art.ciHighMs - art.ciLowMs;
+                std::vector<double> layerWidths;
+                layerWidths.reserve (art.velocityLayers.size());
+                for (const auto& vl : art.velocityLayers)
+                {
+                    if (std::isfinite (vl.ciLowMs) && std::isfinite (vl.ciHighMs)
+                        && vl.ciHighMs >= vl.ciLowMs
+                        && (vl.ciHighMs != 0.0 || vl.ciLowMs != 0.0))
+                        layerWidths.push_back (vl.ciHighMs - vl.ciLowMs);
+                }
+                if (! layerWidths.empty())
+                {
+                    std::sort (layerWidths.begin(), layerWidths.end());
+                    effectiveCiWidth = layerWidths[layerWidths.size() / 2];
+                    usedLayerCi      = true;
+                }
+            }
+            if (! usedLayerCi
+                && std::isfinite (art.ciLowMs) && std::isfinite (art.ciHighMs)
+                && art.ciHighMs >= art.ciLowMs
+                && (art.ciHighMs != 0.0 || art.ciLowMs != 0.0))
+            {
+                effectiveCiWidth = art.ciHighMs - art.ciLowMs;
+            }
+            if (effectiveCiWidth > thresholds.maxCiWidthMs)
+            {
                 art.flags.push_back (TriageFlag {
                     "warning",
                     "wide_ci",
-                    "Wide 95% CI: " + fmt1 (width) + " ms (> " + fmt1 (thresholds.maxCiWidthMs) + " ms)"
+                    (usedLayerCi ? "Wide within-velocity 95% CI: " : "Wide 95% CI: ")
+                        + fmt1 (effectiveCiWidth) + " ms (> " + fmt1 (thresholds.maxCiWidthMs) + " ms)"
                 });
             }
 
