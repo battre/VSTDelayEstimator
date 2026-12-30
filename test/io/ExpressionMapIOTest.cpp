@@ -723,7 +723,9 @@ TEST (ExpressionMapIO, ClassifiesArtConductorArticulationNames)
     EXPECT_EQ (classifyArticulationName ("Glissando"),         ArticulationType::Legato);
     EXPECT_EQ (classifyArticulationName ("Slurred Fast"),      ArticulationType::Legato);
     EXPECT_EQ (classifyArticulationName ("Fingered"),          ArticulationType::Legato);
-    EXPECT_EQ (classifyArticulationName ("Lyrical"),           ArticulationType::Legato);
+    EXPECT_EQ (classifyArticulationName ("Lyrical"),           ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Long Lyrical Vibrato"), ArticulationType::Sustain);
+    EXPECT_EQ (classifyArticulationName ("Legato Lyrical Vibrato"), ArticulationType::Legato);
 
     // Short (including Col Legno / Col Leg guard!)
     EXPECT_EQ (classifyArticulationName ("Col Legno"),         ArticulationType::Short);
