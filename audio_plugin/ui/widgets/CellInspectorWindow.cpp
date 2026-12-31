@@ -216,7 +216,22 @@ public:
                 // later if Note 1 sits unusually far into the file.
                 s = (anchor <= 0.5) ? minT
                                     : juce::jlimit (minT, total, anchor - 0.2 - leadInSeconds());
-                e = std::min (total, std::max (0.0, s + leadInSeconds()) + kDefaultAttackLoopSec);
+                double estEndBase = std::max (0.0, s + leadInSeconds()) + kDefaultAttackLoopSec;
+                if (analysis->isSustain || analysis->isLegatoAttack)
+                {
+                    if (const auto it = analysis->sustainOnsetByDetectorSec.find (
+                            analysis->activeSustainOnsetDetector);
+                        it != analysis->sustainOnsetByDetectorSec.end())
+                        estEndBase = std::max (estEndBase, it->second + 0.5);
+                }
+                else
+                {
+                    if (const auto it = analysis->onsetByDetectorSec.find (
+                            analysis->activeOnsetDetector);
+                        it != analysis->onsetByDetectorSec.end())
+                        estEndBase = std::max (estEndBase, it->second + 0.5);
+                }
+                e = std::min (total, estEndBase);
             }
             if (e - s > 1e-4)
             {
@@ -228,6 +243,28 @@ public:
     }
 
     void setPlayheadSec (double s) noexcept { playheadSec = s; }
+
+    void setLoopRegion (double startSec, double endSec)
+    {
+        if (endSec > startSec + 1e-4)
+        {
+            loopStart = startSec;
+            loopEnd   = endSec;
+            // Ensure the viewport covers the full loop region with a small margin
+            if (viewStart > startSec)
+                viewStart = startSec;
+            if (viewEnd < endSec)
+                viewEnd = endSec + 0.08;
+            repaint();
+        }
+    }
+
+    void setReferenceMarker (std::optional<double> timeSec, juce::String label)
+    {
+        referenceMarkerSec   = timeSec;
+        referenceMarkerLabel = std::move (label);
+        repaint();
+    }
 
     /** Artificial lead-in silence prepended before Shorts, Sustains, Trills,
      *  and Legato Attacks so the ear can settle before the note starts.
@@ -259,18 +296,26 @@ public:
         return pixelToTime (*hoverX);
     }
 
+    void mouseEnter (const juce::MouseEvent& e) override
+    {
+        mouseInside = true;
+        hoverX = e.x;
+        repaint();
+    }
+
     void mouseMove (const juce::MouseEvent& e) override
     {
+        mouseInside = true;
         hoverX = e.x;
         repaint();
     }
 
     void mouseExit (const juce::MouseEvent&) override
     {
-        // Intentionally keep hoverX so the user can hover over the plot,
-        // then move the mouse up to the "Set anchor" toolbar button —
-        // the anchor lands at the last position inside the plot.  The
-        // hairline + info box stay drawn as a visual confirmation.
+        // Keep hoverX so clicking the "Set anchor" toolbar button still lands
+        // at the last hovered time, but hide the visual hairline + readout
+        // badge whenever the cursor is outside the plot.
+        mouseInside = false;
         repaint();
     }
 
@@ -409,6 +454,9 @@ private:
     double viewEnd   { 1.0 };
     double playheadSec { 0.0 };
 
+    std::optional<double> referenceMarkerSec;
+    juce::String          referenceMarkerLabel;
+
     std::optional<double> loopStart;
     std::optional<double> loopEnd;
     bool   settingLoop  { false };
@@ -419,6 +467,7 @@ private:
     /** Current mouse cursor x in plot pixels (empty when the cursor left
      *  the component).  Drives the hover line + info-box overlay. */
     std::optional<int> hoverX;
+    bool               mouseInside { false };
 
     /** Which analysis-lane traces are currently drawn.  Indexed by
      *  `TraceKind`.  Default-on: plain RMS + YIN confidence (matches
@@ -1178,6 +1227,25 @@ private:
                           juce::Justification::topLeft);
         }
 
+        if (referenceMarkerSec.has_value())
+        {
+            const float x = timeToX (*referenceMarkerSec, viewStart, viewEnd, area);
+            g.setColour (juce::Colours::cyan);
+            const float dashes[2] = { 5.0f, 3.0f };
+            g.drawDashedLine (
+                juce::Line<float> (x, static_cast<float> (area.getY()),
+                                   x, static_cast<float> (area.getBottom())),
+                dashes, 2, 2.0f);
+            if (referenceMarkerLabel.isNotEmpty())
+            {
+                g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+                g.drawText (referenceMarkerLabel,
+                            juce::Rectangle<int> (
+                                static_cast<int> (x) + 4, area.getY() + 42, 260, 14),
+                            juce::Justification::topLeft);
+            }
+        }
+
         if (analysis->manualAnchorSec.has_value())
         {
             // Thick lime-green bar for the hand-set anchor so it stands
@@ -1360,6 +1428,25 @@ private:
             });
         }
 
+        if (referenceMarkerSec.has_value())
+        {
+            const float x = timeToX (*referenceMarkerSec, viewStart, viewEnd, area);
+            g.setColour (juce::Colours::cyan);
+            const float dashes[2] = { 5.0f, 3.0f };
+            g.drawDashedLine (
+                juce::Line<float> (x, static_cast<float> (area.getY()),
+                                   x, static_cast<float> (area.getBottom())),
+                dashes, 2, 2.0f);
+            if (referenceMarkerLabel.isNotEmpty())
+            {
+                g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
+                g.drawText (referenceMarkerLabel,
+                            juce::Rectangle<int> (
+                                static_cast<int> (x) + 4, area.getY() + 42, 260, 14),
+                            juce::Justification::topLeft);
+            }
+        }
+
         if (analysis->manualAnchorSec.has_value())
         {
             const double manMs = (*analysis->manualAnchorSec - anchor) * 1000.0;
@@ -1405,7 +1492,7 @@ private:
 
     void drawHover (juce::Graphics& g, juce::Rectangle<int> area)
     {
-        if (! hoverX.has_value() || analysis == nullptr) return;
+        if (! mouseInside || ! hoverX.has_value() || analysis == nullptr) return;
         const double t = pixelToTime (*hoverX);
         if (t < viewStart || t > viewEnd) return;
 
@@ -3134,6 +3221,126 @@ void CellInspectorWindow::closeButtonPressed()
     auto cb = onCloseRequested;
     onCloseRequested = nullptr;
     juce::MessageManager::callAsync (std::move (cb));
+}
+
+// ── EmbeddedCellPlot ────────────────────────────────────────────────────────
+
+EmbeddedCellPlot::EmbeddedCellPlot()
+{
+    auto p = std::make_unique<CellPlot>();
+    addAndMakeVisible (*p);
+    plotComp = std::move (p);
+}
+
+EmbeddedCellPlot::~EmbeddedCellPlot() = default;
+
+void EmbeddedCellPlot::setAnalysis (const analysis::CellAnalysis* an)
+{
+    auto* p = static_cast<CellPlot*> (plotComp.get());
+    if (p == nullptr)
+        return;
+
+    // Configure trace visibility to highlight the active detector's trace
+    for (int i = 0; i <= static_cast<int> (CellPlot::TraceKind::HarmonicBalance); ++i)
+        p->setTraceVisible (static_cast<CellPlot::TraceKind> (i), false);
+
+    if (an != nullptr)
+    {
+        if (an->isLegato)
+        {
+            const auto& d = an->activeLegatoOnsetDetector;
+            if (d == "harmonic_energy_balance")
+                p->setTraceVisible (CellPlot::TraceKind::HarmonicBalance, true);
+            else if (d == "pitch_slope_peak")
+                p->setTraceVisible (CellPlot::TraceKind::PitchSlope, true);
+            else
+                p->setTraceVisible (CellPlot::TraceKind::TargetedFlux, true);
+        }
+        else if (an->isSustain || an->isLegatoAttack)
+        {
+            const auto& d = an->activeSustainOnsetDetector;
+            if (d == "spectral_flux_peak")
+                p->setTraceVisible (CellPlot::TraceKind::SpectralFlux, true);
+            else if (d == "perceptual_attack_time")
+                p->setTraceVisible (CellPlot::TraceKind::PatWeight, true);
+            else if (d == "rms_derivative_peak")
+                p->setTraceVisible (CellPlot::TraceKind::RmsDerivative, true);
+            else
+                p->setTraceVisible (CellPlot::TraceKind::Rms, true);
+        }
+        else
+        {
+            const auto& d = an->activeOnsetDetector;
+            if (d == "spectral_flux")
+                p->setTraceVisible (CellPlot::TraceKind::SpectralFlux, true);
+            else if (d == "hfc")
+                p->setTraceVisible (CellPlot::TraceKind::Hfc, true);
+            else if (d == "hp_rms")
+                p->setTraceVisible (CellPlot::TraceKind::HpRms, true);
+            else if (d == "rms_derivative")
+                p->setTraceVisible (CellPlot::TraceKind::RmsDerivative, true);
+            else if (d == "perceptual_attack_time")
+                p->setTraceVisible (CellPlot::TraceKind::PatWeight, true);
+            else
+                p->setTraceVisible (CellPlot::TraceKind::Rms, true);
+        }
+    }
+
+    // Show the active cell onset line (thick yellow) alongside the cyan
+    // aggregated reference line, without cluttering the plot with every other
+    // detector's line.
+    p->setAnalysisOnsetsVisible (true);
+
+    // Reset previous analysis so each demonstrated cell gets a fresh viewport & loop
+    p->setAnalysis (nullptr);
+    p->setAnalysis (an);
+}
+
+void EmbeddedCellPlot::setLoopRegion (double startSec, double endSec)
+{
+    if (auto* p = static_cast<CellPlot*> (plotComp.get()))
+        p->setLoopRegion (startSec, endSec);
+}
+
+void EmbeddedCellPlot::setPlayheadSec (double sec)
+{
+    if (auto* p = static_cast<CellPlot*> (plotComp.get()))
+    {
+        p->setPlayheadSec (sec);
+        p->repaint();
+    }
+}
+
+void EmbeddedCellPlot::setReferenceMarker (std::optional<double> timeSec, juce::String label)
+{
+    if (auto* p = static_cast<CellPlot*> (plotComp.get()))
+        p->setReferenceMarker (timeSec, std::move (label));
+}
+
+void EmbeddedCellPlot::resetZoom()
+{
+    if (auto* p = static_cast<CellPlot*> (plotComp.get()))
+        p->resetZoom();
+}
+
+double EmbeddedCellPlot::leadInSeconds() const noexcept
+{
+    if (const auto* p = static_cast<const CellPlot*> (plotComp.get()))
+        return p->leadInSeconds();
+    return 0.0;
+}
+
+std::optional<std::pair<double, double>> EmbeddedCellPlot::getLoopRegion() const
+{
+    if (const auto* p = static_cast<const CellPlot*> (plotComp.get()))
+        return p->getLoopRegion();
+    return std::nullopt;
+}
+
+void EmbeddedCellPlot::resized()
+{
+    if (plotComp != nullptr)
+        plotComp->setBounds (getLocalBounds());
 }
 
 }  // namespace vstdelayest::ui::widgets

@@ -93,4 +93,30 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (CellInspectorWindow)
 };
 
+/** Embeddable 3-lane Cell Viewer plot (waveform + YIN pitch + active detector
+ *  trace + onset markers + loop shading + playhead) for reuse outside
+ *  CellInspectorWindow (e.g. VstDelayDemonstrator Mode 1). */
+class EmbeddedCellPlot final : public juce::Component
+{
+public:
+    EmbeddedCellPlot();
+    ~EmbeddedCellPlot() override;
+
+    void setAnalysis (const analysis::CellAnalysis* an);
+    void setPlayheadSec (double sec);
+    void setLoopRegion (double startSec, double endSec);
+    void setReferenceMarker (std::optional<double> timeSec, juce::String label = {});
+    void resetZoom();
+
+    [[nodiscard]] double leadInSeconds() const noexcept;
+    [[nodiscard]] std::optional<std::pair<double, double>> getLoopRegion() const;
+
+    void resized() override;
+
+private:
+    std::unique_ptr<juce::Component> plotComp;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EmbeddedCellPlot)
+};
+
 }  // namespace vstdelayest::ui::widgets

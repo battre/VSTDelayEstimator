@@ -46,11 +46,13 @@ add_executable(VSTDelayEstimatorTest
   OpusPresetLoaderTest.cpp
   CaptureSprintTest.cpp
   MasterReportTest.cpp
+  demonstrator/DemonstratorModelTest.cpp
 )
 
 target_link_libraries(VSTDelayEstimatorTest PRIVATE
   vstdelayest_ui
   vstdelayest_cli_lib
+  vstdelayest_demonstrator_lib
   GTest::gtest
 )
 target_compile_options(VSTDelayEstimatorTest PRIVATE ${PROJECT_WARNINGS_CXX})

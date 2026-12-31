@@ -338,6 +338,51 @@ if(APPLE)
   )
 endif()
 
+# ── VstDelayDemonstrator GUI app ──────────────────────────────────────────────
+
+add_library(vstdelayest_demonstrator_lib STATIC
+  demonstrator/DemonstratorModel.cpp
+  demonstrator/Mode2Renderer.cpp
+  demonstrator/DemonstratorWindow.cpp
+)
+set_target_properties(vstdelayest_demonstrator_lib PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(vstdelayest_demonstrator_lib PUBLIC
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/demonstrator
+)
+target_compile_options(vstdelayest_demonstrator_lib PRIVATE ${PROJECT_WARNINGS_CXX})
+target_link_libraries(vstdelayest_demonstrator_lib PUBLIC
+  vstdelayest_ui
+)
+
+juce_add_gui_app(VstDelayDemonstrator
+  COMPANY_NAME        "VSTDelayEstimator"
+  PRODUCT_NAME        "VstDelayDemonstrator"
+  VERSION             0.1.0
+  ICON_BIG            "${CMAKE_CURRENT_LIST_DIR}/assets/icon_1024.png"
+  ICON_SMALL          "${CMAKE_CURRENT_LIST_DIR}/assets/icon_256.png"
+)
+target_sources(VstDelayDemonstrator PRIVATE
+  demonstrator/main.cpp
+)
+target_compile_options(VstDelayDemonstrator PRIVATE ${PROJECT_WARNINGS_CXX})
+target_link_libraries(VstDelayDemonstrator
+  PRIVATE
+    vstdelayest_demonstrator_lib
+  PUBLIC
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_lto_flags
+    juce::juce_recommended_warning_flags
+)
+if(APPLE)
+  target_link_libraries(VstDelayDemonstrator PRIVATE
+    "-framework CoreAudioKit"
+    "-framework AudioUnit"
+    "-framework AudioToolbox"
+    "-framework CoreAudio"
+  )
+endif()
+
 # ── Tests ─────────────────────────────────────────────────────────────────────
 
 enable_testing()
