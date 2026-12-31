@@ -621,69 +621,335 @@ Bartok snap — current Analyze-page overrides: recommended_track_delay_ms = -42
     are updated atomically.
   </p>
   <pre><code>vstdelayest-cli validate &lt;batch_plan.yaml&gt;
-vstdelayest-cli run-one &lt;project-dir&gt; [--plan &lt;batch_plan.yaml&gt; --id &lt;id&gt;] [--dry-run] [--no-probe]
+vstdelayest-cli run-one &lt;project-dir&gt; [--plan &lt;batch_plan.yaml&gt; --id &lt;id&gt;] [--dry-run] [--no-probe] [--sync] [--reprobe]
 vstdelayest-cli run-batch &lt;batch_plan.yaml&gt; [--max-priority N] [--retry-failed] [--force] \
                           [--timeout-min M] [--only id1,id2] [--dry-run] \
                           [--no-probe] [--cli-bin &lt;path&gt;]
+vstdelayest-cli sync &lt;batch_plan.yaml&gt; [--only id1,id2] [--dry-run] [--reprobe] [--no-probe] \
+                     [--timeout-min M] [--cli-bin &lt;path&gt;]
 vstdelayest-cli report &lt;batch_plan.yaml&gt; [--out &lt;master_report.html&gt;]
 vstdelayest-cli reanalyze &lt;batch_plan.yaml&gt; [--only id1,id2] [--force] [--out &lt;master_report.html&gt;]
 vstdelayest-cli suggest &lt;batch_plan.yaml&gt; [--only id1,id2] [--apply-safe]</code></pre>
 
-  <h3>Declarative plan (<code>batch_plan.yaml</code>)</h3>
-  <ul>
-    <li><strong>Patch loaders</strong> — each instrument specifies a
-      <code>loader</code>:
-      <code>saved_patch</code> (existing <code>plugin.yaml</code> +
-      <code>patch.yaml</code>),
-      <code>vstpreset</code> (Steinberg <code>.vstpreset</code> VST3
-      component + controller state),
-      <code>kontakt_nki_dnd</code> (automated macOS drag-and-drop for
-      <code>.nki</code> / <code>.nkm</code>, and headless <code>PCHK</code>
-      loading for <code>.nksn</code> / <code>.nksf</code>), or
-      <code>needs_manual_prep</code> (queued for Capture Sprint).
-    </li>
-    <li><strong>Expression maps &amp; filtering</strong> — point
-      <code>expression_map</code> at a Cubase <code>.expressionmap</code>
-      or Logic Pro <code>.plist</code> file, optionally filtered with
-      case-insensitive substring / glob
-      <code>articulation_include</code> and
-      <code>articulation_exclude</code> lists, plus
-      <code>cc1_off_for_shorts</code> (defaults to <code>true</code>).
-    </li>
-    <li><strong>Sampling profiles, adaptive repetitions &amp; probing</strong> — choose a built-in
-      profile — <code>sampling_profile: survey</code> (fast first pass: ~3
-      notes across range, 2 velocities, max 2 RR repeats, 1 warmup, 2 legato
-      intervals, adaptive repetitions on), <code>balanced</code> (~5 notes,
-      3 velocities, max 4 RR repeats, 1 warmup, 2 legato intervals, adaptive
-      repetitions on), <code>smart</code> (high-fidelity: <code>note_step: 3</code>,
-      <code>{ 2, 5, 7 }</code> legato intervals, adaptive repetitions on, plus
-      <code>smart_pruning: true</code> to drop per-cell warmups in favour of
-      1 warmup per articulation + silent-cell auto-retry, cap redundant reps on
-      wide multi-zone grids, and gently coarsen pitch step above 800 cells), or
-      <code>full</code>
-      (exhaustive dense grid, adaptive repetitions and smart pruning off) — or
-      define named custom profiles in top-level <code>profiles:</code>,
-      user-global <code>profiles.yaml</code>, or Capture Sprint's
-      <strong>Edit…</strong> Manage Profiles dialog.  When
-      <code>adaptive_repetitions</code> is enabled, the pipeline runs an
-      8-burst pilot per articulation and prunes redundant repetitions when all
-      pilot bursts are identical (with automatic 2-rep spot checks every 10th
-      burst that revert on variation).  Per-instrument
-      <code>probe_range</code>, <code>probe_round_robins</code> (including
-      separate attack and overlapping-transition probes for Legato),
-      <code>probe_dynamics</code>, and <code>probe_velocity_zones</code>
-      (3-pair low/mid/high probing for Legato) toggles control automatic
-      probing, and <code>run-batch --force</code> re-measures even
-      already-<code>done</code> instruments.
-    </li>
-    <li><strong>Priorities &amp; statuses</strong> — assign
-      <code>priority: 1..4</code> to batch by tier (e.g.
-      <code>--max-priority 1</code> for active template instruments first);
-      <code>status</code> tracks <code>pending</code>,
-      <code>needs_prep</code>, <code>running</code>, <code>done</code>,
-      <code>failed</code>, and <code>skipped</code>.
-    </li>
-  </ul>
+  <h3 id="batch-plan-schema">Declarative plan (<code>batch_plan.yaml</code>)</h3>
+  <p>
+    A batch plan is a single YAML file describing a studio library (or
+    multi-library template) and every instrument project to measure.
+    Relative paths in <code>output_root</code>, <code>project_dir</code>,
+    <code>patch_path</code>, <code>snapshot_path</code>, and
+    <code>expression_map</code> are resolved relative to the directory
+    containing <code>batch_plan.yaml</code> (or <code>output_root</code>
+    for <code>project_dir</code>).
+  </p>
+
+  <h4>Complete example</h4>
+  <pre><code>schema_version: 1
+name: Orchestral Brass &amp; Strings
+output_root: .
+default_timeout_min: 120
+
+# Optional custom sampling profiles (referenced by name in sampling_profile)
+profiles:
+  fast_strings:
+    target_notes: 5
+    velocities: [40, 80, 110]
+    max_repetitions: 3
+    warmup_repetitions: 0
+    legato_intervals: [2, 5, 7]
+    legato_directions: [up, down]
+    adaptive_repetitions: true
+    smart_pruning: true
+
+instruments:
+  # 1. Automated Kontakt 8 load (.nki + optional .nksn snapshot)
+  - id: brass_horn_solo
+    library: CineBrass PRO
+    instrument: Horn Solo
+    project_dir: Horn Solo
+    priority: 1
+    status: pending
+    plugin_name: Kontakt 8
+    plugin_format: VST3
+    plugin_path: /Library/Audio/Plug-Ins/VST3/Kontakt 8.vst3
+    loader: kontakt_nki_dnd
+    patch_path: /Volumes/Samples/CineBrass PRO/06 Horn Solo.nki
+    snapshot_path: /Volumes/Samples/Snapshots/06 Horn Solo/Art Conductor.nksn
+    expression_map: /Volumes/Samples/Maps/Horn Solo A.expressionmap
+    articulation_exclude: ["*FX*", "=Air Noises"]
+    articulation_type_overrides:
+      Glissando: sustain
+    cc1_off_for_shorts: true
+    sampling_profile: smart
+    probe_range: true
+    probe_round_robins: true
+    probe_dynamics: true
+    probe_velocity_zones: true
+
+  # 2. Headless EastWest Opus .oib load (reverb bypassed automatically)
+  - id: ew_solo_cello
+    library: EW Hollywood Solo Cello Diamond
+    instrument: Solo Cello
+    project_dir: Solo Cello
+    priority: 1
+    status: pending
+    plugin_name: Opus
+    plugin_format: VST3
+    plugin_path: /Library/Audio/Plug-Ins/VST3/Opus.vst3
+    loader: opus_oib
+    patch_path: /Volumes/Samples/Opus/Solo Cello KS Master.oib
+    disable_reverb: true
+    expression_map: /Volumes/Samples/Maps/Solo Cello A.expressionmap
+    sampling_profile: smart
+
+  # 3. Manual UI capture via Capture Sprint (no portable preset file)
+  - id: strings_violins_1
+    library: Custom Strings
+    instrument: Violins 1
+    project_dir: Violins 1
+    priority: 2
+    status: needs_prep
+    plugin_name: SINE Player
+    plugin_format: VST3
+    plugin_path: /Library/Audio/Plug-Ins/VST3/SINE Player.vst3
+    loader: needs_manual_prep
+    expression_map: Maps/Violins 1.expressionmap
+    sampling_profile: fast_strings
+    setup_notes: Load Violins 1 Close+Tree mics, disable built-in hall reverb.</code></pre>
+
+  <div class="callout">
+    Run <code>vstdelayest-cli validate batch_plan.yaml</code> after editing
+    to catch schema typos, duplicate IDs, out-of-range MIDI values, or
+    unknown profile names before starting a batch run.
+  </div>
+
+  <h4>Top-level fields</h4>
+  <table>
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>Type / Default</th>
+        <th>Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>schema_version</code></td>
+        <td>int (default <code>1</code>)</td>
+        <td>Plan schema version. Must be <code>&gt;= 1</code>.</td>
+      </tr>
+      <tr>
+        <td><code>name</code></td>
+        <td>string (optional)</td>
+        <td>Display title shown in CLI output and the <code>master_report.html</code> header.</td>
+      </tr>
+      <tr>
+        <td><code>output_root</code></td>
+        <td>path (optional)</td>
+        <td>Base directory for each instrument's relative <code>project_dir</code> (commonly <code>.</code>).</td>
+      </tr>
+      <tr>
+        <td><code>default_timeout_min</code></td>
+        <td>int (default <code>120</code>)</td>
+        <td>Per-instrument watchdog timeout in minutes (<code>&gt; 0</code>); overridable via <code>--timeout-min</code>.</td>
+      </tr>
+      <tr>
+        <td><code>profiles</code></td>
+        <td>map (optional)</td>
+        <td>Named custom sampling profiles (see <em>Sampling profiles</em> below).</td>
+      </tr>
+      <tr>
+        <td><code>instruments</code></td>
+        <td>list (required)</td>
+        <td>Ordered list of instrument entries to measure.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h4>Instrument fields (<code>instruments[]</code>)</h4>
+  <table>
+    <thead>
+      <tr>
+        <th>Field</th>
+        <th>Type / Default</th>
+        <th>Description</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>id</code></td>
+        <td>string (<strong>required</strong>)</td>
+        <td>Unique identifier used by <code>--only</code>, logs, and status updates.</td>
+      </tr>
+      <tr>
+        <td><code>project_dir</code></td>
+        <td>path (<strong>required</strong>)</td>
+        <td>Project directory (relative to <code>output_root</code> or absolute) holding <code>project.yaml</code>, <code>articulations/</code>, and <code>runs/</code>.</td>
+      </tr>
+      <tr>
+        <td><code>library</code>, <code>instrument</code></td>
+        <td>string (optional)</td>
+        <td>Human-readable library and instrument labels displayed in <code>master_report.html</code>.</td>
+      </tr>
+      <tr>
+        <td><code>priority</code></td>
+        <td>int <code>1..4</code> (default <code>2</code>)</td>
+        <td>Scheduling tier (<code>1</code> = highest). Filter runs with <code>--max-priority N</code>.</td>
+      </tr>
+      <tr>
+        <td><code>status</code></td>
+        <td>enum (default <code>pending</code>)</td>
+        <td>Lifecycle state: <code>pending</code>, <code>needs_prep</code>, <code>running</code>, <code>done</code>, <code>failed</code>, or <code>skipped</code>. Updated automatically by <code>vstdelayest-cli</code> and Capture Sprint.</td>
+      </tr>
+      <tr>
+        <td><code>plugin_name</code>, <code>plugin_format</code>, <code>plugin_path</code></td>
+        <td>string (optional)</td>
+        <td>Hosted plugin identifier (e.g. <code>Kontakt 8</code>, <code>VST3</code>, and full path to the <code>.vst3</code> / <code>.component</code> bundle). Required when creating a new project headlessly.</td>
+      </tr>
+      <tr>
+        <td><code>loader</code></td>
+        <td>enum (default <code>saved_patch</code>)</td>
+        <td>How the patch is loaded before measurement:
+          <code>saved_patch</code> (existing <code>plugin.yaml</code> + <code>patches/*.yaml</code>),
+          <code>vstpreset</code> (Steinberg <code>.vstpreset</code> component + controller state),
+          <code>kontakt_nki_dnd</code> (automated macOS drag-and-drop for <code>.nki</code> / <code>.nkm</code>, or headless <code>PCHK</code> loading for <code>.nksn</code> / <code>.nksf</code>),
+          <code>opus_oib</code> (headless EastWest Opus <code>.oib</code> loader), or
+          <code>needs_manual_prep</code> (queued for Capture Sprint; pair with <code>status: needs_prep</code>).
+        </td>
+      </tr>
+      <tr>
+        <td><code>patch_path</code></td>
+        <td>path (optional)</td>
+        <td>Path to the patch file consumed by <code>vstpreset</code>, <code>kontakt_nki_dnd</code>, <code>opus_oib</code>, or a saved patch YAML.</td>
+      </tr>
+      <tr>
+        <td><code>snapshot_path</code></td>
+        <td>path (optional)</td>
+        <td>Optional Kontakt <code>.nksn</code> snapshot dropped immediately after <code>patch_path</code> (<code>.nki</code>) for 2-step <code>kontakt_nki_dnd</code> loading.</td>
+      </tr>
+      <tr>
+        <td><code>disable_reverb</code></td>
+        <td>bool (default <code>true</code>)</td>
+        <td>Bypass built-in reverb nodes on loaders that support it (currently <code>opus_oib</code>).</td>
+      </tr>
+      <tr>
+        <td><code>expression_map</code></td>
+        <td>path (optional)</td>
+        <td>Cubase <code>.expressionmap</code> or Logic Pro <code>.plist</code> imported automatically when a project has no articulations yet.</td>
+      </tr>
+      <tr>
+        <td><code>articulation_include</code>, <code>articulation_exclude</code></td>
+        <td>string list (optional)</td>
+        <td>Case-insensitive filters applied during expression-map import. Plain text matches substrings (<code>"Legato"</code>), <code>*</code>/<code>?</code> match globs (<code>"*FX*"</code>), and a leading <code>=</code> requires an exact name match (<code>"=Air Noises"</code>).</td>
+      </tr>
+      <tr>
+        <td><code>articulation_type_overrides</code></td>
+        <td>map&lt;string, enum&gt; (optional)</td>
+        <td>Override auto-classified articulation types by name: <code>short</code>, <code>sustain</code>, <code>legato</code>, or <code>trill</code>.</td>
+      </tr>
+      <tr>
+        <td><code>cc1_off_for_shorts</code></td>
+        <td>bool (default <code>true</code>)</td>
+        <td>Set <code>cc1: [-1]</code> (do not send CC1) on <code>short</code> articulations so CC1-switched short patches keep their state.</td>
+      </tr>
+      <tr>
+        <td><code>sampling_profile</code></td>
+        <td>string (default <code>full</code>)</td>
+        <td>Built-in profile (<code>full</code>, <code>smart</code>, <code>balanced</code>, <code>survey</code>) or any custom profile name defined in <code>profiles:</code> or user-global <code>profiles.yaml</code>.</td>
+      </tr>
+      <tr>
+        <td><code>velocities</code>, <code>cc1</code>, <code>cc11</code></td>
+        <td>int list (optional)</td>
+        <td>Per-instrument grid overrides applied on top of the sampling profile. Velocities are <code>1..127</code>; <code>cc1</code> and <code>cc11</code> are <code>0..127</code> or <code>-1</code> to omit sending that controller.</td>
+      </tr>
+      <tr>
+        <td><code>step_override</code></td>
+        <td>int (default <code>0</code>)</td>
+        <td>Explicit semitone pitch step (<code>0</code> = use profile / auto step).</td>
+      </tr>
+      <tr>
+        <td><code>probe_range</code>, <code>probe_round_robins</code>, <code>probe_dynamics</code>, <code>probe_velocity_zones</code></td>
+        <td>bool (default <code>true</code>)</td>
+        <td>Enable automatic playable-range detection, RR counting (attack + transition for Legato), velocity/CC1 sensitivity pruning, and adaptive velocity/CC1 zone probing. Disable all probes for a single run with <code>--no-probe</code>.</td>
+      </tr>
+      <tr>
+        <td><code>setup_notes</code></td>
+        <td>string (optional)</td>
+        <td>Human-readable checklist shown in Capture Sprint and the <code>master_report.html</code> card.</td>
+      </tr>
+      <tr>
+        <td><code>last_run_dir</code>, <code>last_error</code>, <code>last_duration_sec</code>, <code>last_updated_utc</code></td>
+        <td>managed by CLI</td>
+        <td>Execution metadata written atomically by <code>vstdelayest-cli</code> after each run; omit when authoring a new plan.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h4>Built-in &amp; custom sampling profiles</h4>
+  <p>
+    Profile names are resolved in order: top-level <code>profiles:</code> in
+    <code>batch_plan.yaml</code> &rarr; user-global <code>profiles.yaml</code>
+    (editable via Capture Sprint's <strong>Edit…</strong> Manage Profiles
+    dialog) &rarr; built-in profiles:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Profile</th>
+        <th>Pitch grid</th>
+        <th>Velocities</th>
+        <th>Max reps / Warmup</th>
+        <th>Legato intervals</th>
+        <th>Adaptive reps &amp; smart pruning</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>full</code></td>
+        <td><code>note_step: 3</code></td>
+        <td>inherit (<code>[40, 80, 110]</code>)</td>
+        <td>uncapped / inherit (<code>1</code>)</td>
+        <td>inherit (<code>[2, 5, 7]</code>)</td>
+        <td>off / off</td>
+      </tr>
+      <tr>
+        <td><code>smart</code></td>
+        <td><code>note_step: 3</code></td>
+        <td>inherit</td>
+        <td>uncapped / <code>0</code> (1 per art + silent retry)</td>
+        <td>inherit (<code>[2, 5, 7]</code>)</td>
+        <td><strong>on / on</strong> (caps reps on wide grids &amp; coarsens step above 800 cells)</td>
+      </tr>
+      <tr>
+        <td><code>balanced</code></td>
+        <td><code>target_notes: 5</code></td>
+        <td><code>[40, 80, 110]</code></td>
+        <td><code>4</code> / <code>1</code></td>
+        <td><code>[2, 7]</code></td>
+        <td><strong>on</strong> / off</td>
+      </tr>
+      <tr>
+        <td><code>survey</code></td>
+        <td><code>target_notes: 3</code></td>
+        <td><code>[40, 110]</code></td>
+        <td><code>2</code> / <code>1</code></td>
+        <td><code>[2, 7]</code></td>
+        <td><strong>on</strong> / off</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Custom entries under <code>profiles:</code> accept any subset of:
+    <code>target_notes</code> (<code>0</code> or <code>&gt;= 2</code>; overrides <code>note_step</code> when <code>&gt;= 2</code>),
+    <code>note_step</code> (<code>&gt;= 0</code>),
+    <code>velocities</code> (<code>1..127</code>),
+    <code>cc1</code> / <code>cc11</code> (<code>-1..127</code>),
+    <code>max_repetitions</code> (<code>0</code> = uncapped),
+    <code>warmup_repetitions</code> (<code>-1</code> = inherit, <code>&gt;= 0</code> = explicit),
+    <code>legato_intervals</code> (<code>1..24</code> semitones),
+    <code>legato_directions</code> (<code>up</code>, <code>down</code>),
+    <code>adaptive_repetitions</code> (bool — runs an 8-burst pilot per articulation and prunes redundant repetitions when bursts are identical, with 2-rep spot checks every 10th burst), and
+    <code>smart_pruning</code> (bool).
+  </p>
 
   <h3>One-Window Capture Sprint</h3>
   <p>
