@@ -70,6 +70,61 @@ int chooseStepForSpan (int span) noexcept
 }  // namespace range_prober_detail
 }  // namespace
 
+int refineLowBoundary (const std::vector<int>&          candidates,
+                       const std::function<bool (int)>& isAudible)
+{
+    if (candidates.empty())
+        return -1;
+    const int n = static_cast<int> (candidates.size());
+    if (n <= kLinearRefineMaxCandidates)
+    {
+        // Linear scan from the bottom: robust against sparse key mappings
+        // where a binary search could land on an unmapped key and collapse
+        // the range onto the seed.
+        for (int i = 0; i < n - 1; ++i)
+            if (isAudible (candidates[static_cast<std::size_t> (i)]))
+                return candidates[static_cast<std::size_t> (i)];
+        return candidates.back();
+    }
+    int lo = 0;
+    int hi = n - 1;
+    while (lo < hi)
+    {
+        const int mid = lo + (hi - lo) / 2;
+        if (isAudible (candidates[static_cast<std::size_t> (mid)]))
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return candidates[static_cast<std::size_t> (hi)];
+}
+
+int refineHighBoundary (const std::vector<int>&          candidates,
+                        const std::function<bool (int)>& isAudible)
+{
+    if (candidates.empty())
+        return -1;
+    const int n = static_cast<int> (candidates.size());
+    if (n <= kLinearRefineMaxCandidates)
+    {
+        for (int i = n - 1; i > 0; --i)
+            if (isAudible (candidates[static_cast<std::size_t> (i)]))
+                return candidates[static_cast<std::size_t> (i)];
+        return candidates.front();
+    }
+    int lo = 0;
+    int hi = n - 1;
+    while (lo < hi)
+    {
+        const int mid = lo + (hi - lo + 1) / 2;
+        if (isAudible (candidates[static_cast<std::size_t> (mid)]))
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return candidates[static_cast<std::size_t> (lo)];
+}
+
 Result probe (hosting::HostedPluginManager& manager,
               std::uint32_t                  pluginId,
               const schemas::Articulation&   art,
@@ -353,7 +408,7 @@ Result probe (hosting::HostedPluginManager& manager,
     if (seedLow < 0 || result.cancelled)
         return result;
 
-    // 2. Binary search downward in [searchLowStart, seedLow] skipping excluded notes.
+    // 2. Refine downward in [searchLowStart, seedLow] skipping excluded notes.
     const int searchLowStart = (prevSilentBelowSeedLow >= 0) ? (prevSilentBelowSeedLow + 1) : 0;
     std::vector<int> lowCandidates;
     for (int n = searchLowStart; n <= seedLow; ++n)
@@ -363,24 +418,12 @@ Result probe (hosting::HostedPluginManager& manager,
     }
 
     int lowNote = seedLow;
-    if (! lowCandidates.empty())
-    {
-        int lo = 0;
-        int hi = static_cast<int> (lowCandidates.size()) - 1;
-        while (lo < hi)
-        {
-            if (isCancelled())
-                return result;
-            const int mid = lo + (hi - lo) / 2;
-            if (isNoteAudible (lowCandidates[static_cast<std::size_t> (mid)]))
-                hi = mid;
-            else
-                lo = mid + 1;
-        }
-        lowNote = lowCandidates[static_cast<std::size_t> (hi)];
-    }
+    if (const int refined = refineLowBoundary (lowCandidates, isNoteAudible); refined >= 0)
+        lowNote = refined;
+    if (isCancelled())
+        return result;
 
-    // 3. Binary search upward in [seedHigh, searchHighEnd] skipping excluded notes.
+    // 3. Refine upward in [seedHigh, searchHighEnd] skipping excluded notes.
     const int searchHighEnd = (nextSilentAboveSeedHigh >= 0) ? (nextSilentAboveSeedHigh - 1) : 127;
     std::vector<int> highCandidates;
     for (int n = seedHigh; n <= searchHighEnd; ++n)
@@ -390,22 +433,8 @@ Result probe (hosting::HostedPluginManager& manager,
     }
 
     int highNote = seedHigh;
-    if (! highCandidates.empty())
-    {
-        int lo = 0;
-        int hi = static_cast<int> (highCandidates.size()) - 1;
-        while (lo < hi)
-        {
-            if (isCancelled())
-                return result;
-            const int mid = lo + (hi - lo + 1) / 2;
-            if (isNoteAudible (highCandidates[static_cast<std::size_t> (mid)]))
-                lo = mid;
-            else
-                hi = mid - 1;
-        }
-        highNote = highCandidates[static_cast<std::size_t> (lo)];
-    }
+    if (const int refined = refineHighBoundary (highCandidates, isNoteAudible); refined >= 0)
+        highNote = refined;
 
     if (result.cancelled)
         return result;

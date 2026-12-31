@@ -18,7 +18,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <set>
+#include <vector>
 
 #include <juce_core/juce_core.h>
 
@@ -66,12 +68,29 @@ struct Result
 };
 
 /** Probe the playable MIDI note range of @a art on the loaded plugin @a pluginId
- *  using a coarse scan followed by downward / upward binary search.
- *  Typically completes in ~15–22 short offline renders instead of 128. */
+ *  using a coarse scan followed by downward / upward boundary refinement.
+ *  Typically completes in ~15–25 short offline renders instead of 128. */
 [[nodiscard]] Result probe (hosting::HostedPluginManager& manager,
                             std::uint32_t                  pluginId,
                             const schemas::Articulation&   art,
                             const Options&                 opts = {});
+
+/** Gaps of at most this many candidate notes are refined by a linear scan
+ *  instead of a binary search, so sparse key mappings (e.g. phrase patches
+ *  that only use some keys) are not collapsed onto the coarse seed note. */
+inline constexpr int kLinearRefineMaxCandidates = 8;
+
+/** Lowest audible note among ascending @a candidates (whose last entry is the
+ *  known-audible coarse seed).  Linear scan for short gaps, binary search for
+ *  long ones.  Returns -1 when @a candidates is empty. */
+[[nodiscard]] int refineLowBoundary (const std::vector<int>&         candidates,
+                                     const std::function<bool (int)>& isAudible);
+
+/** Highest audible note among ascending @a candidates (whose first entry is
+ *  the known-audible coarse seed).  Linear scan for short gaps, binary search
+ *  for long ones.  Returns -1 when @a candidates is empty. */
+[[nodiscard]] int refineHighBoundary (const std::vector<int>&         candidates,
+                                      const std::function<bool (int)>& isAudible);
 
 struct PolyphonyProbeResult
 {
