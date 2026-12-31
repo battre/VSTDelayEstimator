@@ -488,8 +488,10 @@ PolyphonyProbeResult probeLegatoPolyphony (
 
     const auto buf = OfflineRenderer::render (manager, pluginId, midi, totalSamples, renderOpts);
     const int pdcAfter = std::max (0, inst->getLatencySamples());
+    const int sounding1 = std::clamp (note1 + art.soundingOffsetSemitones, 0, 127);
+    const int sounding2 = std::clamp (note2 + art.soundingOffsetSemitones, 0, 127);
     const auto analyzed = analyzeHeldNotePolyphony (
-        buf, note1, note2, note1On + pdcAfter, note2On + pdcAfter, sampleRate);
+        buf, sounding1, sounding2, note1On + pdcAfter, note2On + pdcAfter, sampleRate);
 
     out.probed         = analyzed.audible;
     out.isPolyphonic   = analyzed.isPolyphonic;

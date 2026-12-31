@@ -1872,21 +1872,27 @@ HeldNotePolyphonyResult analyzeHeldNotePolyphony(
 
   const auto mono = foldToMono(buf);
   const int n = mono.getNumSamples();
-  constexpr int kFftSize = 2048;
-  constexpr int kHopSize = 256;
-  if (n < kFftSize || note2OnSample + (sampleRate * 650) / 1000 > n)
-    return res;
-
-  const int order = static_cast<int>(std::round(std::log2(kFftSize)));
   const double f1 = analysis::ArrivalDetector::midiNoteToHz(note1);
   const double f2 = analysis::ArrivalDetector::midiNoteToHz(note2);
+  const double fLow = std::min(f1, f2);
+  // Use a finer FFT on low-pitched instruments (basses, cellos, bassoons,
+  // tubas) so adjacent harmonics and Hann sidelobes of Note 2 don't bleed into
+  // Note 1's harmonic bins.
+  int fftSize = (fLow < 260.0) ? 8192 : 4096;
+  while (fftSize > 2048 && n < fftSize)
+    fftSize /= 2;
+  const int hopSize = std::max(256, fftSize / 16);
+  if (n < fftSize || note2OnSample + (sampleRate * 650) / 1000 > n)
+    return res;
+
+  const int order = static_cast<int>(std::round(std::log2(fftSize)));
 
   bool ov1 = false;
   bool ov2 = false;
   auto bins1 =
-      collectHarmonicBins(f1, f2, 5, 50.0f, kFftSize, sampleRate, ov1);
+      collectHarmonicBins(f1, f2, 5, 50.0f, fftSize, sampleRate, ov1);
   auto bins2 =
-      collectHarmonicBins(f2, f1, 5, 50.0f, kFftSize, sampleRate, ov2);
+      collectHarmonicBins(f2, f1, 5, 50.0f, fftSize, sampleRate, ov2);
   if (bins1.empty() || bins2.empty())
     return res;
 
@@ -1900,8 +1906,8 @@ HeldNotePolyphonyResult analyzeHeldNotePolyphony(
   const float invPeak = 1.0f / peakAmp;
 
   juce::dsp::FFT fft(order);
-  const auto window = makeHannWindow(kFftSize);
-  std::vector<float> work(static_cast<std::size_t>(kFftSize) * 2u, 0.0f);
+  const auto window = makeHannWindow(fftSize);
+  std::vector<float> work(static_cast<std::size_t>(fftSize) * 2u, 0.0f);
 
   const int preStart =
       std::max(note1OnSample + (sampleRate * 180) / 1000,
@@ -1922,9 +1928,9 @@ HeldNotePolyphonyResult analyzeHeldNotePolyphony(
   std::vector<float> e1PreVals, e2PreVals;
   std::vector<float> e1EarlyVals, e2EarlyVals;
   std::vector<float> e1LateVals, e2LateVals;
-  for (int start = std::max(0, preStart - kFftSize / 2);
-       start + kFftSize <= n; start += kHopSize) {
-    const int centre = start + kFftSize / 2;
+  for (int start = std::max(0, preStart - fftSize / 2);
+       start + fftSize <= n; start += hopSize) {
+    const int centre = start + fftSize / 2;
     const bool inPre = (centre >= preStart && centre <= preEnd);
     const bool inEarly = (centre >= earlyStart && centre <= earlyEnd);
     const bool inLate =
@@ -1935,10 +1941,10 @@ HeldNotePolyphonyResult analyzeHeldNotePolyphony(
       continue;
     }
 
-    for (int i = 0; i < kFftSize; ++i)
+    for (int i = 0; i < fftSize; ++i)
       work[static_cast<std::size_t>(i)] =
           x[start + i] * invPeak * window[static_cast<std::size_t>(i)];
-    std::fill(work.begin() + kFftSize, work.end(), 0.0f);
+    std::fill(work.begin() + fftSize, work.end(), 0.0f);
     fft.performRealOnlyForwardTransform(work.data());
 
     float p1 = 0.0f;

@@ -2885,4 +2885,49 @@ TEST (LegatoOnsetDetector, HeldNotePolyphonyDetectsPolyphonicSustainAndRejectsMo
         EXPECT_TRUE (res.audible);
         EXPECT_FALSE (res.isPolyphonic);
     }
+
+    // 5. Low-pitched double-bass monophonic legato (sounding Eb2=39 -> A2=45,
+    //    77.8 Hz -> 110.0 Hz) with rich harmonics up to 7th partial and louder
+    //    Note 2: adaptive 8192-point FFT must separate Note 1 and Note 2 cleanly
+    //    without false-flagging as polyphonic.
+    {
+        constexpr int bassN1   = 39;  // Eb2 (77.8 Hz)
+        constexpr int bassN2   = 45;  // A2  (110.0 Hz)
+        const double  bf1      = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (bassN1);
+        const double  bf2      = vstdelayest::analysis::ArrivalDetector::midiNoteToHz (bassN2);
+        const double  bd1      = 2.0 * juce::MathConstants<double>::pi * bf1 / sr;
+        const double  bd2      = 2.0 * juce::MathConstants<double>::pi * bf2 / sr;
+        const int     bN2On    = n1On + (sr * 900) / 1'000;
+        const int     bTotal   = bN2On + (sr * 1'450) / 1'000;
+        const int     xfadeLen = (sr * 200) / 1'000;
+        juce::AudioBuffer<float> buf (1, bTotal);
+        buf.clear();
+        auto* x = buf.getWritePointer (0);
+        double ph1 = 0.0, ph2 = 0.0;
+        for (int i = n1On; i < bTotal; ++i)
+        {
+            float e1 = 0.25f;
+            float e2 = 0.0f;
+            if (i >= bN2On)
+            {
+                const float u = std::min (1.0f, static_cast<float> (i - bN2On) / static_cast<float> (xfadeLen));
+                e1 = 0.25f * (1.0f - u);
+                e2 = 0.55f * u;
+            }
+            float s1 = 0.0f, s2 = 0.0f;
+            for (int h = 1; h <= 7; ++h)
+            {
+                const float w = 1.0f / static_cast<float> (h);
+                s1 += w * std::sin (static_cast<float> (ph1 * h));
+                s2 += w * std::sin (static_cast<float> (ph2 * h));
+            }
+            x[i] = e1 * s1 + e2 * s2;
+            ph1 += bd1;
+            ph2 += bd2;
+        }
+        const auto res = analyzeHeldNotePolyphony (buf, bassN1, bassN2, n1On, bN2On, sr);
+        EXPECT_TRUE (res.audible);
+        EXPECT_FALSE (res.isPolyphonic);
+        EXPECT_LT (res.note1Retention, 0.15f);
+    }
 }
