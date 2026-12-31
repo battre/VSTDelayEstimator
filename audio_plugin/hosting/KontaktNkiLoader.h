@@ -76,6 +76,12 @@ public:
      *  message thread without requiring `JUCE_MODAL_LOOPS_PERMITTED`. */
     static void pumpDispatchLoopUntil (int millisecondsToRunFor);
 
+    /** Non-blocking: dispatch only the message-thread work that is already
+     *  pending (JUCE messages, main-queue blocks, expired timers), returning
+     *  as soon as the run loop has nothing left to do (capped at
+     *  @a maxSources handled sources).  Cheap enough to call per render block. */
+    static void drainPendingMessages (int maxSources = 64);
+
 private:
     void timerCallback() override;
     void finish (bool success, const std::string& message);

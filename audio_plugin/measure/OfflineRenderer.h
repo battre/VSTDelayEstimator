@@ -144,9 +144,11 @@ public:
     /** Headless hosts (vstdelayest-cli) render on the message thread and never
      *  run a JUCE dispatch loop, so plugins that apply state asynchronously
      *  on the message thread (e.g. EastWest Opus script parameters such as
-     *  TRUE LEGATO) would never see those updates.  When enabled,
-     *  `render()` / `flushTail()` briefly pump the message loop before each
-     *  render if (and only if) they are called on the message thread.
+     *  TRUE LEGATO / mono mode on a CC32 articulation switch) would never see
+     *  those updates.  When enabled, `render()` / `flushTail()` drain pending
+     *  message-thread work (non-blocking) before each render and periodically
+     *  for ~150 ms of audio after every MIDI event, if (and only if) they are
+     *  called on the message thread.
      *  Off by default so the GUI (which renders on a worker thread while the
      *  real message loop runs) is unaffected. */
     static void setPumpMessageLoopBeforeRenders (bool enabled) noexcept;

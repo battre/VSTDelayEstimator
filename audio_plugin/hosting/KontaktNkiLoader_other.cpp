@@ -41,4 +41,12 @@ void KontaktNkiLoader::pumpDispatchLoopUntil (int millisecondsToRunFor)
 #endif
 }
 
+void KontaktNkiLoader::drainPendingMessages (int)
+{
+#if JUCE_MODAL_LOOPS_PERMITTED
+    if (auto* mm = juce::MessageManager::getInstanceWithoutCreating())
+        mm->runDispatchLoopUntil (0);
+#endif
+}
+
 }  // namespace vstdelayest::hosting

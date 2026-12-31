@@ -325,6 +325,19 @@ void KontaktNkiLoader::pumpDispatchLoopUntil (int millisecondsToRunFor)
     }
 }
 
+void KontaktNkiLoader::drainPendingMessages (int maxSources)
+{
+    @autoreleasepool
+    {
+        for (int i = 0; i < maxSources; ++i)
+        {
+            // seconds = 0: handle at most one ready source without waiting.
+            if (CFRunLoopRunInMode (kCFRunLoopDefaultMode, 0.0, true) != kCFRunLoopRunHandledSource)
+                break;
+        }
+    }
+}
+
 }  // namespace vstdelayest::hosting
 
 #endif  // JUCE_MAC

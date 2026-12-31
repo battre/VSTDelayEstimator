@@ -29,20 +29,20 @@ namespace
 {
 std::atomic<bool> gPumpMessageLoopBeforeRenders { false };
 
-/** Per-render message-loop slice: long enough to drain plugin callbacks
- *  queued during the previous render, short enough to be negligible across
- *  thousands of cells. */
-constexpr int kPerRenderPumpMs = 2;
-
-/** In-render pumping after MIDI events (see render()). */
+/** In-render draining after MIDI events (see render()).  Draining is
+ *  non-blocking (only already-pending message-thread work runs), so it costs
+ *  next to nothing when the plugin has nothing queued. */
 constexpr double kMidiPumpWindowMs   = 150.0;
 constexpr double kMidiPumpIntervalMs = 10.0;
-constexpr int    kMidiPumpSliceMs    = 1;
 
 void maybePumpBeforeRender()
 {
     if (gPumpMessageLoopBeforeRenders.load (std::memory_order_relaxed))
-        OfflineRenderer::pumpMessageLoopIfOnMessageThread (kPerRenderPumpMs);
+    {
+        auto* mm = juce::MessageManager::getInstanceWithoutCreating();
+        if (mm != nullptr && mm->isThisTheMessageThread())
+            hosting::KontaktNkiLoader::drainPendingMessages();
+    }
 }
 }  // namespace
 
@@ -269,9 +269,9 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
     int          quietSamples     = 0;
     int          renderedSamples  = 0;
 
-    // Headless message-thread pumping (CLI only): after any block carrying
-    // MIDI, give the plugin's message thread a few short slices over the next
-    // ~150 ms of audio so asynchronous handlers (e.g. Opus switching its
+    // Headless message-thread draining (CLI only): after any block carrying
+    // MIDI, drain pending message-thread work every ~10 ms of audio over the
+    // next ~150 ms so asynchronous handlers (e.g. Opus switching its
     // TRUE LEGATO / mono mode on a CC32 articulation change) run before the
     // following notes, as they would in real time in the GUI.
     const bool pumpDuringRender =
@@ -326,7 +326,7 @@ juce::AudioBuffer<float> OfflineRenderer::render (hosting::HostedPluginManager& 
             }
             if (renderedSamples <= pumpWindowEnd && renderedSamples >= nextPumpAt)
             {
-                hosting::KontaktNkiLoader::pumpDispatchLoopUntil (kMidiPumpSliceMs);
+                hosting::KontaktNkiLoader::drainPendingMessages();
                 nextPumpAt = renderedSamples + pumpIntervalSamples;
             }
         }
