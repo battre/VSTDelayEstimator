@@ -567,7 +567,7 @@ private:
             return;
         }
         reloadProfileList (candidate);
-        setStatus ("Created '" + juce::String (candidate) + "' — edit fields and click Save Profile.", false);
+        setStatus ("Created '" + juce::String::fromUTF8 (candidate.c_str()) + app::utf8 (u8"' — edit fields and click Save Profile."), false);
         if (onChanged)
             onChanged();
     }

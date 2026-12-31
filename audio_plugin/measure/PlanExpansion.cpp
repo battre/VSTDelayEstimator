@@ -213,7 +213,7 @@ std::vector<Cell> expandArticulations (
                                 juce::String ("expandArticulations: skipping legato pair lower=")
                                     + juce::String (lowerNote)
                                     + " interval=" + juce::String (interval)
-                                    + " — upper " + juce::String (higherNote)
+                                    + juce::String::fromUTF8 (" — upper ") + juce::String (higherNote)
                                     + " is above range.high "
                                     + juce::String (clampedRangeHigh));
                             continue;

@@ -171,7 +171,7 @@ std::unique_ptr<ScanCoordinator> launchWorker (juce::File& outExecutable)
     {
         juce::Logger::writeToLog ("PluginScanner: standalone exe not found ("
                                     + outExecutable.getFullPathName()
-                                    + ") — using in-process fallback");
+                                    + juce::String::fromUTF8 (") — using in-process fallback"));
         return nullptr;
     }
 
@@ -181,7 +181,7 @@ std::unique_ptr<ScanCoordinator> launchWorker (juce::File& outExecutable)
     {
         juce::Logger::writeToLog ("PluginScanner: launchWorkerProcess failed for "
                                     + outExecutable.getFullPathName()
-                                    + " — using in-process fallback");
+                                    + juce::String::fromUTF8 (" — using in-process fallback"));
         return nullptr;
     }
     juce::Logger::writeToLog ("PluginScanner: out-of-process worker launched ("
@@ -430,7 +430,7 @@ void PluginScanner::run()
                 postScannerAddToBlacklist (guard, &knownList,
                                            juce::StringArray { file.getFullPathName() });
                 juce::Logger::writeToLog ("PluginScanner: worker died on "
-                                            + file.getFullPathName() + " — blacklisted");
+                                            + file.getFullPathName() + juce::String::fromUTF8 (" — blacklisted"));
             }
         }
         else
@@ -489,8 +489,9 @@ void PluginScanner::run()
         // Fall back to in-process scanning (VST3-in-DAW case, or worker
         // launch failed).  A crashing plugin will take down the host once;
         // the deadMansPedalFile catches it and the next scan skips it.
-        juce::Logger::writeToLog ("PluginScanner: WARNING running in-process "
-                                    "scan — a crashing plugin will take down the host");
+        juce::Logger::writeToLog (juce::String::fromUTF8 (
+                                    "PluginScanner: WARNING running in-process "
+                                    "scan — a crashing plugin will take down the host"));
         int formatsScanned = 0;
         for (int fi = 0; fi < formatManager.getNumFormats() && ! threadShouldExit(); ++fi)
         {
@@ -593,7 +594,7 @@ void PluginScanner::run()
                     localList.addToBlacklist (fileOrId);
                     postScannerAddToBlacklist (guard, &knownList, juce::StringArray { fileOrId });
                     juce::Logger::writeToLog ("PluginScanner: worker died on "
-                                                + fileOrId + " — blacklisted");
+                                                + fileOrId + juce::String::fromUTF8 (" — blacklisted"));
 
                     coord = std::make_unique<ScanCoordinator>();
                     if (! coord->launchWorkerProcess (workerExe, kPluginScanWorkerId, 30'000))

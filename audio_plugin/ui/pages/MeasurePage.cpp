@@ -502,7 +502,7 @@ void MeasurePage::refreshState (bool preserveStatus)
         statusLabel.setText ("Load a plugin on the Configure step before measuring.",
                               juce::dontSendNotification);
     else if (rows.empty())
-        statusLabel.setText ("No articulations yet — create at least one on the Articulations tab.",
+        statusLabel.setText (app::utf8 (u8"No articulations yet — create at least one on the Articulations tab."),
                               juce::dontSendNotification);
     else if (! haveSelected)
         statusLabel.setText ("Tick at least one articulation to measure.",
@@ -679,7 +679,7 @@ void MeasurePage::start()
                                      .value_or (project.data().measurementDefaults.repetitions);
             const int  warmup = a.warmupRepetitionsOverride
                                      .value_or (project.data().measurementDefaults.warmupRepetitions);
-            line += " — note grid=" + juce::String (noteCount)
+            line += app::utf8 (u8" — note grid=") + juce::String (noteCount)
                      + ", velocities=" + juce::String (static_cast<int> (vels.size()));
             if (a.type == schemas::ArticulationType::Legato
                 || a.type == schemas::ArticulationType::Trill)
@@ -695,7 +695,7 @@ void MeasurePage::start()
         log.appendLine (line);
     }
     if (cellsByArt.empty())
-        log.appendLine ("  (no cells overall — nothing to render)");
+        log.appendLine (app::utf8 (u8"  (no cells overall — nothing to render)"));
 
     startButton      .setEnabled (false);
     cancelButton     .setEnabled (true);

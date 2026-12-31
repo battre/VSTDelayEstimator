@@ -273,7 +273,7 @@ bool loadKontaktNkiIntoPlugin (juce::AudioPluginInstance& plugin,
 
         // RAII window owns rawEditor and guarantees clean teardown on every exit path.
         tempWindow = std::make_unique<TemporaryPluginEditorWindow> (
-            plugin.getName() + " — Loading " + nkiFile.getFileName(),
+            plugin.getName() + juce::String::fromUTF8 (" — Loading ") + nkiFile.getFileName(),
             rawEditor);
         editorComponent = tempWindow->getContentComponent();
     }
