@@ -648,12 +648,34 @@ audition::PhraseBuilderOptions::NoteSpeed chooseSmartNoteSpeed (
     DemoRole           role,
     double             bpm,
     double             shortActiveBodyMs,
-    const std::string& articulationName) noexcept
+    const std::string& articulationName,
+    const std::string& instrumentName) noexcept
 {
     using NS = audition::PhraseBuilderOptions::NoteSpeed;
     const double safeBpm = std::clamp (bpm, 30.0, 240.0);
     const double beatMs  = 60000.0 / safeBpm;
     const double absD    = std::abs (delayMs);
+
+    auto toLower = [] (const std::string& s)
+    {
+        std::string out;
+        out.reserve (s.size());
+        for (const char c : s)
+            out.push_back (static_cast<char> (std::tolower (static_cast<unsigned char> (c))));
+        return out;
+    };
+
+    // Sung word / phrase patches (e.g. EW Hollywood Fantasy Voices "Solo Voice
+    // Words", "Solo Voice Phrases") play multi-second vocal phrases regardless
+    // of host tempo; use Whole notes so each word has time to sing out cleanly.
+    const auto lowerInst = toLower (instrumentName);
+    const auto lowerArt  = toLower (articulationName);
+    if (lowerInst.find ("words") != std::string::npos
+        || lowerInst.find ("phrase") != std::string::npos
+        || lowerArt.find ("phrase") != std::string::npos)
+    {
+        return NS::Whole;
+    }
 
     double needMs = (role == DemoRole::LegatoTransition)
                         ? std::max (3.0 * absD, absD + 220.0)
@@ -678,18 +700,14 @@ audition::PhraseBuilderOptions::NoteSpeed chooseSmartNoteSpeed (
     // Rhythmic / triplet repetition patches (e.g. "Repetitions 1/4 triplet",
     // "Measured tremolo") need at least a 2-beat (Half) step so each rhythmic
     // group aligns cleanly with beats 1 & 3 instead of clashing 3-against-2.
-    if (! articulationName.empty())
+    if (! lowerArt.empty())
     {
-        std::string lower;
-        lower.reserve (articulationName.size());
-        for (const char c : articulationName)
-            lower.push_back (static_cast<char> (std::tolower (static_cast<unsigned char> (c))));
-        const bool isLegatoRep = (lower.find ("legato") != std::string::npos
-                                  || lower.find ("legrep") != std::string::npos
-                                  || lower.find ("leg slur") != std::string::npos);
-        if (lower.find ("triplet") != std::string::npos
-            || lower.find ("measured") != std::string::npos
-            || (! isLegatoRep && lower.find ("repetition") != std::string::npos))
+        const bool isLegatoRep = (lowerArt.find ("legato") != std::string::npos
+                                  || lowerArt.find ("legrep") != std::string::npos
+                                  || lowerArt.find ("leg slur") != std::string::npos);
+        if (lowerArt.find ("triplet") != std::string::npos
+            || lowerArt.find ("measured") != std::string::npos
+            || (! isLegatoRep && lowerArt.find ("repetition") != std::string::npos))
         {
             needMs = std::max (needMs, 1.5 * beatMs);
         }
@@ -1028,7 +1046,7 @@ DemoTuple DemonstratorCatalog::sampleRandom (std::mt19937_64& rng, double bpm) c
                                    ? measureWavActiveBodyMs (t.wavFile)
                                    : 0.0;
     t.noteSpeed = chooseSmartNoteSpeed (
-        t.aggregatedDelayMs, t.role, bpm, shortBodyMs, t.articulation.name);
+        t.aggregatedDelayMs, t.role, bpm, shortBodyMs, t.articulation.name, t.instrument);
     return t;
 }
 

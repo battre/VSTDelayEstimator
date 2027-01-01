@@ -128,6 +128,7 @@ TEST (DemonstratorModelTest, SmartNoteSpeedSelection)
     EXPECT_EQ (chooseSmartNoteSpeed (80.0, DemoRole::Sustain, 92.0), NS::Half);
     EXPECT_EQ (chooseSmartNoteSpeed (80.0, DemoRole::LegatoAttack, 92.0), NS::Half);
     EXPECT_EQ (chooseSmartNoteSpeed (550.0, DemoRole::Sustain, 92.0), NS::Whole);
+    EXPECT_EQ (chooseSmartNoteSpeed (2.0, DemoRole::Sustain, 92.0, 0.0, "Naveer", "Solo Voice Words Part 2"), NS::Whole);
     EXPECT_EQ (chooseSmartNoteSpeed (180.0, DemoRole::LegatoTransition, 92.0), NS::Quarter);
     EXPECT_EQ (chooseSmartNoteSpeed (250.0, DemoRole::LegatoTransition, 92.0), NS::Half);
 }

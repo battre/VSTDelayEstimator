@@ -198,7 +198,8 @@ struct LayerDelayResult
     DemoRole           role,
     double             bpm,
     double             shortActiveBodyMs = 0.0,
-    const std::string& articulationName  = {}) noexcept;
+    const std::string& articulationName  = {},
+    const std::string& instrumentName    = {}) noexcept;
 
 /** Parse a cell_id (e.g. `legato__n64from60_up__v80__c1_80__c11_127__r0`) into a RecordedCellRef. */
 [[nodiscard]] bool parseCellIdFields (const std::string& cellId, RecordedCellRef& out);
