@@ -270,7 +270,7 @@ audit your measurements by ear and flag anything suspicious into
 - **`R`** / **Repeat ∞** — Toggle infinite repeat vs. auto-advance
 - **`←` / `→`** / **Prev / Next** — Step back through the last 10 tuples or skip forward
 - **`1` / `2` / `3`** / **Early / Good / Late** — Mutually-exclusive timing verdict toggle (press the active button again to clear); upserts/removes the tuple's rating in `timing_ratings.yaml`
-- **`F`** / **Flag for Review** — Pause playback, enter a comment, and append the entry to `to_review.yaml`
+- **`F`** / **Flag for Review** — Pause playback, enter a comment, and append the entry to `to_review.yaml` along with a PNG screenshot of the window and (in Mode 2) 24-bit `_mix.wav` / `_dry.wav` files in `to_review_artifacts/`
 
 ### Command-Line Options
 

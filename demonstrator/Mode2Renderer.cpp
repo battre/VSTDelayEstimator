@@ -412,9 +412,23 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
     // Build phrase via PhraseBuilder
     audition::PhraseBuilderOptions opts;
     opts.noteSpeed     = tuple.noteSpeed;
-    opts.noteMode      = (tuple.role == DemoRole::LegatoTransition)
-                             ? audition::PhraseBuilderOptions::NoteMode::ScaleLegato
-                             : audition::PhraseBuilderOptions::NoteMode::Scale;
+    if (tuple.articulation.type == schemas::ArticulationType::Trill)
+    {
+        // 2-note Trill patches (e.g. CSS Trills) require pressing two notes
+        // ~15 ms apart; single-note Scale produces silence.
+        opts.noteMode          = audition::PhraseBuilderOptions::NoteMode::WalkRange;
+        opts.legatoInterval    = tuple.legatoInterval.value_or (
+            (tuple.articulation.legato.has_value() && ! tuple.articulation.legato->intervals.empty())
+                ? tuple.articulation.legato->intervals.front()
+                : 2);
+        opts.legatoDirectionUp = tuple.directionUp;
+    }
+    else
+    {
+        opts.noteMode = (tuple.role == DemoRole::LegatoTransition)
+                            ? audition::PhraseBuilderOptions::NoteMode::ScaleLegato
+                            : audition::PhraseBuilderOptions::NoteMode::Scale;
+    }
     opts.scaleRootNote = audition::defaultScaleRoot (tuple.articulation.range);
     opts.velocity      = std::clamp (tuple.velocity, 1, 127);
 
@@ -696,6 +710,22 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
             clip.instrumentAudio.applyGainRamp (muteCountIn, fadeLen, 0.0f, 1.0f);
     }
 
+    // Verify that audible sound was actually recorded after the count-in
+    float renderedPeak = 0.0f;
+    if (totalOut > countInSamples)
+    {
+        const int len = totalOut - countInSamples;
+        for (int ch = 0; ch < 2; ++ch)
+            renderedPeak = std::max (renderedPeak, clip.instrumentAudio.getMagnitude (ch, countInSamples, len));
+    }
+
+    if (renderedPeak < 0.000316f)  // < -70 dBFS
+    {
+        clip.ok           = false;
+        clip.errorMessage = "Rendered audio is silent (< -70 dBFS)";
+        return clip;
+    }
+
     clip.ok = true;
     return clip;
 }
@@ -766,7 +796,15 @@ std::vector<RenderedScaleClip> Mode2Renderer::renderBatch (
             }
 
             if (plugin != nullptr)
+            {
                 results[idx] = renderOneScale (t, *plugin, bpm, sampleRate);
+                // If completely silent (e.g. slow async sample load), wait briefly and retry once
+                if (! results[idx].ok && ! cancelFlag.load (std::memory_order_acquire))
+                {
+                    hosting::KontaktNkiLoader::pumpDispatchLoopUntil (1500);
+                    results[idx] = renderOneScale (t, *plugin, bpm, sampleRate);
+                }
+            }
             else
             {
                 results[idx].tuple        = t;

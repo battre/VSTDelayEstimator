@@ -150,7 +150,11 @@ Phrase buildScaleNonLegatoPhrase (const schemas::Articulation& art,
     p.name = name;
     const auto [minRoot, maxRoot] = validScaleRootRange (art.range);
     const int root = juce::jlimit (minRoot, maxRoot, opts.scaleRootNote);
-    const double holdBeats = stepBeats * kNonLegatoDuty;
+    // On Half/Whole non-legato scales (slow sustains / legato attacks), leave
+    // a wider 30% release gap so orchestral release tails clear before the
+    // next attack instead of bleeding into the following beat.
+    const double duty      = (stepBeats >= 2.0) ? 0.70 : kNonLegatoDuty;
+    const double holdBeats = stepBeats * duty;
 
     for (int i = 0; i < 8; ++i)
     {

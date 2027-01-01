@@ -23,6 +23,7 @@
 #include <string>
 #include <vector>
 
+#include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
 
 #include "audition/PhraseBuilder.h"
@@ -245,6 +246,10 @@ public:
     [[nodiscard]] bool empty() const noexcept { return items.empty(); }
     [[nodiscard]] std::size_t size() const noexcept { return items.size(); }
     [[nodiscard]] std::size_t currentIndex() const noexcept { return cursor; }
+    /** 1-based monotonic session index of the current item (keeps incrementing past 11). */
+    [[nodiscard]] std::size_t currentNumber() const noexcept { return items.empty() ? 0 : (baseNumber + cursor); }
+    /** 1-based monotonic session index of the latest item in history. */
+    [[nodiscard]] std::size_t latestNumber() const noexcept { return items.empty() ? 0 : (baseNumber + items.size() - 1); }
     [[nodiscard]] bool canGoBack() const noexcept { return ! items.empty() && cursor > 0; }
     [[nodiscard]] bool canGoForward() const noexcept { return ! items.empty() && (cursor + 1) < items.size(); }
 
@@ -255,17 +260,39 @@ public:
 
 private:
     std::deque<DemoTuple> items;
-    std::size_t           cursor { 0 };
+    std::size_t           cursor     { 0 };
+    std::size_t           baseNumber { 1 };
 };
 
+/** Optional diagnostic files saved alongside a `to_review.yaml` entry. */
+struct ReviewArtifacts
+{
+    juce::File screenshotFile;
+    juce::File renderedMixWavFile;
+    juce::File renderedDryWavFile;
+};
+
+/** Sibling directory for review artifacts (e.g. `to_review_artifacts/`). */
+[[nodiscard]] juce::File reviewArtifactsDir (const juce::File& reviewFile);
+
+/** Filename-safe `<timestamp>_<instrument>_<articulation>` stem for artifacts. */
+[[nodiscard]] std::string makeReviewArtifactStem (const DemoTuple& tuple);
+
+/** Write a stereo/multichannel float AudioBuffer to a 24-bit PCM WAV file. */
+[[nodiscard]] bool writeWavFile24Bit (const juce::File&               dest,
+                                      const juce::AudioBuffer<float>& buffer,
+                                      double                          sampleRate,
+                                      std::string&                    outError);
+
 /** Append a flagged measurement record to `to_review.yaml`. Returns true on success. */
-[[nodiscard]] bool appendReviewRecord (const juce::File&  reviewFile,
-                                       const DemoTuple&   tuple,
-                                       DemoMode           mode,
-                                       double             activeDelayMs,
-                                       const std::string& clickSourceLabel,
-                                       const std::string& comment,
-                                       std::string&       outError);
+[[nodiscard]] bool appendReviewRecord (const juce::File&      reviewFile,
+                                       const DemoTuple&       tuple,
+                                       DemoMode               mode,
+                                       double                 activeDelayMs,
+                                       const std::string&     clickSourceLabel,
+                                       const std::string&     comment,
+                                       std::string&           outError,
+                                       const ReviewArtifacts& artifacts = {});
 
 /** Upsert (or remove when verdict == TimingVerdict::None) a timing verdict
  *  entry in `timing_ratings.yaml`, keyed by (mode, project_dir, articulation,

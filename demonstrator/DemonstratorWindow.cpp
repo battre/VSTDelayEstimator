@@ -966,6 +966,43 @@ void DemonstratorMainComponent::openFlagDialog()
         activeDelay = tupleCopy.aggregatedDelayMs;
     }
 
+    // Capture window screenshot and Mode 2 audio buffers BEFORE the modal
+    // dialog opens so the PNG reflects the clean waveform/header state.
+    const auto windowSnapshot = createComponentSnapshot (getLocalBounds());
+
+    struct CapturedMode2Audio
+    {
+        juce::AudioBuffer<float> dry;
+        juce::AudioBuffer<float> mix;
+        double                   sampleRate { 0.0 };
+        bool                     valid      { false };
+    };
+    auto capturedAudio = std::make_shared<CapturedMode2Audio>();
+    if (config.mode == DemoMode::ScaleAudition
+        && activeMode2Clip != nullptr
+        && activeMode2Clip->ok
+        && activeMode2Clip->instrumentAudio.getNumSamples() > 0)
+    {
+        const int total = activeMode2Clip->instrumentAudio.getNumSamples();
+        capturedAudio->sampleRate = activeMode2Clip->sampleRate;
+        capturedAudio->dry.makeCopyOf (activeMode2Clip->instrumentAudio);
+        capturedAudio->mix.setSize (2, total);
+        capturedAudio->mix.clear();
+
+        const bool instL  = (monitorMode != MonitorMode::ClickLeftInstRight);
+        const bool instR  = (monitorMode != MonitorMode::ClickRightInstLeft);
+        const bool clickL = (monitorMode != MonitorMode::ClickRightInstLeft);
+        const bool clickR = (monitorMode != MonitorMode::ClickLeftInstRight);
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            if ((ch == 0 && instL) || (ch == 1 && instR))
+                capturedAudio->mix.addFrom (ch, 0, activeMode2Clip->instrumentAudio, ch, 0, total, 1.0f);
+            if ((ch == 0 && clickL) || (ch == 1 && clickR))
+                capturedAudio->mix.addFrom (ch, 0, activeMode2Clip->clickAudio, ch, 0, total, 1.0f);
+        }
+        capturedAudio->valid = true;
+    }
+
     auto* aw = new juce::AlertWindow (
         "Flag Measurement for Review",
         juce::String::fromUTF8 (tupleCopy.library.c_str()) + app::utf8 (u8" \u2014 ")
@@ -979,13 +1016,43 @@ void DemonstratorMainComponent::openFlagDialog()
 
     juce::Component::SafePointer<DemonstratorMainComponent> safeThis (this);
     aw->enterModalState (true, juce::ModalCallbackFunction::create (
-        [safeThis, aw, tupleCopy, activeDelay, clickLabel] (int result)
+        [safeThis, aw, tupleCopy, activeDelay, clickLabel, windowSnapshot, capturedAudio] (int result)
         {
             if (safeThis == nullptr)
                 return;
             if (result == 1)
             {
                 const auto comment = aw->getTextEditorContents ("comment").toStdString();
+
+                // Save PNG screenshot and (in Mode 2) dry + mixed WAVs alongside to_review.yaml
+                ReviewArtifacts artifacts;
+                const auto artDir = reviewArtifactsDir (safeThis->config.reviewFile);
+                artDir.createDirectory();
+                const auto stem = makeReviewArtifactStem (tupleCopy);
+
+                if (windowSnapshot.isValid())
+                {
+                    const auto pngFile = artDir.getChildFile (juce::String (stem + ".png"));
+                    if (auto out = pngFile.createOutputStream())
+                    {
+                        juce::PNGImageFormat png;
+                        if (png.writeImageToStream (windowSnapshot, *out))
+                            artifacts.screenshotFile = pngFile;
+                    }
+                }
+
+                if (capturedAudio != nullptr && capturedAudio->valid)
+                {
+                    std::string wavErr;
+                    const auto mixFile = artDir.getChildFile (juce::String (stem + "_mix.wav"));
+                    if (writeWavFile24Bit (mixFile, capturedAudio->mix, capturedAudio->sampleRate, wavErr))
+                        artifacts.renderedMixWavFile = mixFile;
+
+                    const auto dryFile = artDir.getChildFile (juce::String (stem + "_dry.wav"));
+                    if (writeWavFile24Bit (dryFile, capturedAudio->dry, capturedAudio->sampleRate, wavErr))
+                        artifacts.renderedDryWavFile = dryFile;
+                }
+
                 std::string err;
                 if (appendReviewRecord (safeThis->config.reviewFile,
                                         tupleCopy,
@@ -993,7 +1060,8 @@ void DemonstratorMainComponent::openFlagDialog()
                                         activeDelay,
                                         clickLabel,
                                         comment,
-                                        err))
+                                        err,
+                                        artifacts))
                 {
                     safeThis->statusBanner = "Flagged -> " + safeThis->config.reviewFile.getFileName();
                 }
@@ -1108,8 +1176,11 @@ void DemonstratorMainComponent::updateHeaderAndButtons()
         st << app::utf8 (u8"Repeat \u221E");
     else
         st << "Repeat " << (completedRepeats + 1) << "/" << config.repeats;
-    st << "  |  History " << static_cast<int> (history.currentIndex() + 1)
-       << "/" << static_cast<int> (history.size());
+    if (history.canGoForward())
+        st << "  |  Item " << static_cast<int> (history.currentNumber())
+           << " / " << static_cast<int> (history.latestNumber());
+    else
+        st << "  |  Item " << static_cast<int> (history.currentNumber());
     if (statusBanner.isNotEmpty())
         st << "  |  " << statusBanner;
     statusLabel.setText (st, juce::dontSendNotification);

@@ -125,6 +125,8 @@ TEST (DemonstratorModelTest, SmartNoteSpeedSelection)
     EXPECT_EQ (chooseSmartNoteSpeed (19.0, DemoRole::Short, 92.0, 1250.0), NS::Whole);
     EXPECT_EQ (chooseSmartNoteSpeed (49.0, DemoRole::Short, 92.0, 300.0, "Repetitions 1/4 triplet cluster wide"), NS::Half);
     EXPECT_EQ (chooseSmartNoteSpeed (280.0, DemoRole::Sustain, 92.0), NS::Half);
+    EXPECT_EQ (chooseSmartNoteSpeed (80.0, DemoRole::Sustain, 92.0), NS::Half);
+    EXPECT_EQ (chooseSmartNoteSpeed (80.0, DemoRole::LegatoAttack, 92.0), NS::Half);
     EXPECT_EQ (chooseSmartNoteSpeed (550.0, DemoRole::Sustain, 92.0), NS::Whole);
     EXPECT_EQ (chooseSmartNoteSpeed (180.0, DemoRole::LegatoTransition, 92.0), NS::Quarter);
     EXPECT_EQ (chooseSmartNoteSpeed (250.0, DemoRole::LegatoTransition, 92.0), NS::Half);
@@ -141,6 +143,8 @@ TEST (DemonstratorModelTest, BoundedHistoryTenStepsBack)
     }
     EXPECT_EQ (hist.size(), DemoHistory::kMaxBackSteps + 1);
     EXPECT_EQ (hist.current().cellId, "cell_14");
+    EXPECT_EQ (hist.currentNumber(), 15u);
+    EXPECT_EQ (hist.latestNumber(), 15u);
 
     int steps = 0;
     while (hist.canGoBack())
@@ -150,6 +154,8 @@ TEST (DemonstratorModelTest, BoundedHistoryTenStepsBack)
     }
     EXPECT_EQ (steps, static_cast<int> (DemoHistory::kMaxBackSteps));
     EXPECT_EQ (hist.current().cellId, "cell_4");
+    EXPECT_EQ (hist.currentNumber(), 5u);
+    EXPECT_EQ (hist.latestNumber(), 15u);
 
     EXPECT_TRUE (hist.canGoForward());
     EXPECT_EQ (hist.goForward().cellId, "cell_5");
@@ -190,6 +196,36 @@ TEST (DemonstratorModelTest, AppendReviewRecordCreatesAndAppendsYaml)
     EXPECT_EQ (root[1]["mode"].as<std::string>(), "scale_audition");
     EXPECT_EQ (root[1]["comment"].as<std::string>(), "Second note");
 
+    // Verify WAV writer + ReviewArtifacts fields in to_review.yaml
+    const auto artDir = reviewArtifactsDir (tmpFile);
+    const auto stem   = makeReviewArtifactStem (t);
+    EXPECT_FALSE (stem.empty());
+
+    juce::AudioBuffer<float> testBuf (2, 480);
+    testBuf.clear();
+    testBuf.setSample (0, 10, 0.5f);
+    testBuf.setSample (1, 10, -0.5f);
+
+    ReviewArtifacts artifacts;
+    artifacts.renderedMixWavFile = artDir.getChildFile (juce::String (stem + "_mix.wav"));
+    artifacts.renderedDryWavFile = artDir.getChildFile (juce::String (stem + "_dry.wav"));
+    artifacts.screenshotFile     = artDir.getChildFile (juce::String (stem + ".png"));
+    ASSERT_TRUE (writeWavFile24Bit (artifacts.renderedMixWavFile, testBuf, 48000.0, err)) << err;
+    ASSERT_TRUE (writeWavFile24Bit (artifacts.renderedDryWavFile, testBuf, 48000.0, err)) << err;
+    ASSERT_TRUE (artifacts.screenshotFile.replaceWithText ("fake-png"));
+
+    ASSERT_TRUE (appendReviewRecord (tmpFile, t, DemoMode::ScaleAudition, 80.0,
+                                     "beat_grid", "With artifacts", err, artifacts)) << err;
+    const auto root2 = io::YamlIO::load (tmpFile);
+    ASSERT_EQ (root2.size(), 3u);
+    EXPECT_EQ (root2[2]["screenshot_path"].as<std::string>(),
+               artifacts.screenshotFile.getFullPathName().toStdString());
+    EXPECT_EQ (root2[2]["rendered_mix_wav_path"].as<std::string>(),
+               artifacts.renderedMixWavFile.getFullPathName().toStdString());
+    EXPECT_EQ (root2[2]["rendered_dry_wav_path"].as<std::string>(),
+               artifacts.renderedDryWavFile.getFullPathName().toStdString());
+
+    artDir.deleteRecursively();
     tmpFile.deleteFile();
 }
 

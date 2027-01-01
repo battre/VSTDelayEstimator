@@ -665,6 +665,16 @@ audition::PhraseBuilderOptions::NoteSpeed chooseSmartNoteSpeed (
     if (role == DemoRole::Short && shortActiveBodyMs > 0.0)
         needMs = std::max (needMs, shortActiveBodyMs * 1.15);
 
+    // Non-legato scales on LegatoAttack patches (where legato mode is active
+    // in the sampler) and slower Sustain patches need at least Half notes so
+    // each note has time to bloom and release cleanly without consecutive
+    // release tails overlapping or tripping sampler rebow/voice-stealing.
+    if (role == DemoRole::LegatoAttack
+        || (role == DemoRole::Sustain && absD >= 70.0))
+    {
+        needMs = std::max (needMs, 1.5 * beatMs);
+    }
+
     // Rhythmic / triplet repetition patches (e.g. "Repetitions 1/4 triplet",
     // "Measured tremolo") need at least a 2-beat (Half) step so each rhythmic
     // group aligns cleanly with beats 1 & 3 instead of clashing 3-against-2.
@@ -1041,7 +1051,10 @@ void DemoHistory::push (DemoTuple tuple)
 
     items.push_back (std::move (tuple));
     while (items.size() > kMaxBackSteps + 1)
+    {
         items.pop_front();
+        ++baseNumber;
+    }
 
     cursor = items.size() - 1;
 }
@@ -1060,13 +1073,98 @@ const DemoTuple& DemoHistory::goForward()
     return items[cursor];
 }
 
-bool appendReviewRecord (const juce::File&  reviewFile,
-                         const DemoTuple&   tuple,
-                         DemoMode           mode,
-                         double             activeDelayMs,
-                         const std::string& clickSourceLabel,
-                         const std::string& comment,
-                         std::string&       outError)
+juce::File reviewArtifactsDir (const juce::File& reviewFile)
+{
+    const auto baseName = reviewFile.getFileNameWithoutExtension();
+    const auto dirName  = baseName.isNotEmpty() ? (baseName + "_artifacts") : juce::String ("to_review_artifacts");
+    return reviewFile.getParentDirectory().getChildFile (dirName);
+}
+
+std::string makeReviewArtifactStem (const DemoTuple& tuple)
+{
+    auto sanitise = [] (const std::string& s, std::size_t maxLen)
+    {
+        std::string out;
+        out.reserve (std::min (s.size(), maxLen));
+        bool lastUnderscore = false;
+        for (const char rawCh : s)
+        {
+            const auto ch = static_cast<unsigned char> (rawCh);
+            if (out.size() >= maxLen)
+                break;
+            if (std::isalnum (ch))
+            {
+                out.push_back (static_cast<char> (std::tolower (ch)));
+                lastUnderscore = false;
+            }
+            else if (! lastUnderscore && ! out.empty())
+            {
+                out.push_back ('_');
+                lastUnderscore = true;
+            }
+        }
+        while (! out.empty() && out.back() == '_')
+            out.pop_back();
+        return out.empty() ? std::string ("item") : out;
+    };
+
+    const auto now  = juce::Time::getCurrentTime();
+    const auto ts   = now.formatted ("%Y%m%d-%H%M%S").toStdString();
+    const auto inst = sanitise (tuple.instrument, 36);
+    const auto art  = sanitise (tuple.articulation.name, 36);
+    return ts + "_" + inst + "_" + art;
+}
+
+bool writeWavFile24Bit (const juce::File&               dest,
+                        const juce::AudioBuffer<float>& buffer,
+                        double                          sampleRate,
+                        std::string&                    outError)
+{
+    if (buffer.getNumChannels() <= 0 || buffer.getNumSamples() <= 0 || sampleRate <= 0.0)
+    {
+        outError = "Cannot write empty audio buffer to WAV.";
+        return false;
+    }
+
+    dest.getParentDirectory().createDirectory();
+    if (dest.existsAsFile())
+        dest.deleteFile();
+
+    std::unique_ptr<juce::OutputStream> stream (dest.createOutputStream());
+    if (stream == nullptr)
+    {
+        outError = "Could not open WAV file for writing: " + dest.getFullPathName().toStdString();
+        return false;
+    }
+
+    juce::WavAudioFormat wavFormat;
+    const auto options = juce::AudioFormatWriterOptions()
+                             .withSampleRate (sampleRate)
+                             .withNumChannels (buffer.getNumChannels())
+                             .withBitsPerSample (24);
+    std::unique_ptr<juce::AudioFormatWriter> writer (wavFormat.createWriterFor (stream, options));
+    if (writer == nullptr)
+    {
+        outError = "Failed to initialize WAV writer for: " + dest.getFullPathName().toStdString();
+        return false;
+    }
+
+    if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+    {
+        outError = "Failed while writing WAV samples to: " + dest.getFullPathName().toStdString();
+        return false;
+    }
+    return true;
+}
+
+bool appendReviewRecord (const juce::File&      reviewFile,
+                         const DemoTuple&       tuple,
+                         DemoMode               mode,
+                         double                 activeDelayMs,
+                         const std::string&     clickSourceLabel,
+                         const std::string&     comment,
+                         std::string&           outError,
+                         const ReviewArtifacts& artifacts)
 {
     try
     {
@@ -1109,6 +1207,12 @@ bool appendReviewRecord (const juce::File&  reviewFile,
         entry["click_source"]       = clickSourceLabel;
         entry["project_dir"]        = tuple.projectDir.getFullPathName().toStdString();
         entry["wav_path"]           = tuple.wavFile.getFullPathName().toStdString();
+        if (artifacts.screenshotFile.existsAsFile())
+            entry["screenshot_path"] = artifacts.screenshotFile.getFullPathName().toStdString();
+        if (artifacts.renderedMixWavFile.existsAsFile())
+            entry["rendered_mix_wav_path"] = artifacts.renderedMixWavFile.getFullPathName().toStdString();
+        if (artifacts.renderedDryWavFile.existsAsFile())
+            entry["rendered_dry_wav_path"] = artifacts.renderedDryWavFile.getFullPathName().toStdString();
         entry["comment"]            = comment;
 
         root.push_back (entry);
