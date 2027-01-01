@@ -198,6 +198,48 @@ void ScaleOverviewPlot::paint (juce::Graphics& g)
         g.drawVerticalLine (area.getX() + px, midY - h, midY + h);
     }
 
+    // Piano-roll overlay of played MIDI notes (above waveform, below playhead)
+    if (! activeClip->midiNotes.empty())
+    {
+        int minPitch = 127;
+        int maxPitch = 0;
+        for (const auto& note : activeClip->midiNotes)
+        {
+            minPitch = std::min (minPitch, note.midiNote);
+            maxPitch = std::max (maxPitch, note.midiNote);
+        }
+        const int pitchSpan = std::max (1, maxPitch - minPitch);
+        const float padY    = static_cast<float> (area.getHeight()) * 0.12f;
+        const float rollTop = static_cast<float> (area.getY()) + padY;
+        const float rollH   = std::max (16.0f, static_cast<float> (area.getHeight()) - 2.0f * padY);
+        const float barH    = std::clamp ((rollH / static_cast<float> (pitchSpan + 2)) * 0.85f, 6.0f, 14.0f);
+        const float usableH = std::max (0.0f, rollH - barH);
+
+        const auto noteFill   = juce::Colour (0xffff8a4c).withAlpha (0.38f);
+        const auto noteBorder = juce::Colour (0xffffa870).withAlpha (0.85f);
+
+        for (const auto& note : activeClip->midiNotes)
+        {
+            const float x0 = static_cast<float> (area.getX())
+                             + (static_cast<float> (std::clamp (note.startSample, 0, total)) / static_cast<float> (total))
+                                   * static_cast<float> (area.getWidth());
+            const float x1 = static_cast<float> (area.getX())
+                             + (static_cast<float> (std::clamp (note.endSample, 0, total)) / static_cast<float> (total))
+                                   * static_cast<float> (area.getWidth());
+            const float barW = std::max (2.0f, x1 - x0);
+            const float pitchNorm = (maxPitch == minPitch)
+                                        ? 0.5f
+                                        : static_cast<float> (note.midiNote - minPitch) / static_cast<float> (pitchSpan);
+            const float y = rollTop + (1.0f - pitchNorm) * usableH;
+
+            const juce::Rectangle<float> rect (x0, y, barW, barH);
+            g.setColour (noteFill);
+            g.fillRoundedRectangle (rect, 2.5f);
+            g.setColour (noteBorder);
+            g.drawRoundedRectangle (rect, 2.5f, 1.0f);
+        }
+    }
+
     // Playhead
     if (playheadSample >= 0 && playheadSample <= total)
     {

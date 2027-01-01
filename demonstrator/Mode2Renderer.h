@@ -28,6 +28,14 @@
 namespace vstdelayest::demonstrator
 {
 
+/** A single MIDI note played during a Mode 2 clip (in clip sample coordinates). */
+struct RenderedMidiNote
+{
+    int midiNote    { 60 };
+    int startSample { 0 };
+    int endSample   { 0 };
+};
+
 /** Offline-rendered Mode 2 clip for one DemoTuple:
  *  - `instrumentAudio` and `clickAudio` have identical length and sampleRate.
  *  - `[0, countInSamples)` is the 4-beat count-in (clicks + any negative-delay lead-in).
@@ -36,15 +44,16 @@ namespace vstdelayest::demonstrator
  *    and live delay-offset nudging without re-rendering the VST. */
 struct RenderedScaleClip
 {
-    DemoTuple                tuple;
-    juce::AudioBuffer<float> instrumentAudio;
-    juce::AudioBuffer<float> clickAudio;
-    double                   sampleRate      { 48000.0 };
-    double                   bpm             { 92.0 };
-    int                      countInSamples  { 0 };
-    int                      phraseSamples   { 0 };
-    bool                     ok              { false };
-    std::string              errorMessage;
+    DemoTuple                     tuple;
+    juce::AudioBuffer<float>      instrumentAudio;
+    juce::AudioBuffer<float>      clickAudio;
+    std::vector<RenderedMidiNote> midiNotes;
+    double                        sampleRate      { 48000.0 };
+    double                        bpm             { 92.0 };
+    int                           countInSamples  { 0 };
+    int                           phraseSamples   { 0 };
+    bool                          ok              { false };
+    std::string                   errorMessage;
 };
 
 /** Offline batch renderer for Mode 2.

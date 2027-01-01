@@ -324,39 +324,40 @@ void waitForPluginSamplesReady (juce::AudioPluginInstance& plugin,
         hosting::KontaktNkiLoader::pumpDispatchLoopUntil (150);
     }
 
-    // Touch all 8 scale notes so Kontakt/SINE/Opus DFD preload buffers are warm
-    // for every note of the scale before Bar 1 Beat 1 renders (up to 6.0 s max).
-    bool audible = false;
-    const int probeBlocks = std::max (4, static_cast<int> (std::ceil (0.20 * sampleRate / kRenderBlockSize)));
-    for (int attempt = 0; attempt < 30 && ! audible; ++attempt)
+    // Probe each of the 8 scale notes individually so Kontakt/SINE/Opus DFD
+    // preload buffers are ready across the entire scale (not just the first
+    // note that finishes loading) before Bar 1 Beat 1 renders.
+    const int noteBlocks = std::max (4, static_cast<int> (std::ceil (0.12 * sampleRate / kRenderBlockSize)));
+    std::vector<bool> noteReady (probeNotes.size(), false);
+    for (int attempt = 0; attempt < 25; ++attempt)
     {
-        float peak = 0.0f;
-        for (int b = 0; b < probeBlocks; ++b)
+        bool allReady = true;
+        for (std::size_t idx = 0; idx < probeNotes.size(); ++idx)
         {
-            juce::MidiBuffer m;
-            if (b == 0)
+            if (noteReady[idx])
+                continue;
+            const int n = probeNotes[idx];
+            float peak = 0.0f;
+            for (int b = 0; b < noteBlocks; ++b)
             {
-                for (int i = 0; i < static_cast<int> (probeNotes.size()); ++i)
-                    m.addEvent (juce::MidiMessage::noteOn (1, probeNotes[static_cast<std::size_t> (i)],
-                                                           static_cast<juce::uint8> (80)), i);
+                juce::MidiBuffer m;
+                if (b == 0)
+                    m.addEvent (juce::MidiMessage::noteOn (1, n, static_cast<juce::uint8> (80)), 0);
+                else if (b == noteBlocks / 2)
+                    m.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+                buf.clear();
+                plugin.processBlock (buf, m);
+                for (int c = 0; c < std::min (2, chCount); ++c)
+                    peak = std::max (peak, buf.getMagnitude (c, 0, kRenderBlockSize));
             }
-            else if (b == probeBlocks / 2)
-            {
-                for (int i = 0; i < static_cast<int> (probeNotes.size()); ++i)
-                    m.addEvent (juce::MidiMessage::noteOff (1, probeNotes[static_cast<std::size_t> (i)]), i);
-            }
-            buf.clear();
-            plugin.processBlock (buf, m);
-            for (int c = 0; c < std::min (2, chCount); ++c)
-                peak = std::max (peak, buf.getMagnitude (c, 0, kRenderBlockSize));
+            if (peak >= 0.00056f)  // >= -65 dBFS (covers pp CC1 layers like CC1=16)
+                noteReady[idx] = true;
+            else
+                allReady = false;
         }
-
-        if (peak >= 0.001f)  // >= -60 dBFS
-        {
-            audible = true;
+        if (allReady)
             break;
-        }
-        hosting::KontaktNkiLoader::pumpDispatchLoopUntil (200);
+        hosting::KontaktNkiLoader::pumpDispatchLoopUntil (250);
     }
 
     // Silence all probe notes and flush until quiet (< -70 dBFS for 50 ms, max 2.5 s)
@@ -441,9 +442,14 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
 
     auto phrase = audition::buildPhrase (tuple.articulation, opts);
 
-    // Prepare plugin for offline block rendering
+    // Prepare plugin for offline block rendering (avoid redundant prepareToPlay
+    // calls on already-prepared Kontakt/SINE instances which can reset DFD state).
     plugin.setNonRealtime (true);
-    plugin.prepareToPlay (sampleRate, kRenderBlockSize);
+    if (std::abs (plugin.getSampleRate() - sampleRate) > 0.5
+        || plugin.getBlockSize() != kRenderBlockSize)
+    {
+        plugin.prepareToPlay (sampleRate, kRenderBlockSize);
+    }
 
     // Emit panic + CC1/CC11 + articulation prefix/resetCcs and settle BEFORE
     // starting AuditionEngine, so sample 0 of clip.instrumentAudio / clip.clickAudio
@@ -640,6 +646,9 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
     juce::AudioBuffer<float> clickBlock (2, kRenderBlockSize);
     juce::MidiBuffer         midiBlock;
 
+    int activeNoteStart[128];
+    std::fill (std::begin (activeNoteStart), std::end (activeNoteStart), -1);
+
     int rendered = 0;
     while (rendered < totalRender)
     {
@@ -651,7 +660,32 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
         midiBlock.clear();
 
         if (rendered < totalOut)
+        {
             engine.processBlock (clickBlock, midiBlock, sampleRate);
+
+            // Capture played MIDI note spans for the piano-roll overlay
+            for (const auto meta : midiBlock)
+            {
+                const auto msg = meta.getMessage();
+                const int evSample = std::clamp (rendered + meta.samplePosition, 0, totalOut);
+                if (msg.isNoteOn())
+                {
+                    const int note = std::clamp (msg.getNoteNumber(), 0, 127);
+                    if (activeNoteStart[note] >= 0)
+                        clip.midiNotes.push_back ({ note, activeNoteStart[note], evSample });
+                    activeNoteStart[note] = evSample;
+                }
+                else if (msg.isNoteOff())
+                {
+                    const int note = std::clamp (msg.getNoteNumber(), 0, 127);
+                    if (activeNoteStart[note] >= 0)
+                    {
+                        clip.midiNotes.push_back ({ note, activeNoteStart[note], evSample });
+                        activeNoteStart[note] = -1;
+                    }
+                }
+            }
+        }
 
         // Drain pending message-thread callbacks (required by Opus headless keyswitches)
         if (! midiBlock.isEmpty())
@@ -684,6 +718,13 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
         }
 
         rendered += n;
+    }
+
+    // Close any notes still held at the end of the clip
+    for (int note = 0; note < 128; ++note)
+    {
+        if (activeNoteStart[note] >= 0)
+            clip.midiNotes.push_back ({ note, activeNoteStart[note], totalOut });
     }
 
     // Flush notes off
@@ -728,6 +769,54 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
 
     clip.ok = true;
     return clip;
+}
+
+/** Detect partial DFD sample-load dropouts where one or more full-length notes
+ *  in the rendered scale are > 22 dB quieter than the clip's median note peak. */
+bool hasNoteDropout (const RenderedScaleClip& clip)
+{
+    if (! clip.ok || clip.midiNotes.size() < 4
+        || clip.tuple.articulation.type == schemas::ArticulationType::Trill)
+        return false;
+
+    const int total = clip.instrumentAudio.getNumSamples();
+    const int minNoteSamples = static_cast<int> (std::llround (0.15 * clip.sampleRate));
+    std::vector<float> notePeaks;
+    notePeaks.reserve (clip.midiNotes.size());
+
+    for (const auto& note : clip.midiNotes)
+    {
+        const int s0 = std::clamp (note.startSample, 0, total);
+        const int s1 = std::clamp (note.endSample, 0, total);
+        if (s1 - s0 < minNoteSamples)
+            continue;  // skip loop-wrap slivers at the very right edge
+
+        // Exclude the last 40 ms around noteOff so release-only triggers don't
+        // mask a completely missing sustain body.
+        const int bodyEnd = std::max (s0 + 1, s1 - static_cast<int> (std::llround (0.04 * clip.sampleRate)));
+        float pk = 0.0f;
+        for (int ch = 0; ch < std::min (2, clip.instrumentAudio.getNumChannels()); ++ch)
+            pk = std::max (pk, clip.instrumentAudio.getMagnitude (ch, s0, bodyEnd - s0));
+        notePeaks.push_back (pk);
+    }
+
+    if (notePeaks.size() < 4)
+        return false;
+
+    auto sorted = notePeaks;
+    std::sort (sorted.begin(), sorted.end());
+    const float medPeak = sorted[sorted.size() / 2];
+    if (medPeak < 0.0005f)
+        return false;
+
+    // Any note > 22 dB below the median note peak indicates a DFD miss
+    const float dropoutThreshold = medPeak * 0.08f;
+    for (const float pk : notePeaks)
+    {
+        if (pk < dropoutThreshold)
+            return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -798,11 +887,19 @@ std::vector<RenderedScaleClip> Mode2Renderer::renderBatch (
             if (plugin != nullptr)
             {
                 results[idx] = renderOneScale (t, *plugin, bpm, sampleRate);
-                // If completely silent (e.g. slow async sample load), wait briefly and retry once
-                if (! results[idx].ok && ! cancelFlag.load (std::memory_order_acquire))
+                // If completely silent or any note dropped out due to slow async
+                // DFD sample loading (e.g. Kontakt uncached round-robins), wait
+                // briefly for the loader thread and re-render (up to 2 retries).
+                for (int retry = 0;
+                     retry < 2
+                         && (! results[idx].ok || hasNoteDropout (results[idx]))
+                         && ! cancelFlag.load (std::memory_order_acquire);
+                     ++retry)
                 {
                     hosting::KontaktNkiLoader::pumpDispatchLoopUntil (1500);
-                    results[idx] = renderOneScale (t, *plugin, bpm, sampleRate);
+                    auto retryClip = renderOneScale (t, *plugin, bpm, sampleRate);
+                    if (retryClip.ok || ! results[idx].ok)
+                        results[idx] = std::move (retryClip);
                 }
             }
             else
