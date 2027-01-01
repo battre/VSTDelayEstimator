@@ -50,7 +50,6 @@ add_executable(VSTDelayEstimatorTest
 )
 
 target_link_libraries(VSTDelayEstimatorTest PRIVATE
-  vstdelayest_ui
   vstdelayest_cli_lib
   vstdelayest_demonstrator_lib
   GTest::gtest

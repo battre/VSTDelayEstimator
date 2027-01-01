@@ -477,9 +477,9 @@ TEST (Aggregate, DetectsPitchRegisterSpreadOver10Ms)
     std::vector<ArticulationSample> samples;
     // Low register (< C3 / 48) around 92 ms; High register (>= C5 / 72) around 74 ms.
     for (int note : { 36, 40, 44 })
-        samples.push_back ({ 80, 92.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
+        samples.push_back ({ 80, 92.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} });
     for (int note : { 72, 76, 80 })
-        samples.push_back ({ 80, 74.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt });
+        samples.push_back ({ 80, 74.0, note, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} });
 
     const auto agg = aggregateArticulationSamples (samples);
     ASSERT_EQ   (agg.axisSpreadWarnings.size(), 1u);
@@ -502,10 +502,10 @@ TEST (Aggregate, DetectsPitchRegisterMidpointFallbackWithinSingleBand)
 
     // All notes inside Mid (48..71), spanning 20 semitones (>= 12).
     std::vector<ArticulationSample> samples {
-        { 80, 90.0, 48, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-        { 80, 90.0, 50, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-        { 80, 72.0, 66, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-        { 80, 72.0, 68, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+        { 80, 90.0, 48, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+        { 80, 90.0, 50, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+        { 80, 72.0, 66, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+        { 80, 72.0, 68, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },
     };
 
     const auto agg = aggregateArticulationSamples (samples);
@@ -520,10 +520,10 @@ TEST (Aggregate, DetectsLegatoDirectionAndIntervalSpread)
 
     // Ascending small intervals (1-2 st) ~ 74 ms, descending wide intervals (8+ st) ~ 94 ms.
     std::vector<ArticulationSample> samples {
-        { 80, 74.0, 62, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // +2 st (Asc, Small)
-        { 80, 74.0, 61, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // +1 st (Asc, Small)
-        { 80, 94.0, 50, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // -10 st (Desc, Wide)
-        { 80, 94.0, 52, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },  // -8 st (Desc, Wide)
+        { 80, 74.0, 62, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },  // +2 st (Asc, Small)
+        { 80, 74.0, 61, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },  // +1 st (Asc, Small)
+        { 80, 94.0, 50, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },  // -10 st (Desc, Wide)
+        { 80, 94.0, 52, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },  // -8 st (Desc, Wide)
     };
 
     const auto agg = aggregateArticulationSamples (samples);
@@ -553,10 +553,10 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
     // CC1 spread = 15 ms, CC11 spread = 12 ms -> both warned.
     {
         std::vector<ArticulationSample> samples {
-            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64, std::nullopt, std::nullopt },
-            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64, std::nullopt, std::nullopt },
-            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127, std::nullopt, std::nullopt },
-            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127, std::nullopt, std::nullopt },
+            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+            { 80, 95.0, 60, std::nullopt, std::nullopt,  40,  64, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+            { 80, 80.0, 60, std::nullopt, std::nullopt, 120, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} },
         };
         const auto agg = aggregateArticulationSamples (samples);
         bool foundCc1  = false;
@@ -573,10 +573,10 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
     // Spread <= 10 ms across all axes -> zero warnings.
     {
         std::vector<ArticulationSample> samples {
-            { 80, 80.0, 40, 38, std::nullopt,  40,  64, std::nullopt, std::nullopt },  // Low, Asc, Small, CC1=40, CC11=64
-            { 80, 84.0, 42, 40, std::nullopt,  40,  64, std::nullopt, std::nullopt },
-            { 80, 88.0, 76, 86, std::nullopt, 120, 127, std::nullopt, std::nullopt },  // High, Desc, Wide, CC1=120, CC11=127
-            { 80, 90.0, 78, 88, std::nullopt, 120, 127, std::nullopt, std::nullopt },
+            { 80, 80.0, 40, 38, std::nullopt,  40,  64, std::nullopt, std::nullopt, std::nullopt, {}, {} },  // Low, Asc, Small, CC1=40, CC11=64
+            { 80, 84.0, 42, 40, std::nullopt,  40,  64, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+            { 80, 88.0, 76, 86, std::nullopt, 120, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} },  // High, Desc, Wide, CC1=120, CC11=127
+            { 80, 90.0, 78, 88, std::nullopt, 120, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} },
         };
         // Max spread between groups is 89 - 82 = 7 ms <= 10 ms.
         const auto agg = aggregateArticulationSamples (samples);
@@ -593,10 +593,10 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
         const std::vector<double> jitter { -10.0, -8.0, -5.0, 0.0, 5.0, 8.0, 10.0, 12.0 };
         for (double j : jitter)
         {
-            samples.push_back ({ 32, 217.0 + j, 60, 58, 2, 28, 127, std::nullopt, std::nullopt });
-            samples.push_back ({ 32, 227.0 + j, 60, 58, 2, 91, 127, std::nullopt, std::nullopt });
-            samples.push_back ({ 96, 127.0 + j, 60, 58, 2, 28, 127, std::nullopt, std::nullopt });
-            samples.push_back ({ 96, 137.0 + j, 60, 58, 2, 91, 127, std::nullopt, std::nullopt });
+            samples.push_back ({ 32, 217.0 + j, 60, 58, 2, 28, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} });
+            samples.push_back ({ 32, 227.0 + j, 60, 58, 2, 91, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} });
+            samples.push_back ({ 96, 127.0 + j, 60, 58, 2, 28, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} });
+            samples.push_back ({ 96, 137.0 + j, 60, 58, 2, 91, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} });
         }
         const auto agg = aggregateArticulationSamples (samples);
         EXPECT_FALSE (agg.hasDistinctCc1);
@@ -610,8 +610,8 @@ TEST (Aggregate, DetectsCc1AndCc11SpreadAndSuppressesWhenBelowThreshold)
         std::vector<ArticulationSample> samples;
         for (double j : { -2.0, -1.0, 0.0, 0.0, 1.0, 2.0 })
         {
-            samples.push_back ({ 80, 23.0 + j, 60, std::nullopt, std::nullopt, 32, 127, std::nullopt, std::nullopt });
-            samples.push_back ({ 80, 42.0 + j, 60, std::nullopt, std::nullopt, 96, 127, std::nullopt, std::nullopt });
+            samples.push_back ({ 80, 23.0 + j, 60, std::nullopt, std::nullopt, 32, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} });
+            samples.push_back ({ 80, 42.0 + j, 60, std::nullopt, std::nullopt, 96, 127, std::nullopt, std::nullopt, std::nullopt, {}, {} });
         }
         const auto agg = aggregateArticulationSamples (samples);
         EXPECT_TRUE (agg.hasDistinctCc1);
@@ -742,8 +742,8 @@ TEST (AggregateAndRecommend, TimeToSilenceMsAggregatesRobustMedianAndNulloptWhen
     // 1. Absent -> std::nullopt on both aggregate and recommendation.
     {
         std::vector<ArticulationSample> noRelease {
-            { 80, 40.0, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
-            { 80, 42.0, 62, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt },
+            { 80, 40.0, 60, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },
+            { 80, 42.0, 62, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, {}, {} },
         };
         const auto agg = aggregateArticulationSamples (noRelease);
         EXPECT_FALSE (agg.medianTimeToSilenceMs.has_value());
