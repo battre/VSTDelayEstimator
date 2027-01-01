@@ -249,13 +249,32 @@ Phrase buildTrillPhrase (const schemas::Articulation& art,
     Phrase p;
     p.name = "audition-trill";
     const double kSecondDelay = std::min (0.025, 0.1 * stepBeats);
-    const double holdBeats    = stepBeats * kNonLegatoDuty;
+    const double duty         = (stepBeats >= 2.0) ? 0.70 : kNonLegatoDuty;
+    const double holdBeats    = stepBeats * duty;
 
-    const auto notes   = notesForOptions (art, opts, /*constrainForTrillPartner*/ true);
     const int interval = std::abs (opts.legatoInterval);
     const int delta    = opts.legatoDirectionUp ? interval : -interval;
 
-    const bool clampToRange = (opts.noteMode == PhraseBuilderOptions::NoteMode::Random);
+    std::vector<int> notes;
+    if (opts.noteMode == PhraseBuilderOptions::NoteMode::Scale
+        || opts.noteMode == PhraseBuilderOptions::NoteMode::ScaleLegato)
+    {
+        const auto [minRoot, maxRoot] = validScaleRootRange (art.range);
+        const int root = juce::jlimit (minRoot, maxRoot, opts.scaleRootNote);
+        notes.reserve (16);
+        for (int i = 0; i < 8; ++i)
+            notes.push_back (clampScaleNote (root + kAscScaleOffsets[i], art.range));
+        for (int i = 0; i < 8; ++i)
+            notes.push_back (clampScaleNote (root + kDescScaleOffsets[i], art.range));
+    }
+    else
+    {
+        notes = notesForOptions (art, opts, /*constrainForTrillPartner*/ true);
+    }
+
+    const bool clampToRange = (opts.noteMode == PhraseBuilderOptions::NoteMode::Random
+                               || opts.noteMode == PhraseBuilderOptions::NoteMode::Scale
+                               || opts.noteMode == PhraseBuilderOptions::NoteMode::ScaleLegato);
     const int partnerLow    = clampToRange
                                   ? juce::jlimit (kClampedLow, kClampedHigh,
                                                   std::min (art.range.low, art.range.high))
@@ -268,7 +287,9 @@ Phrase buildTrillPhrase (const schemas::Articulation& art,
     double t = 0.0;
     for (const auto note : notes)
     {
-        const int partner = juce::jlimit (partnerLow, partnerHigh, note + delta);
+        int partner = juce::jlimit (partnerLow, partnerHigh, note + delta);
+        if (partner == note)
+            partner = juce::jlimit (partnerLow, partnerHigh, note - delta);
         p.events.push_back ({ t,                true,  note,    opts.velocity, 0.0 });
         p.events.push_back ({ t + kSecondDelay, true,  partner, opts.velocity, 0.0 });
         p.events.push_back ({ t + holdBeats,    false, note,    0,             0.0 });
@@ -330,6 +351,9 @@ Phrase buildPhrase (const schemas::Articulation& art,
     using M = PhraseBuilderOptions::NoteMode;
     const double stepBeats = beatsPerNote (opts.noteSpeed);
 
+    if (art.type == T::Trill)
+        return buildTrillPhrase (art, opts, stepBeats);
+
     if (art.type == T::Legato && opts.noteMode == M::ScaleLegato)
         return buildScaleLegatoPhrase (art, opts, stepBeats);
 
@@ -341,9 +365,6 @@ Phrase buildPhrase (const schemas::Articulation& art,
                                                         : "audition-sustain-scale");
         return buildScaleNonLegatoPhrase (art, opts, stepBeats, name);
     }
-
-    if (art.type == T::Trill)
-        return buildTrillPhrase (art, opts, stepBeats);
 
     const auto notes = notesForOptions (art, opts, /*constrainForTrillPartner*/ false);
     const char* name = (art.type == T::Short)

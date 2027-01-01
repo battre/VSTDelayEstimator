@@ -416,8 +416,8 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
     if (tuple.articulation.type == schemas::ArticulationType::Trill)
     {
         // 2-note Trill patches (e.g. CSS Trills) require pressing two notes
-        // ~15 ms apart; single-note Scale produces silence.
-        opts.noteMode          = audition::PhraseBuilderOptions::NoteMode::WalkRange;
+        // ~15 ms apart; play a 1-octave major scale up and down of trill pairs.
+        opts.noteMode          = audition::PhraseBuilderOptions::NoteMode::Scale;
         opts.legatoInterval    = tuple.legatoInterval.value_or (
             (tuple.articulation.legato.has_value() && ! tuple.articulation.legato->intervals.empty())
                 ? tuple.articulation.legato->intervals.front()
