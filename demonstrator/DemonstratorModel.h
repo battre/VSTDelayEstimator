@@ -53,23 +53,50 @@ enum class Mode1ClickSource
     AggregatedRecommended ///< Layer-aware aggregated recommended delay
 };
 
+enum class ArticulationTier
+{
+    All,
+    Core,
+    Specialized
+};
+
+enum class TimingVerdict
+{
+    None,
+    Early,
+    Ok,
+    Late
+};
+
 [[nodiscard]] const char* toString (DemoRole role) noexcept;
 [[nodiscard]] const char* toString (Mode1ClickSource src) noexcept;
+[[nodiscard]] const char* toString (ArticulationTier tier) noexcept;
+[[nodiscard]] const char* toString (TimingVerdict verdict) noexcept;
 [[nodiscard]] const char* toString (audition::PhraseBuilderOptions::NoteSpeed speed) noexcept;
+
+/** Classify an articulation as Core (bread-and-butter musical articulations) vs.
+ *  Specialized (clusters, FX, rips, crescendos, swells, flutters, trills,
+ *  phrases/words, percussion, rhythmic repetitions, etc.). */
+[[nodiscard]] bool isCoreArticulation (const std::string&       instrumentName,
+                                       const std::string&       articulationName,
+                                       schemas::ArticulationType type) noexcept;
 
 struct DemonstratorConfig
 {
-    DemoMode         mode       { DemoMode::CellViewer };
-    int              repeats    { 3 };  ///< Default: 3 in Mode 1, 2 in Mode 2
-    int              batchSize  { 20 };
-    double           bpm        { 92.0 };
-    Mode1ClickSource clickSrc   { Mode1ClickSource::CellDetectedOnset };
-    std::uint64_t    seed       { 0 };  ///< 0 = non-deterministic random_device
-    std::string      filter;            ///< Optional case-insensitive substring filter on library/instrument/articulation
-    juce::File       reviewFile { juce::File::getCurrentWorkingDirectory().getChildFile ("to_review.yaml") };
-    std::vector<juce::File> planInputs; ///< Directories containing batch_plan.yaml or direct yaml files
-    bool             showHelp   { false };
-    std::string      parseError;
+    DemoMode              mode       { DemoMode::CellViewer };
+    int                   repeats    { 3 };  ///< Default: 3 in Mode 1, 2 in Mode 2
+    int                   batchSize  { 20 };
+    double                bpm        { 92.0 };
+    Mode1ClickSource      clickSrc   { Mode1ClickSource::CellDetectedOnset };
+    std::uint64_t         seed       { 0 };  ///< 0 = non-deterministic random_device
+    std::string           filter;            ///< Optional case-insensitive substring filter on library/instrument/articulation
+    std::vector<DemoRole> roles;             ///< Empty = all roles
+    ArticulationTier      tier       { ArticulationTier::All };
+    juce::File            reviewFile  { juce::File::getCurrentWorkingDirectory().getChildFile ("to_review.yaml") };
+    juce::File            ratingsFile { juce::File::getCurrentWorkingDirectory().getChildFile ("timing_ratings.yaml") };
+    std::vector<juce::File> planInputs;      ///< Directories containing batch_plan.yaml or direct yaml files
+    bool                  showHelp   { false };
+    std::string           parseError;
 };
 
 [[nodiscard]] DemonstratorConfig parseDemonstratorArgs (const juce::StringArray& args);
@@ -140,6 +167,7 @@ struct DemoTuple
     std::string              layerLabel              { "overall" };
     std::optional<double>    cellDetectedDelayMs;              ///< Filled in Mode 1 after loading features/analysis
     audition::PhraseBuilderOptions::NoteSpeed noteSpeed { audition::PhraseBuilderOptions::NoteSpeed::Quarter };
+    TimingVerdict            verdict                 { TimingVerdict::None };
 };
 
 /** Layer-aware recommended delay lookup (returns positive delay magnitude in ms). */
@@ -188,7 +216,9 @@ public:
     };
 
     LoadStats loadFromInputs (const std::vector<juce::File>& inputs,
-                              const std::string&             filterSubstring = {});
+                              const std::string&             filterSubstring = {},
+                              const std::vector<DemoRole>&   allowedRoles    = {},
+                              ArticulationTier               tier            = ArticulationTier::All);
 
     [[nodiscard]] bool empty() const noexcept { return pool.empty(); }
     [[nodiscard]] std::size_t size() const noexcept { return pool.size(); }
@@ -236,5 +266,16 @@ private:
                                        const std::string& clickSourceLabel,
                                        const std::string& comment,
                                        std::string&       outError);
+
+/** Upsert (or remove when verdict == TimingVerdict::None) a timing verdict
+ *  entry in `timing_ratings.yaml`, keyed by (mode, project_dir, articulation,
+ *  role, cell_id, click_source).  Returns true on success. */
+[[nodiscard]] bool saveTimingVerdictRecord (const juce::File&  ratingsFile,
+                                            const DemoTuple&   tuple,
+                                            DemoMode           mode,
+                                            double             activeDelayMs,
+                                            const std::string& clickSourceLabel,
+                                            TimingVerdict      verdict,
+                                            std::string&       outError);
 
 }  // namespace vstdelayest::demonstrator

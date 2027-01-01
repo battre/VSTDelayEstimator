@@ -33,8 +33,11 @@ TEST (DemonstratorModelTest, ParseArgsDefaultsAndFlags)
         "--bpm", "84",
         "--click", "aggregate",
         "--filter", "triplet",
+        "--roles", "short,legato-transition",
+        "--tier", "core",
         "--seed", "42",
         "--review-file", "custom_review.yaml",
+        "--ratings-file", "custom_ratings.yaml",
         "/tmp/dirA", "/tmp/dirB"
     };
     const auto cfg = parseDemonstratorArgs (args);
@@ -46,8 +49,13 @@ TEST (DemonstratorModelTest, ParseArgsDefaultsAndFlags)
     EXPECT_DOUBLE_EQ (cfg.bpm, 84.0);
     EXPECT_EQ (cfg.clickSrc, Mode1ClickSource::AggregatedRecommended);
     EXPECT_EQ (cfg.filter, "triplet");
+    ASSERT_EQ (cfg.roles.size(), 2u);
+    EXPECT_EQ (cfg.roles[0], DemoRole::Short);
+    EXPECT_EQ (cfg.roles[1], DemoRole::LegatoTransition);
+    EXPECT_EQ (cfg.tier, ArticulationTier::Core);
     EXPECT_EQ (cfg.seed, 42u);
     EXPECT_EQ (cfg.reviewFile.getFileName(), "custom_review.yaml");
+    EXPECT_EQ (cfg.ratingsFile.getFileName(), "custom_ratings.yaml");
     ASSERT_EQ (cfg.planInputs.size(), 2u);
 }
 
@@ -181,6 +189,65 @@ TEST (DemonstratorModelTest, AppendReviewRecordCreatesAndAppendsYaml)
     EXPECT_EQ (root[0]["comment"].as<std::string>(), "Feels late");
     EXPECT_EQ (root[1]["mode"].as<std::string>(), "scale_audition");
     EXPECT_EQ (root[1]["comment"].as<std::string>(), "Second note");
+
+    tmpFile.deleteFile();
+}
+
+TEST (DemonstratorModelTest, CoreVsSpecializedClassification)
+{
+    using AT = schemas::ArticulationType;
+    EXPECT_TRUE  (isCoreArticulation ("Solo Cello", "Leg Slur MAX", AT::Legato));
+    EXPECT_TRUE  (isCoreArticulation ("1st Violins", "Stac DblTng RRx9", AT::Short));
+    EXPECT_TRUE  (isCoreArticulation ("6 French Horns", "Sus MAX", AT::Sustain));
+    EXPECT_TRUE  (isCoreArticulation ("Solo Trumpet", "Sfz", AT::Short));
+    EXPECT_TRUE  (isCoreArticulation ("Alto Flute", "LegRep RRx4", AT::Legato));
+
+    EXPECT_FALSE (isCoreArticulation ("Low Brass Repetitions", "Repetitions 1/4 triplet cluster wide", AT::Short));
+    EXPECT_FALSE (isCoreArticulation ("Solo Voice Words", "Agorech", AT::Sustain));
+    EXPECT_FALSE (isCoreArticulation ("Solo Voice Phrases", "C/Am", AT::Sustain));
+    EXPECT_FALSE (isCoreArticulation ("6 French Horns", "Rip Flutter", AT::Short));
+    EXPECT_FALSE (isCoreArticulation ("1st Violins", "Trill HT", AT::Trill));
+    EXPECT_FALSE (isCoreArticulation ("2 Horns - Wave Motions", "Normale - Long", AT::Sustain));
+}
+
+TEST (DemonstratorModelTest, SaveTimingVerdictUpsertAndRemove)
+{
+    const auto tmpFile = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("vstdelay_demo_test_ratings.yaml");
+    tmpFile.deleteFile();
+
+    DemoTuple t;
+    t.library           = "TestLib";
+    t.instrument        = "Solo Horn";
+    t.instrumentId      = "solo_horn";
+    t.articulation.name = "Long";
+    t.role              = DemoRole::Sustain;
+    t.cellId            = "long__n60__v80__c1_80__c11_127__r0";
+    t.velocity          = 80;
+    t.cc1               = 80;
+    t.cc11              = 127;
+    t.pitch             = 60;
+    t.aggregatedDelayMs = 45.0;
+    t.cellDetectedDelayMs = 47.0;
+    t.projectDir        = juce::File ("/tmp/test_proj");
+
+    std::string err;
+    // 1. Insert Early
+    ASSERT_TRUE (saveTimingVerdictRecord (tmpFile, t, DemoMode::CellViewer, 47.0, "cell_onset", TimingVerdict::Early, err)) << err;
+    auto root = io::YamlIO::load (tmpFile);
+    ASSERT_EQ (root.size(), 1u);
+    EXPECT_EQ (root[0]["verdict"].as<std::string>(), "early");
+
+    // 2. Switch to Ok -> updates in place (still 1 entry)
+    ASSERT_TRUE (saveTimingVerdictRecord (tmpFile, t, DemoMode::CellViewer, 47.0, "cell_onset", TimingVerdict::Ok, err)) << err;
+    root = io::YamlIO::load (tmpFile);
+    ASSERT_EQ (root.size(), 1u);
+    EXPECT_EQ (root[0]["verdict"].as<std::string>(), "ok");
+
+    // 3. Toggle off (None) -> removes entry
+    ASSERT_TRUE (saveTimingVerdictRecord (tmpFile, t, DemoMode::CellViewer, 47.0, "cell_onset", TimingVerdict::None, err)) << err;
+    root = io::YamlIO::load (tmpFile);
+    EXPECT_EQ (root.size(), 0u);
 
     tmpFile.deleteFile();
 }

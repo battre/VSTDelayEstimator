@@ -130,10 +130,7 @@ LoadedPluginHandle loadPluginForTuple (const DemoTuple&              tuple,
         if (r.pluginLoaded && r.pluginId != 0 && r.patchApplied)
         {
             out.id = r.pluginId;
-            const bool isAsyncSampler =
-                juce::String (inst.pluginName).containsIgnoreCase ("SINE")
-                || juce::String (inst.pluginName).containsIgnoreCase ("Opus");
-            hosting::KontaktNkiLoader::pumpDispatchLoopUntil (isAsyncSampler ? 2000 : 400);
+            hosting::KontaktNkiLoader::pumpDispatchLoopUntil (300);
             return out;
         }
         if (r.pluginId != 0)
@@ -208,7 +205,7 @@ LoadedPluginHandle loadPluginForTuple (const DemoTuple&              tuple,
         // macOS synthetic DnD into temporary editor window
         if (hosting::KontaktNkiLoader::isSyntheticDropSupported())
         {
-            auto editor = std::unique_ptr<juce::AudioProcessorEditor> (plugin->createEditorIfNeeded());
+            auto editor = std::unique_ptr<juce::AudioProcessorEditor> (plugin->createEditorAndMakeActive());
             if (editor != nullptr)
             {
                 auto win = std::make_unique<juce::DocumentWindow> (
@@ -265,6 +262,141 @@ LoadedPluginHandle loadPluginForTuple (const DemoTuple&              tuple,
 
     out.error = "No usable patch loader for " + tuple.instrument;
     return out;
+}
+
+/** Poll a brief discarded probe note until @a plugin produces audible output
+ *  (> -60 dBFS) so async-streaming samplers (Kontakt Full Ensemble, SINE, Opus)
+ *  have finished loading samples from disk before Bar 1 Beat 1 renders. */
+void waitForPluginSamplesReady (juce::AudioPluginInstance& plugin,
+                                const DemoTuple&           probeTuple,
+                                double                     sampleRate)
+{
+    plugin.setNonRealtime (true);
+    plugin.prepareToPlay (sampleRate, kRenderBlockSize);
+
+    const int chCount = std::max (2, plugin.getTotalNumOutputChannels());
+    juce::AudioBuffer<float> buf (chCount, kRenderBlockSize);
+    const int scaleRoot = audition::defaultScaleRoot (probeTuple.articulation.range);
+    static constexpr int kScaleOffsets[8] = { 0, 2, 4, 5, 7, 9, 11, 12 };
+    std::vector<int> probeNotes;
+    probeNotes.reserve (8);
+    for (int off : kScaleOffsets)
+        probeNotes.push_back (std::clamp (scaleRoot + off, 0, 127));
+
+    // Emit prefix + CC1/CC11 once so the probe articulation is active
+    {
+        juce::MidiBuffer initMidi;
+        std::vector<std::pair<int, juce::MidiMessage>> noteOffs;
+        if (probeTuple.cc1 >= 0)
+            initMidi.addEvent (juce::MidiMessage::controllerEvent (1, 1, std::clamp (probeTuple.cc1, 0, 127)), 0);
+        if (probeTuple.cc11 >= 0)
+            initMidi.addEvent (juce::MidiMessage::controllerEvent (1, 11, std::clamp (probeTuple.cc11, 0, 127)), 1);
+        for (const auto& ev : probeTuple.articulation.prefix.events)
+        {
+            std::visit ([&] (const auto& item)
+            {
+                using T = std::decay_t<decltype (item)>;
+                const int ch = std::clamp (item.channel, 1, 16);
+                if constexpr (std::is_same_v<T, schemas::NoteEvent>)
+                {
+                    const int n = std::clamp (item.note, 0, 127);
+                    initMidi.addEvent (juce::MidiMessage::noteOn (ch, n,
+                                                                  static_cast<juce::uint8> (std::clamp (item.velocity, 1, 127))), 2);
+                    noteOffs.emplace_back (kRenderBlockSize, juce::MidiMessage::noteOff (ch, n));
+                }
+                else if constexpr (std::is_same_v<T, schemas::CcEvent>)
+                    initMidi.addEvent (juce::MidiMessage::controllerEvent (ch, std::clamp (item.controller, 0, 127),
+                                                                           std::clamp (item.value, 0, 127)), 2);
+                else if constexpr (std::is_same_v<T, schemas::ProgramChangeEvent>)
+                    initMidi.addEvent (juce::MidiMessage::programChange (ch, std::clamp (item.program, 0, 127)), 2);
+            }, ev);
+        }
+        buf.clear();
+        plugin.processBlock (buf, initMidi);
+        if (! noteOffs.empty())
+        {
+            juce::MidiBuffer offMidi;
+            for (const auto& [_, msg] : noteOffs)
+                offMidi.addEvent (msg, 0);
+            buf.clear();
+            plugin.processBlock (buf, offMidi);
+        }
+        hosting::KontaktNkiLoader::pumpDispatchLoopUntil (150);
+    }
+
+    // Touch all 8 scale notes so Kontakt/SINE/Opus DFD preload buffers are warm
+    // for every note of the scale before Bar 1 Beat 1 renders (up to 6.0 s max).
+    bool audible = false;
+    const int probeBlocks = std::max (4, static_cast<int> (std::ceil (0.20 * sampleRate / kRenderBlockSize)));
+    for (int attempt = 0; attempt < 30 && ! audible; ++attempt)
+    {
+        float peak = 0.0f;
+        for (int b = 0; b < probeBlocks; ++b)
+        {
+            juce::MidiBuffer m;
+            if (b == 0)
+            {
+                for (int i = 0; i < static_cast<int> (probeNotes.size()); ++i)
+                    m.addEvent (juce::MidiMessage::noteOn (1, probeNotes[static_cast<std::size_t> (i)],
+                                                           static_cast<juce::uint8> (80)), i);
+            }
+            else if (b == probeBlocks / 2)
+            {
+                for (int i = 0; i < static_cast<int> (probeNotes.size()); ++i)
+                    m.addEvent (juce::MidiMessage::noteOff (1, probeNotes[static_cast<std::size_t> (i)]), i);
+            }
+            buf.clear();
+            plugin.processBlock (buf, m);
+            for (int c = 0; c < std::min (2, chCount); ++c)
+                peak = std::max (peak, buf.getMagnitude (c, 0, kRenderBlockSize));
+        }
+
+        if (peak >= 0.001f)  // >= -60 dBFS
+        {
+            audible = true;
+            break;
+        }
+        hosting::KontaktNkiLoader::pumpDispatchLoopUntil (200);
+    }
+
+    // Silence all probe notes and flush until quiet (< -70 dBFS for 50 ms, max 2.5 s)
+    {
+        juce::MidiBuffer off;
+        for (int n : probeNotes)
+            off.addEvent (juce::MidiMessage::noteOff (1, n), 0);
+        for (int ch = 1; ch <= 16; ++ch)
+        {
+            off.addEvent (juce::MidiMessage::allNotesOff (ch), 1);
+            off.addEvent (juce::MidiMessage::allSoundOff (ch), 2);
+        }
+        buf.clear();
+        plugin.processBlock (buf, off);
+
+        const int maxFlush   = std::max (4, static_cast<int> (std::ceil (2.5 * sampleRate / kRenderBlockSize)));
+        const int quietNeed  = std::max (2, static_cast<int> (std::ceil (0.05 * sampleRate / kRenderBlockSize)));
+        int quiet = 0;
+        juce::MidiBuffer empty;
+        for (int b = 0; b < maxFlush; ++b)
+        {
+            buf.clear();
+            empty.clear();
+            plugin.processBlock (buf, empty);
+            float pk = 0.0f;
+            for (int c = 0; c < std::min (2, chCount); ++c)
+                pk = std::max (pk, buf.getMagnitude (c, 0, kRenderBlockSize));
+            if (pk < 0.000316f)
+            {
+                if (++quiet >= quietNeed)
+                    break;
+            }
+            else
+            {
+                quiet = 0;
+            }
+        }
+        // Grace window so all 8 scale notes' DFD buffers finish streaming
+        hosting::KontaktNkiLoader::pumpDispatchLoopUntil (500);
+    }
 }
 
 RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
@@ -373,9 +505,13 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
             plugin.processBlock (warmBuf, blkMidi);
             warmPos += n;
         }
-        // Fire 1 short discarded warm-up note after the keyswitch settles so
-        // async-streaming samplers (SINE Player, Opus, Kontakt) finish
-        // lazy-switching / preloading the target articulation before Bar 1 Beat 1.
+        // Fire 1 short discarded warm-up note ONLY for async-streaming samplers
+        // (SINE Player) where lazy-switched articulations need a trigger to
+        // finish preloading before Bar 1 Beat 1.  Skipping this for Kontakt /
+        // Opus avoids long wave-motion/reverb warm-up tails leaking into count-in.
+        const bool isSinePlayer =
+            juce::String (tuple.batchInstrument.pluginName).containsIgnoreCase ("SINE");
+        if (isSinePlayer)
         {
             const int warmNote = audition::defaultScaleRoot (tuple.articulation.range);
             juce::MidiBuffer trigMidi;
@@ -396,8 +532,8 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
             plugin.processBlock (warmBuf, offMidi);
 
             // Flush residual warm-up tail until output stays below -70 dBFS
-            // for 50 ms (capped at 3.0 s) so nothing leaks into the count-in.
-            const int maxFlushBlocks   = std::max (4, static_cast<int> (std::ceil (3.0 * sampleRate / kRenderBlockSize)));
+            // for 50 ms (capped at 5.0 s) so nothing leaks into the count-in.
+            const int maxFlushBlocks   = std::max (4, static_cast<int> (std::ceil (5.0 * sampleRate / kRenderBlockSize)));
             const int quietBlocksNeed  = std::max (2, static_cast<int> (std::ceil (0.05 * sampleRate / kRenderBlockSize)));
             int quietBlocks = 0;
             juce::MidiBuffer empty;
@@ -419,6 +555,10 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
                     quietBlocks = 0;
                 }
             }
+            hosting::KontaktNkiLoader::pumpDispatchLoopUntil (150);
+        }
+        else
+        {
             hosting::KontaktNkiLoader::pumpDispatchLoopUntil (150);
         }
     }
@@ -543,11 +683,18 @@ RenderedScaleClip renderOneScale (const DemoTuple&         tuple,
     plugin.processBlock (pluginBlock, midiBlock);
     plugin.setPlayHead (prevPlayHead);
 
-    // Guarantee complete silence during the count-in prior to Bar 1's pre-delay window
-    const int preDelayGuard = static_cast<int> (std::ceil ((std::abs (attackDelayMs) + 100.0) * 0.001 * sampleRate));
+    // Guarantee complete silence during the count-in prior to Bar 1's pre-delay
+    // window, with a short 20 ms fade-in at the unmute edge to avoid any hard click.
+    const int preDelayGuard = static_cast<int> (std::ceil ((std::abs (attackDelayMs) + 50.0) * 0.001 * sampleRate));
     const int muteCountIn   = std::max (0, countInSamples - preDelayGuard);
     if (muteCountIn > 0)
+    {
         clip.instrumentAudio.clear (0, muteCountIn);
+        const int fadeLen = std::min (static_cast<int> (std::round (0.020 * sampleRate)),
+                                      totalOut - muteCountIn);
+        if (fadeLen > 0)
+            clip.instrumentAudio.applyGainRamp (muteCountIn, fadeLen, 0.0f, 1.0f);
+    }
 
     clip.ok = true;
     return clip;
@@ -601,6 +748,9 @@ std::vector<RenderedScaleClip> Mode2Renderer::renderBatch (
         }
 
         auto* plugin = manager.getPluginInstance (handle.id);
+        if (plugin != nullptr)
+            waitForPluginSamplesReady (*plugin, firstTuple, sampleRate);
+
         for (const std::size_t idx : indices)
         {
             if (cancelFlag.load (std::memory_order_acquire))

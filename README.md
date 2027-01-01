@@ -239,6 +239,78 @@ GUI's **Capture Sprint**:
   prioritization, `batch_plan.yaml` generation, and a 1-page Morning QA
   Briefing after overnight runs.
 
+## Quality Review App (`VstDelayDemonstrator`)
+
+`VstDelayDemonstrator` is a companion JUCE GUI app for spot-checking measured
+onset quality across one or more batch directories. It samples uniformly across
+all measured `(instrument, articulation, role)` entries (`Short`, `Sustain`,
+`Legato Attack`, `Legato Transition`) and plays them continuously so you can
+audit your measurements by ear and flag anything suspicious into
+`to_review.yaml`.
+
+### Modes
+
+- **Mode 1 (`--mode 1`, Cell Viewer replay — default):** Instantly replays
+  recorded cell `.wav` files (no VST loading) inside the embedded 3-lane Cell
+  Viewer (waveform, YIN pitch, active detector trace), drawing both the
+  individual cell's detected onset (solid yellow) and the layer-aware
+  aggregated recommendation (dashed cyan). Click lands on the individual cell's
+  detected onset by default, with a one-click toggle to the layer-aware
+  aggregated delay.
+- **Mode 2 (`--mode 2`, Scale Audition):** Pre-renders random batches offline
+  (default 20 tuples per batch, reusing plugins within a batch) and plays
+  `Scale (non-legato)` for Short / Sustain / Legato Attack and `Scale (legato)`
+  for Legato Transition against a 4-beat count-in and beat clicks, using each
+  articulation's layer-aware recommended delay and an automatically chosen note
+  speed (`Quarters`, `Halves`, or `Wholes`).
+
+### Controls & Keyboard Shortcuts
+
+- **`Space`** — Pause / Resume
+- **`R`** / **Repeat ∞** — Toggle infinite repeat vs. auto-advance
+- **`←` / `→`** / **Prev / Next** — Step back through the last 10 tuples or skip forward
+- **`1` / `2` / `3`** / **Early / Good / Late** — Mutually-exclusive timing verdict toggle (press the active button again to clear); upserts/removes the tuple's rating in `timing_ratings.yaml`
+- **`F`** / **Flag for Review** — Pause playback, enter a comment, and append the entry to `to_review.yaml`
+
+### Command-Line Options
+
+```bash
+VstDelayDemonstrator [options] <batch-dir-or-yaml> [...]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--mode <1\|2>` | `1` | `1` = Cell Viewer replay, `2` = Scale Audition |
+| `--repeats <N>` | `3` (Mode 1), `2` (Mode 2) | Repetitions per tuple before auto-advancing (`1..100`) |
+| `--batch-size <N>` | `20` | Mode 2 offline pre-render batch size (`1..200`) |
+| `--bpm <B>` | `92` | Mode 2 tempo in BPM (`30..240`) |
+| `--click <cell\|aggregate>` | `cell` | Initial Mode 1 click target (`cell` = cell's detected onset, `aggregate` = layer-aware recommendation) |
+| `--roles <csv>` | *(all)* | Comma-separated role filter: `short`, `sustain`, `legato-attack`, `legato-transition`, or `legato` (both legato roles) |
+| `--tier <all\|core\|specialized>` | `all` | Filter by articulation tier: `core` (sustains, legatos, staccatos, spiccatos, marcatos, pizzicatos, sforzandos, etc.) or `specialized` (clusters, FX, rips, crescendos, swells, flutters, trills, glissandos, phrases/words, rhythmic repetitions, percussion) |
+| `--filter <text>` | *(none)* | Case-insensitive substring filter matched against library, instrument, and articulation names |
+| `--review-file <path>` | `./to_review.yaml` | Output YAML file for flagged measurements |
+| `--ratings-file <path>` | `./timing_ratings.yaml` | Output YAML file for `Early` / `Good` / `Late` timing verdicts |
+| `--seed <N>` | `0` (random) | Optional RNG seed for reproducible sequences |
+
+### Examples
+
+```bash
+# Mode 1: spot-check core sustains and legato transitions across all libraries
+./build-release/VstDelayDemonstrator_artefacts/Release/VstDelayDemonstrator.app/Contents/MacOS/VstDelayDemonstrator \
+  --mode 1 --tier core --roles sustain,legato-transition \
+  ~/tmp/Audio\ Imperia\ * ~/tmp/EW* ~/tmp/Cinematic\ Studio\ *
+
+# Mode 2: audition core articulations in batches of 20
+./build-release/VstDelayDemonstrator_artefacts/Release/VstDelayDemonstrator.app/Contents/MacOS/VstDelayDemonstrator \
+  --mode 2 --tier core --batch-size 20 --bpm 92 \
+  ~/tmp/EW* /Volumes/SSD_B/measurements/Orchestral*
+
+# Reproduce a specific articulation
+./build-release/VstDelayDemonstrator_artefacts/Release/VstDelayDemonstrator.app/Contents/MacOS/VstDelayDemonstrator \
+  --mode 2 --batch-size 1 --filter "Upbeats double" \
+  /Volumes/SSD_B/measurements/Orchestral*
+```
+
 ## Build from source
 
 The app and VST3 plugin are built from this repository on your own machine.
@@ -249,13 +321,15 @@ JUCE 9.0.6, yaml-cpp 0.8.0, and GoogleTest 1.14.0 are downloaded
 automatically by CMake (via CPM) the first time you configure the project —
 you do not need to install them yourself.
 
-The build produces three artefacts:
+The build produces four artefacts:
 
 - A **Standalone app** you can launch directly.
 - A **VST3 plugin** you can also load inside any VST3-compatible DAW
   (Reaper, Cubase, Studio One, Ableton Live 11+, FL Studio, etc.).
 - A headless **`vstdelayest-cli`** executable for automated single-project and
   multi-library batch runs.
+- A standalone **`VstDelayDemonstrator`** GUI app for randomized onset quality
+  review across measured batch directories.
 
 ### macOS
 

@@ -91,6 +91,7 @@ private:
     void goForwardOrNext();
     void togglePlayPause();
     void toggleRepeatInfinite();
+    void toggleVerdict (TimingVerdict clicked);
     void openFlagDialog();
     void updateHeaderAndButtons();
 
@@ -149,6 +150,9 @@ private:
     juce::TextButton playPauseButton    { "Pause" };
     juce::TextButton nextButton         { "Next" };
     juce::TextButton repeatInfButton    { "Repeat Inf" };
+    juce::TextButton earlyButton        { "1 Early" };
+    juce::TextButton okButton           { "2 Good" };
+    juce::TextButton lateButton         { "3 Late" };
     juce::TextButton flagButton         { "Flag for Review" };
 
     // Progress overlay for Mode 2 batch rendering

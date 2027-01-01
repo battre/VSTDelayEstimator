@@ -79,6 +79,87 @@ const char* toString (Mode1ClickSource src) noexcept
     return "cell_onset";
 }
 
+const char* toString (ArticulationTier tier) noexcept
+{
+    switch (tier)
+    {
+        case ArticulationTier::All:         return "all";
+        case ArticulationTier::Core:        return "core";
+        case ArticulationTier::Specialized: return "specialized";
+    }
+    return "all";
+}
+
+const char* toString (TimingVerdict verdict) noexcept
+{
+    switch (verdict)
+    {
+        case TimingVerdict::None:  return "none";
+        case TimingVerdict::Early: return "early";
+        case TimingVerdict::Ok:    return "ok";
+        case TimingVerdict::Late:  return "late";
+    }
+    return "none";
+}
+
+bool isCoreArticulation (const std::string&       instrumentName,
+                         const std::string&       articulationName,
+                         schemas::ArticulationType type) noexcept
+{
+    if (type == schemas::ArticulationType::Trill)
+        return false;
+
+    auto toLower = [] (const std::string& s)
+    {
+        std::string out;
+        out.reserve (s.size());
+        for (const char c : s)
+            out.push_back (static_cast<char> (std::tolower (static_cast<unsigned char> (c))));
+        return out;
+    };
+
+    const std::string lowArt  = toLower (articulationName);
+    const std::string lowBoth = toLower (instrumentName) + " " + lowArt;
+
+    const bool isLegatoRep = (lowArt.find ("legrep") != std::string::npos
+                              || lowArt.find ("leg slur rep") != std::string::npos
+                              || lowArt.find ("legato rep") != std::string::npos);
+
+    static constexpr const char* kSpecializedKw[] = {
+        "cluster", "fx", "effect", "rip", "cres", "decres", "decesc", "dim", "swell",
+        "flutter", "trill", "gliss", "run", "fall", "doit", "scoop", "bend", "shake",
+        "aleat", "multiphon", "whisper", "air", "noise", "chord", "phrase", "word",
+        "syllab", "riser", "roll", "flam", "drone", "penderecki", "wave", "texture",
+        "atmo", "harmonic", "flageolet", "bartok", "col legno", "ricochet", "upbeat",
+        "triplet", "measured", "tremolo", "bisbigliando", "shout", "scream", "creepy",
+        "percussion", "kalimba", "gong", "cymbal", "timpani", "snare", "tom", "drum",
+        "slide", "scrape", "whoosh", "hit", "bang", "snap", "growl", "brassiness",
+        "repetition", "rep fst", "rep med", "rep slw", "8va"
+    };
+
+    for (const char* kw : kSpecializedKw)
+    {
+        if (std::string_view (kw) == "repetition" && isLegatoRep)
+            continue;
+        if (lowBoth.find (kw) != std::string::npos)
+            return false;
+    }
+
+    static constexpr const char* kCoreKw[] = {
+        "long", "sus", "leg", "port", "stac", "spic", "marc", "tenuto", "detache",
+        "pizz", "sfz", "sforz", "short", "sord", "flautando", "sul tasto", "sul pont",
+        "vib", "nv", "exp", "accent", "martele", "double tongue", "dbltng", "normale",
+        "muted", "mute", "lyrical", "lyr", "soft", "loud", "mf", "ff", "pp"
+    };
+
+    for (const char* kw : kCoreKw)
+    {
+        if (lowArt.find (kw) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
 const char* toString (audition::PhraseBuilderOptions::NoteSpeed speed) noexcept
 {
     using NS = audition::PhraseBuilderOptions::NoteSpeed;
@@ -105,7 +186,10 @@ std::string demonstratorUsageText()
         "  --bpm <B>                 Mode 2 tempo in BPM (default: 92)\n"
         "  --click <cell|aggregate>  Mode 1 click position (default: cell)\n"
         "  --review-file <path>      YAML file for flagged entries (default: ./to_review.yaml)\n"
+        "  --ratings-file <path>     YAML file for Early/Ok/Late ratings (default: ./timing_ratings.yaml)\n"
         "  --filter <text>           Case-insensitive substring filter on library/instrument/articulation\n"
+        "  --roles <csv>             Filter roles: short,sustain,legato-attack,legato-transition (or legato)\n"
+        "  --tier <all|core|specialized>  Filter articulation tier (default: all)\n"
         "  --seed <N>                Optional RNG seed (0 = random)\n"
         "  -h, --help                Show this help\n";
 }
@@ -215,12 +299,69 @@ DemonstratorConfig parseDemonstratorArgs (const juce::StringArray& args)
                 return cfg;
             cfg.reviewFile = juce::File::getCurrentWorkingDirectory().getChildFile (*v);
         }
+        else if (a == "--ratings-file")
+        {
+            const auto v = needValue (a);
+            if (! v.has_value())
+                return cfg;
+            cfg.ratingsFile = juce::File::getCurrentWorkingDirectory().getChildFile (*v);
+        }
         else if (a == "--filter")
         {
             const auto v = needValue (a);
             if (! v.has_value())
                 return cfg;
             cfg.filter = v->toStdString();
+        }
+        else if (a == "--roles")
+        {
+            const auto v = needValue (a);
+            if (! v.has_value())
+                return cfg;
+            juce::StringArray toks;
+            toks.addTokens (*v, ",", "");
+            for (const auto& rawTok : toks)
+            {
+                const auto tok = rawTok.trim().toLowerCase();
+                if (tok.isEmpty())
+                    continue;
+                if (tok == "short")
+                    cfg.roles.push_back (DemoRole::Short);
+                else if (tok == "sustain")
+                    cfg.roles.push_back (DemoRole::Sustain);
+                else if (tok == "legato-attack" || tok == "legato_attack")
+                    cfg.roles.push_back (DemoRole::LegatoAttack);
+                else if (tok == "legato-transition" || tok == "legato_transition")
+                    cfg.roles.push_back (DemoRole::LegatoTransition);
+                else if (tok == "legato")
+                {
+                    cfg.roles.push_back (DemoRole::LegatoAttack);
+                    cfg.roles.push_back (DemoRole::LegatoTransition);
+                }
+                else
+                {
+                    cfg.parseError = "Invalid role '" + rawTok.toStdString()
+                                     + "' (expected short, sustain, legato-attack, legato-transition, or legato)";
+                    return cfg;
+                }
+            }
+        }
+        else if (a == "--tier")
+        {
+            const auto v = needValue (a);
+            if (! v.has_value())
+                return cfg;
+            if (v->equalsIgnoreCase ("all"))
+                cfg.tier = ArticulationTier::All;
+            else if (v->equalsIgnoreCase ("core") || v->equalsIgnoreCase ("key"))
+                cfg.tier = ArticulationTier::Core;
+            else if (v->equalsIgnoreCase ("specialized") || v->equalsIgnoreCase ("special") || v->equalsIgnoreCase ("fx"))
+                cfg.tier = ArticulationTier::Specialized;
+            else
+            {
+                cfg.parseError = "Invalid --tier '" + v->toStdString() + "' (expected all, core, or specialized)";
+                return cfg;
+            }
         }
         else if (a == "--seed")
         {
@@ -553,7 +694,9 @@ audition::PhraseBuilderOptions::NoteSpeed chooseSmartNoteSpeed (
 
 DemonstratorCatalog::LoadStats DemonstratorCatalog::loadFromInputs (
     const std::vector<juce::File>& inputs,
-    const std::string&             filterSubstring)
+    const std::string&             filterSubstring,
+    const std::vector<DemoRole>&   allowedRoles,
+    ArticulationTier               tier)
 {
     pool.clear();
     LoadStats stats;
@@ -707,15 +850,32 @@ DemonstratorCatalog::LoadStats DemonstratorCatalog::loadFromInputs (
                 if (it == cellsByArtKey.end() || it->second.empty())
                     continue;
 
+                const std::string instLabel = inst.instrument.empty() ? proj->data().name : inst.instrument;
                 if (! filterSubstring.empty())
                 {
                     const juce::String haystack =
                         juce::String::fromUTF8 ((inst.library.empty() ? plan.name : inst.library).c_str())
-                        + " " + juce::String::fromUTF8 ((inst.instrument.empty() ? proj->data().name : inst.instrument).c_str())
+                        + " " + juce::String::fromUTF8 (instLabel.c_str())
                         + " " + juce::String::fromUTF8 (art.name.c_str());
                     if (! haystack.containsIgnoreCase (juce::String::fromUTF8 (filterSubstring.c_str())))
                         continue;
                 }
+
+                if (tier != ArticulationTier::All)
+                {
+                    const bool core = isCoreArticulation (instLabel, art.name, art.type);
+                    if (tier == ArticulationTier::Core && ! core)
+                        continue;
+                    if (tier == ArticulationTier::Specialized && core)
+                        continue;
+                }
+
+                auto roleAllowed = [&] (DemoRole r) noexcept
+                {
+                    if (allowedRoles.empty())
+                        return true;
+                    return std::find (allowedRoles.begin(), allowedRoles.end(), r) != allowedRoles.end();
+                };
 
                 auto makeBaseEntry = [&] (DemoRole role, const std::string& typeLabel)
                 {
@@ -741,29 +901,42 @@ DemonstratorCatalog::LoadStats DemonstratorCatalog::loadFromInputs (
 
                 if (art.type == schemas::ArticulationType::Legato)
                 {
-                    auto attackEntry = makeBaseEntry (DemoRole::LegatoAttack, "Legato Attack");
-                    auto transEntry  = makeBaseEntry (DemoRole::LegatoTransition, "Legato Transition");
-                    if (const auto ait = summaryMap.find ({ art.name, "Legato Attack" }); ait != summaryMap.end())
-                        transEntry.attackSummary = ait->second;
-
-                    stats.totalCells += static_cast<int> (attackEntry.cells.size());
-                    pool.push_back (std::move (attackEntry));
-                    pool.push_back (std::move (transEntry));
-                    loadedAnyForInst = true;
+                    if (roleAllowed (DemoRole::LegatoAttack))
+                    {
+                        auto attackEntry = makeBaseEntry (DemoRole::LegatoAttack, "Legato Attack");
+                        stats.totalCells += static_cast<int> (attackEntry.cells.size());
+                        pool.push_back (std::move (attackEntry));
+                        loadedAnyForInst = true;
+                    }
+                    if (roleAllowed (DemoRole::LegatoTransition))
+                    {
+                        auto transEntry = makeBaseEntry (DemoRole::LegatoTransition, "Legato Transition");
+                        if (const auto ait = summaryMap.find ({ art.name, "Legato Attack" }); ait != summaryMap.end())
+                            transEntry.attackSummary = ait->second;
+                        stats.totalCells += static_cast<int> (transEntry.cells.size());
+                        pool.push_back (std::move (transEntry));
+                        loadedAnyForInst = true;
+                    }
                 }
                 else if (art.type == schemas::ArticulationType::Short)
                 {
-                    auto e = makeBaseEntry (DemoRole::Short, "");
-                    stats.totalCells += static_cast<int> (e.cells.size());
-                    pool.push_back (std::move (e));
-                    loadedAnyForInst = true;
+                    if (roleAllowed (DemoRole::Short))
+                    {
+                        auto e = makeBaseEntry (DemoRole::Short, "");
+                        stats.totalCells += static_cast<int> (e.cells.size());
+                        pool.push_back (std::move (e));
+                        loadedAnyForInst = true;
+                    }
                 }
                 else
                 {
-                    auto e = makeBaseEntry (DemoRole::Sustain, "");
-                    stats.totalCells += static_cast<int> (e.cells.size());
-                    pool.push_back (std::move (e));
-                    loadedAnyForInst = true;
+                    if (roleAllowed (DemoRole::Sustain))
+                    {
+                        auto e = makeBaseEntry (DemoRole::Sustain, "");
+                        stats.totalCells += static_cast<int> (e.cells.size());
+                        pool.push_back (std::move (e));
+                        loadedAnyForInst = true;
+                    }
                 }
             }
 
@@ -940,6 +1113,99 @@ bool appendReviewRecord (const juce::File&  reviewFile,
 
         root.push_back (entry);
         io::YamlIO::saveAtomic (reviewFile, root);
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        outError = e.what();
+        return false;
+    }
+}
+
+bool saveTimingVerdictRecord (const juce::File&  ratingsFile,
+                              const DemoTuple&   tuple,
+                              DemoMode           mode,
+                              double             activeDelayMs,
+                              const std::string& clickSourceLabel,
+                              TimingVerdict      verdict,
+                              std::string&       outError)
+{
+    try
+    {
+        const std::string modeStr = (mode == DemoMode::CellViewer) ? "cell_viewer" : "scale_audition";
+        const std::string projStr = tuple.projectDir.getFullPathName().toStdString();
+        const std::string roleStr = toString (tuple.role);
+
+        YAML::Node existingSeq (YAML::NodeType::Sequence);
+        if (ratingsFile.existsAsFile() && ratingsFile.getSize() > 0)
+        {
+            const auto loaded = io::YamlIO::load (ratingsFile);
+            if (loaded.IsSequence())
+                existingSeq = loaded;
+        }
+
+        auto matchesTuple = [&] (const YAML::Node& n) -> bool
+        {
+            if (! n.IsMap())
+                return false;
+            auto eq = [&] (const char* k, const std::string& v) -> bool
+            {
+                return n[k] && n[k].IsScalar() && n[k].as<std::string>() == v;
+            };
+            return eq ("mode", modeStr)
+                   && eq ("project_dir", projStr)
+                   && eq ("articulation", tuple.articulation.name)
+                   && eq ("role", roleStr)
+                   && eq ("cell_id", tuple.cellId)
+                   && eq ("click_source", clickSourceLabel);
+        };
+
+        YAML::Node outSeq (YAML::NodeType::Sequence);
+        for (const auto& item : existingSeq)
+        {
+            if (! matchesTuple (item))
+                outSeq.push_back (item);
+        }
+
+        if (verdict != TimingVerdict::None)
+        {
+            YAML::Node entry (YAML::NodeType::Map);
+            entry["timestamp_utc"]       = juce::Time::getCurrentTime().toISO8601 (true).toStdString();
+            entry["verdict"]             = toString (verdict);
+            entry["mode"]                = modeStr;
+            entry["library"]             = tuple.library;
+            entry["instrument"]          = tuple.instrument;
+            entry["instrument_id"]       = tuple.instrumentId;
+            entry["articulation"]        = tuple.articulation.name;
+            entry["role"]                = roleStr;
+            if (! tuple.summary.detector.empty())
+                entry["detector"]        = tuple.summary.detector;
+            entry["cell_id"]             = tuple.cellId;
+            entry["velocity"]            = tuple.velocity;
+            entry["cc1"]                 = tuple.cc1;
+            entry["cc11"]                = tuple.cc11;
+            entry["pitch"]               = tuple.pitch;
+            entry["pitch_name"]          = midiNoteName (tuple.pitch);
+            if (tuple.startPitch.has_value())
+                entry["start_pitch"]     = *tuple.startPitch;
+            if (tuple.legatoInterval.has_value())
+            {
+                entry["legato_interval"]  = *tuple.legatoInterval;
+                entry["legato_direction"] = tuple.directionUp ? "up" : "down";
+            }
+            entry["layer"]               = tuple.layerLabel;
+            entry["applied_delay_ms"]    = activeDelayMs;
+            entry["aggregated_delay_ms"] = tuple.aggregatedDelayMs;
+            if (tuple.cellDetectedDelayMs.has_value())
+                entry["cell_detected_delay_ms"] = *tuple.cellDetectedDelayMs;
+            entry["click_source"]        = clickSourceLabel;
+            entry["project_dir"]         = projStr;
+            entry["wav_path"]            = tuple.wavFile.getFullPathName().toStdString();
+
+            outSeq.push_back (entry);
+        }
+
+        io::YamlIO::saveAtomic (ratingsFile, outSeq);
         return true;
     }
     catch (const std::exception& e)

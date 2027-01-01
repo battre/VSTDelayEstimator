@@ -307,7 +307,8 @@ DemonstratorMainComponent::DemonstratorMainComponent (DemonstratorConfig cfg,
     flagButton.setButtonText (app::utf8 (u8"\u2691 Flag for Review"));
     flagButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff8a3b2a));
 
-    for (auto* b : { &prevButton, &playPauseButton, &nextButton, &repeatInfButton, &flagButton })
+    for (auto* b : { &prevButton, &playPauseButton, &nextButton, &repeatInfButton,
+                     &earlyButton, &okButton, &lateButton, &flagButton })
     {
         b->setWantsKeyboardFocus (false);
         addAndMakeVisible (*b);
@@ -317,6 +318,9 @@ DemonstratorMainComponent::DemonstratorMainComponent (DemonstratorConfig cfg,
     playPauseButton.onClick = [this] { togglePlayPause(); };
     nextButton.onClick      = [this] { goForwardOrNext(); };
     repeatInfButton.onClick = [this] { toggleRepeatInfinite(); };
+    earlyButton.onClick     = [this] { toggleVerdict (TimingVerdict::Early); };
+    okButton.onClick        = [this] { toggleVerdict (TimingVerdict::Ok); };
+    lateButton.onClick      = [this] { toggleVerdict (TimingVerdict::Late); };
     flagButton.onClick      = [this] { openFlagDialog(); };
 
     // Progress bar for Mode 2 rendering
@@ -442,6 +446,12 @@ void DemonstratorMainComponent::resized()
     repeatInfButton.setBounds (bottom.removeFromLeft (125).reduced (0, 4));
 
     flagButton.setBounds (bottom.removeFromRight (160).reduced (0, 4));
+    bottom.removeFromRight (12);
+    lateButton.setBounds (bottom.removeFromRight (84).reduced (0, 4));
+    bottom.removeFromRight (6);
+    okButton.setBounds (bottom.removeFromRight (84).reduced (0, 4));
+    bottom.removeFromRight (6);
+    earlyButton.setBounds (bottom.removeFromRight (84).reduced (0, 4));
 }
 
 bool DemonstratorMainComponent::keyPressed (const juce::KeyPress& key)
@@ -465,6 +475,21 @@ bool DemonstratorMainComponent::keyPressed (const juce::KeyPress& key)
         return true;
     }
     const auto ch = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    if (ch == '1' || key == juce::KeyPress::numberPad1)
+    {
+        toggleVerdict (TimingVerdict::Early);
+        return true;
+    }
+    if (ch == '2' || key == juce::KeyPress::numberPad2)
+    {
+        toggleVerdict (TimingVerdict::Ok);
+        return true;
+    }
+    if (ch == '3' || key == juce::KeyPress::numberPad3)
+    {
+        toggleVerdict (TimingVerdict::Late);
+        return true;
+    }
     if (ch == 'r')
     {
         toggleRepeatInfinite();
@@ -878,6 +903,41 @@ void DemonstratorMainComponent::toggleRepeatInfinite()
     updateHeaderAndButtons();
 }
 
+void DemonstratorMainComponent::toggleVerdict (TimingVerdict clicked)
+{
+    if (history.empty())
+        return;
+
+    auto& cur = history.current();
+    const TimingVerdict next = (cur.verdict == clicked) ? TimingVerdict::None : clicked;
+    cur.verdict = next;
+
+    double activeDelay = cur.aggregatedDelayMs;
+    std::string clickLabel = "beat_grid";
+    if (config.mode == DemoMode::CellViewer)
+    {
+        clickLabel = toString (mode1ClickSource);
+        if (mode1ClickSource == Mode1ClickSource::CellDetectedOnset
+            && cur.cellDetectedDelayMs.has_value())
+            activeDelay = *cur.cellDetectedDelayMs;
+    }
+
+    std::string err;
+    if (saveTimingVerdictRecord (config.ratingsFile, cur, config.mode,
+                                 activeDelay, clickLabel, next, err))
+    {
+        statusBanner = (next == TimingVerdict::None)
+                           ? "Rating cleared"
+                           : ("Rated: " + juce::String (toString (next)).toUpperCase()
+                              + " -> " + config.ratingsFile.getFileName());
+    }
+    else
+    {
+        statusBanner = "Rating save failed: " + juce::String (err);
+    }
+    updateHeaderAndButtons();
+}
+
 void DemonstratorMainComponent::openFlagDialog()
 {
     if (history.empty())
@@ -957,6 +1017,28 @@ void DemonstratorMainComponent::updateHeaderAndButtons()
     repeatInfButton.setButtonText (
         repeatInfinite ? app::utf8 (u8"Repeat \u221E: ON")
                        : app::utf8 (u8"Repeat \u221E: OFF"));
+
+    const TimingVerdict activeVerdict = history.empty() ? TimingVerdict::None : history.current().verdict;
+    const bool hasTuple = ! history.empty();
+    earlyButton.setEnabled (hasTuple);
+    okButton.setEnabled (hasTuple);
+    lateButton.setEnabled (hasTuple);
+
+    // Muted tones when inactive (matching Flag for Review's muted terracotta),
+    // clearer vibrant tones when active (without looking neon/glowing).
+    const auto yellowMuted  = juce::Colour (0xff6b5a28);
+    const auto yellowActive = juce::Colour (0xffc99a24);
+    const auto greenMuted   = juce::Colour (0xff2f6340);
+    const auto greenActive  = juce::Colour (0xff3ea65c);
+
+    auto styleVerdictBtn = [] (juce::TextButton& b, bool active, juce::Colour mutedBg, juce::Colour activeBg)
+    {
+        b.setColour (juce::TextButton::buttonColourId, active ? activeBg : mutedBg);
+        b.setColour (juce::TextButton::textColourOffId, active ? juce::Colour (0xff12151a) : theme::text());
+    };
+    styleVerdictBtn (earlyButton, activeVerdict == TimingVerdict::Early, yellowMuted, yellowActive);
+    styleVerdictBtn (okButton,    activeVerdict == TimingVerdict::Ok,    greenMuted,  greenActive);
+    styleVerdictBtn (lateButton,  activeVerdict == TimingVerdict::Late,  yellowMuted, yellowActive);
 
     if (config.mode == DemoMode::CellViewer)
     {

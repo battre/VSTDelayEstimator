@@ -61,7 +61,8 @@ public:
         }
 
         vstdelayest::demonstrator::DemonstratorCatalog catalog;
-        const auto stats = catalog.loadFromInputs (config.planInputs, config.filter);
+        const auto stats = catalog.loadFromInputs (
+            config.planInputs, config.filter, config.roles, config.tier);
         std::cout << "[VstDelayDemonstrator] Scanned " << stats.plansScanned
                   << " plan(s), loaded " << stats.instrumentsLoaded
                   << " instrument(s), " << stats.poolEntries
